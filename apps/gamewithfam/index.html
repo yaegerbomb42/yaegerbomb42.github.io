@@ -57,7 +57,6 @@
     };
   }
 
-  // XMLHttpRequest fallback for apps that don't use fetch()
   if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
     var origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(method, url) {

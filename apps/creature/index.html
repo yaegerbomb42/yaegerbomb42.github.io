@@ -12,10 +12,10 @@
     if (u.indexOf("/api/") === 0) return API + u.slice(4);
     var out = u;
     if (out.indexOf("swarmconnect.site") !== -1) {
-      out = out.replace(/https?:\\/\\/[^/]*swarmconnect\\.site/g, API_ORIGIN);
+      out = out.replace(/https?:\/\/[^/]*swarmconnect\.site/g, API_ORIGIN);
     }
     if (out.indexOf("localhost") !== -1 || out.indexOf("127.0.0.1") !== -1) {
-      out = out.replace(/https?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?/g, API_ORIGIN);
+      out = out.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
     }
     return out;
   }
@@ -57,7 +57,6 @@
     };
   }
 
-  // XMLHttpRequest fallback for apps that don't use fetch()
   if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
     var origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(method, url) {
