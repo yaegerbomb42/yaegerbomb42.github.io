@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+<script>
+(function(){
+  var origFetch = window.fetch;
+  var API = "https://147-224-158-118.sslip.io/api";
+  window.YAEGER_API = API;
+  window.fetch = function(input, init) {
+    if (typeof input === "string") {
+      if (input.startsWith("/api/")) {
+        input = API + input.slice(4);
+      } else if (input.indexOf("swarmconnect.site") !== -1) {
+        input = input.replace(/https?:\/\/[^/]*swarmconnect\.site/g, "https://147-224-158-118.sslip.io");
+      }
+    }
+    return origFetch.call(this, input, init);
+  };
+})();
+</script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PROJECT DEADZONE — Procedural Indoor Survival</title>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { height: 100%; overflow: hidden; background: #050507; color: #e8e8f0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      #canvas { position: absolute; inset: 0; display: block; }
+      #ui { position: absolute; inset: 0; pointer-events: none; padding: 24px; }
+      .hud { pointer-events: auto; max-width: 960px; margin: 0 auto; }
+      .crosshair { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px;
+        border: 2px solid rgba(220, 60, 60, 0.9); border-radius: 50%;
+        transform: translate(-50%, -50%); pointer-events: none; }
+      .crosshair::after { content: ''; position: absolute; inset: 6px; border: 1px solid rgba(220, 60, 60, 0.35); border-radius: 50%; }
+      .prompt { position: absolute; left: 50%; bottom: 30%; transform: translateX(-50%);
+        color: #ffd46a; font-size: 1.25rem; letter-spacing: 0.06em; text-shadow: 0 0 12px #000;
+        opacity: 0; transition: opacity .15s; pointer-events: none; white-space: nowrap;
+        padding: 6px 14px; border-radius: 4px; background: rgba(0,0,0,0.55); border: 1px solid rgba(255,212,106,.35); }
+      .prompt.visible { opacity: 1; }
+      .stats { position: absolute; left: 20px; top: 20px; font-size: 0.85rem; line-height: 1.5;
+        text-shadow: 0 0 10px #000; opacity: .85; }
+      .bar { position: absolute; left: 50%; bottom: 18%; transform: translateX(-50%); width: 320px; height: 10px;
+        background: rgba(0,0,0,.6); border: 1px solid #444; border-radius: 6px; overflow: hidden; opacity: .9; }
+      .bar-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #e43, #ff6b6b); transition: width .15s; }
+      .bar-label { position: absolute; left: 6px; top: -16px; font-size: .75rem; letter-spacing: .08em; color: #aaa; }
+      .dead { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+        flex-direction: column; background: radial-gradient(circle at 50% 40%, #1a0a0a 0%, #050507 100%);
+        pointer-events: auto; text-align: center; }
+      .dead h1 { font-size: 4rem; letter-spacing: .2em; color: #7a1212; text-shadow: 0 0 40px rgba(122,18,18,.6); margin-bottom: 8px; }
+      .dead p { font-size: 1.25rem; color: #c9c9d8; margin-bottom: 24px; }
+      button.restart { padding: 12px 34px; font-size: 1.1rem; font-family: inherit; letter-spacing: .15em;
+        background: #a31616; color: #fff; border: 1px solid #ff5252; border-radius: 4px; cursor: pointer; }
+      button.restart:hover { background: #d12424; }
+      .debug { position: absolute; right: 12px; top: 10px; font-size: .7rem; line-height: 1.4;
+        color: #0f0; text-shadow: 0 0 6px #000; pointer-events: none; max-width: 320px; }
+      .hidden { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <div id="ui">
+      <div class="crosshair"></div>
+      <div id="prompt" class="prompt">[E] INTERACT</div>
+      <div class="bar"><div class="bar-fill" id="healthFill"></div><div class="bar-label">HEALTH</div></div>
+      <div class="bar" style="bottom:12%;"><div class="bar-fill" id="staminaFill" style="background:linear-gradient(90deg,#4a90e2,#7fbfff)"></div><div class="bar-label" style="color:#7fbfff">STAMINA</div></div>
+      <div class="stats">
+        <div id="statsLine">PROJECT DEADZONE  |  SEED: --  |  BUILDING: --  |  FLOOR: --</div>
+        <div id="ammoLine">-- / --</div>
+        <div id="itemLine">--</div>
+      </div>
+      <div class="debug" id="debug"></div>
+      <div id="death" class="dead">
+        <h1>YOU DIED</h1>
+        <p id="deathMsg">The infection spreads.</p>
+        <button class="restart" id="restartBtn">RESTART</button>
+      </div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

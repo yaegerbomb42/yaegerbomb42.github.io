@@ -1,0 +1,30 @@
+version: '3.8'
+
+services:
+  ourai-server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: ourai-server
+    restart: unless-stopped
+    ports:
+      - "3013:3013"
+    volumes:
+      - ourai-data:/app/data
+    environment:
+      - PORT=3013
+      - NODE_ENV=development
+
+  ourai-client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    container_name: ourai-client
+    restart: unless-stopped
+    ports:
+      - "8113:80"
+    depends_on:
+      - ourai-server
+
+volumes:
+  ourai-data:

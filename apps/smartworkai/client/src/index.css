@@ -1,0 +1,393 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --bg-primary-50: #f8fafc;
+    --bg-primary-100: #f1f5f9;
+    --bg-primary-200: #e2e8f0;
+    --bg-primary-300: #cbd5e1;
+    --bg-primary-400: #94a3b8;
+    --bg-primary-500: #64748b;
+    --bg-primary-600: #475569;
+    --bg-primary-700: #334155;
+    --bg-primary-800: #1e293b;
+    --bg-primary-900: #0f172a;
+    
+    --bg-accent-50: #eff6ff;
+    --bg-accent-100: #dbeafe;
+    --bg-accent-200: #bfdbfe;
+    --bg-accent-300: #93c5fd;
+    --bg-accent-400: #60a5fa;
+    --bg-accent-500: #3b82f6;
+    --bg-accent-600: #2563eb;
+    --bg-accent-700: #1d4ed8;
+    --bg-accent-800: #1e40af;
+    --bg-accent-900: #1e3a8a;
+    
+    --bg-success-50: #f0fdf4;
+    --bg-success-100: #dcfce7;
+    --bg-success-200: #bbf7d0;
+    --bg-success-300: #86efac;
+    --bg-success-400: #4ade80;
+    --bg-success-500: #22c55e;
+    --bg-success-600: #16a34a;
+    --bg-success-700: #15803d;
+    --bg-success-800: #166534;
+    --bg-success-900: #14532d;
+    
+    --gradient-start: #f8fafc;
+    --gradient-end: #f1f5f9;
+    
+    /* Fluid typography scale */
+    --font-size-xs: clamp(0.75rem, 0.68rem + 0.35vw, 0.94rem);
+    --font-size-sm: clamp(0.875rem, 0.78rem + 0.48vw, 1.13rem);
+    --font-size-base: clamp(1rem, 0.88rem + 0.6vw, 1.31rem);
+    --font-size-lg: clamp(1.125rem, 0.99rem + 0.68vw, 1.5rem);
+    --font-size-xl: clamp(1.25rem, 1.07rem + 0.9vw, 1.88rem);
+    --font-size-2xl: clamp(1.5rem, 1.24rem + 1.3vw, 2.25rem);
+    --font-size-3xl: clamp(1.875rem, 1.49rem + 1.92vw, 3rem);
+    --font-size-4xl: clamp(2.25rem, 1.72rem + 2.65vw, 3.75rem);
+    --font-size-5xl: clamp(3rem, 2.16rem + 4.2vw, 5rem);
+    --font-size-6xl: clamp(3.75rem, 2.51rem + 6.2vw, 7.5rem);
+  }
+  
+  .dark {
+    --bg-primary-50: #0f172a;
+    --bg-primary-100: #1e293b;
+    --bg-primary-200: #334155;
+    --bg-primary-300: #475569;
+    --bg-primary-400: #64748b;
+    --bg-primary-500: #94a3b8;
+    --bg-primary-600: #cbd5e1;
+    --bg-primary-700: #e2e8f0;
+    --bg-primary-800: #f1f5f9;
+    --bg-primary-900: #f8fafc;
+    
+    --bg-accent-50: #1e3a8a;
+    --bg-accent-100: #1e40af;
+    --bg-accent-200: #2563eb;
+    --bg-accent-300: #3b82f6;
+    --bg-accent-400: #60a5fa;
+    --bg-accent-500: #93c5fd;
+    --bg-accent-600: #bfdbfe;
+    --bg-accent-700: #dbeafe;
+    --bg-accent-800: #eff6ff;
+    --bg-accent-900: #f0f9ff;
+    
+    --bg-success-50: #14532d;
+    --bg-success-100: #166534;
+    --bg-success-200: #15803d;
+    --bg-success-300: #16a34a;
+    --bg-success-400: #22c55e;
+    --bg-success-500: #86efac;
+    --bg-success-600: #bbf7d0;
+    --bg-success-700: #dcfce7;
+    --bg-success-800: #f0fdf4;
+    --bg-success-900: #f0f9ff;
+    
+    --gradient-start: #0f172a;
+    --gradient-end: #1e293b;
+  }
+  
+  body {
+    @apply bg-gradient-to-b from-[var(--gradient-start)] to-[var(--gradient-end)] text-[var(--bg-primary-900)] antialiased selection:bg-[var(--bg-accent-200)] min-h-screen;
+  }
+  
+  h1 {
+    @apply text-[var(--font-size-4xl)] font-bold tracking-tight;
+  }
+  
+  h2 {
+    @apply text-[var(--font-size-3xl)] font-bold tracking-tight;
+  }
+  
+  h3 {
+    @apply text-[var(--font-size-2xl)] font-bold tracking-tight;
+  }
+  
+  h4 {
+    @apply text-[var(--font-size-xl)] font-semibold tracking-tight;
+  }
+  
+  h5 {
+    @apply text-[var(--font-size-lg)] font-semibold tracking-tight;
+  }
+  
+  h6 {
+    @apply text-[var(--font-size-base)] font-semibold tracking-tight;
+  }
+  
+  .text-xs {
+    @apply text-[var(--font-size-xs)];
+  }
+  
+  .text-sm {
+    @apply text-[var(--font-size-sm)];
+  }
+  
+  .text-base {
+    @apply text-[var(--font-size-base)];
+  }
+  
+  .text-lg {
+    @apply text-[var(--font-size-lg)];
+  }
+  
+  .text-xl {
+    @apply text-[var(--font-size-xl)];
+  }
+  
+  .text-2xl {
+    @apply text-[var(--font-size-2xl)];
+  }
+  
+  .text-3xl {
+    @apply text-[var(--font-size-3xl)];
+  }
+  
+  .text-4xl {
+    @apply text-[var(--font-size-4xl)];
+  }
+  
+  .text-5xl {
+    @apply text-[var(--font-size-5xl)];
+  }
+  
+  .text-6xl {
+    @apply text-[var(--font-size-6xl)];
+  }
+}
+
+@layer components {
+  .input-field {
+    @apply w-full px-5 py-4 bg-[var(--bg-primary-50)] border border-[var(--bg-primary-200)] rounded-xl text-[var(--bg-primary-900)]
+           placeholder-[var(--bg-primary-400)] focus:outline-none focus:ring-2 focus:ring-[var(--bg-accent-500)] focus:border-transparent
+           transition-all duration-300 hover:border-[var(--bg-primary-300)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--bg-accent-500)];
+  }
+
+  .btn-primary {
+    @apply px-6 py-3 bg-[var(--bg-accent-500)] hover:bg-[var(--bg-accent-600)] text-[var(--bg-primary-50)] font-semibold rounded-xl
+           transition-all duration-300 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed
+           focus:outline-none focus:ring-2 focus:ring-[var(--bg-accent-600)] hover:shadow-[var(--bg-accent-600)/30]
+           focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--bg-accent-600)];
+  }
+
+  .btn-secondary {
+    @apply px-6 py-3 bg-[var(--bg-primary-100)] hover:bg-[var(--bg-primary-200)] text-[var(--bg-primary-800)] font-semibold rounded-xl
+           transition-all duration-300 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed
+           focus:outline-none focus:ring-2 focus:ring-[var(--bg-primary-500)] hover:shadow-[var(--bg-primary-500)/30]
+           focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--bg-primary-500)];
+  }
+
+  .btn-outline {
+    @apply px-6 py-3 border border-[var(--bg-primary-300)] text-[var(--bg-primary-700)] font-semibold rounded-xl
+           transition-all duration-300 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed
+           focus:outline-none focus:ring-2 focus:ring-[var(--bg-primary-500)] shadow-sm hover:bg-[var(--bg-primary-50)]
+           focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--bg-primary-500)];
+  }
+
+  .card {
+    @apply bg-[var(--bg-primary-50)] border border-[var(--bg-primary-100)] rounded-2xl p-6 shadow-sm transition-all duration-300
+           backdrop-blur-sm bg-[var(--bg-primary-50)];
+  }
+
+  .prompt-card {
+    @apply bg-[var(--bg-primary-50)] border border-[var(--bg-primary-100)] rounded-2xl overflow-hidden shadow-sm transition-all duration-300
+           flex flex-col h-full;
+  }
+
+  .glass-card {
+    @apply bg-[var(--bg-primary-50)] backdrop-blur-lg border border-[var(--bg-primary-200)] rounded-2xl p-6
+           transition-all duration-300;
+  }
+
+  .tab-button {
+    @apply px-4 py-2 text-sm font-medium text-[var(--bg-primary-500)] hover:text-[var(--bg-primary-600)] hover:border-[var(--bg-primary-300)]
+           border-b-2 border-transparent transition-all duration-300
+           focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--bg-primary-500)];
+  }
+
+  .tab-button-active {
+    @apply text-[var(--bg-accent-600)] border-[var(--bg-accent-600)] font-semibold;
+  }
+
+  .input-label {
+    @apply text-[var(--bg-primary-700)] font-medium mb-2 block;
+  }
+
+  .help-text {
+    @apply text-[var(--bg-primary-500)] text-sm mt-1;
+  }
+
+  .badge {
+    @apply px-3 py-1 rounded-full text-xs font-medium;
+  }
+
+  .badge-primary {
+    @apply bg-[var(--bg-accent-100)] text-[var(--bg-accent-800)];
+  }
+
+  .badge-success {
+    @apply bg-[var(--bg-success-100)] text-[var(--bg-success-800)];
+  }
+
+  .section-title {
+    @apply text-2xl font-bold text-[var(--bg-primary-900)] mb-4;
+  }
+
+  .section-subtitle {
+    @apply text-[var(--bg-primary-600)] text-lg mb-6 max-w-xl;
+  }
+
+  /* Animation classes */
+  .animate-fade-in {
+    animation: fadeIn 0.3s ease-out forwards;
+  }
+
+  .animate-slide-up {
+    animation: slideUp 0.3s ease-out forwards;
+  }
+
+  .animate-pulse-slow {
+    animation: pulseSlow 2s ease-in-out infinite;
+  }
+
+  .animate-hover-lift {
+    transition: transform 0.2s ease;
+  }
+  
+  .animate-hover-lift:hover {
+    transform: translateY(-4px);
+  }
+  
+  .animate-hover-scale {
+    transition: transform 0.2s ease;
+  }
+  
+  .animate-hover-scale:hover {
+    transform: scale(1.02);
+  }
+  
+  .animate-hover-glow {
+    transition: box-shadow 0.3s ease;
+  }
+  
+  .animate-hover-glow:hover {
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.5);
+  }
+  
+  .animate-click-scale {
+    transition: transform 0.1s ease;
+  }
+  
+  .animate-click-scale:active {
+    transform: scale(0.96);
+  }
+  
+  .animate-float {
+    animation: float 3s ease-in-out infinite;
+  }
+  
+  /* Page transition animations */
+  .animate-page-in {
+    animation: pageFadeIn 0.4s ease-out forwards;
+  }
+  
+  .animate-page-out {
+    animation: pageFadeOut 0.3s ease-in forwards;
+  }
+  
+  .animate-tab-in {
+    animation: tabSlideIn 0.3s ease-out forwards;
+  }
+  
+  .animate-tab-out {
+    animation: tabSlideOut 0.2s ease-in forwards;
+  }
+  
+  @keyframes fadeIn {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes slideUp {
+    from {
+      opacity: 0;
+      transform: translateY(20px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes pulseSlow {
+    0%, 100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.8;
+    }
+  }
+  
+  @keyframes float {
+    0%, 100% {
+      transform: translateY(0px);
+    }
+    50% {
+      transform: translateY(-10px);
+    }
+  }
+  
+  @keyframes pageFadeIn {
+    from {
+      opacity: 0;
+      transform: translateY(20px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  
+  @keyframes pageFadeOut {
+    from {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    to {
+      opacity: 0;
+      transform: translateY(-10px);
+    }
+  }
+  
+  @keyframes tabSlideIn {
+    from {
+      opacity: 0;
+      transform: translateX(-20px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+  
+  @keyframes tabSlideOut {
+    from {
+      opacity: 1;
+      transform: translateX(0);
+    }
+    to {
+      opacity: 0;
+      transform: translateX(20px);
+    }
+  }
+}

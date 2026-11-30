@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html>
+<head>
+<script>
+(function(){
+  var origFetch = window.fetch;
+  var API = "https://147-224-158-118.sslip.io/api";
+  window.YAEGER_API = API;
+  window.fetch = function(input, init) {
+    if (typeof input === "string") {
+      if (input.startsWith("/api/")) {
+        input = API + input.slice(4);
+      } else if (input.indexOf("swarmconnect.site") !== -1) {
+        input = input.replace(/https?:\/\/[^/]*swarmconnect\.site/g, "https://147-224-158-118.sslip.io");
+      }
+    }
+    return origFetch.call(this, input, init);
+  };
+})();
+</script>
+	<title>Monkey Banana Game</title>
+</head>
+<body>
+	<h1>Monkey Banana Game</h1>
+</body>
+</html>

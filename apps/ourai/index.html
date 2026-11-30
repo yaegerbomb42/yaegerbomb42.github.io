@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+<script>
+(function(){
+  var origFetch = window.fetch;
+  var API = "https://147-224-158-118.sslip.io/api";
+  window.YAEGER_API = API;
+  window.fetch = function(input, init) {
+    if (typeof input === "string") {
+      if (input.startsWith("/api/")) {
+        input = API + input.slice(4);
+      } else if (input.indexOf("swarmconnect.site") !== -1) {
+        input = input.replace(/https?:\/\/[^/]*swarmconnect\.site/g, "https://147-224-158-118.sslip.io");
+      }
+    }
+    return origFetch.call(this, input, init);
+  };
+})();
+</script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OURAI — The 1000-Step Riddle Protocol | Global Puzzle Game</title>
+    <meta name="description" content="OURAI is a global collaborative puzzle game. 1,000 progressive riddles, brain teasers, and ciphers locked behind an AI mainframe. Solve them all with the world." />
+    <meta name="keywords" content="riddle game, puzzle game, global puzzle, ai puzzle, collaborative game, brain teasers, progressive riddles, 1000 steps, ourai" />
+    <meta name="robots" content="index, follow" />
+    <meta property="og:title" content="OURAI — The 1000-Step Riddle Protocol" />
+    <meta property="og:description" content="Solve 1,000 progressively harder riddles with the world. Each answer unlocks the next global step." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://ourai.site" />
+    <meta property="og:image" content="https://ourai.site/og-image.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="OURAI — 1000-Step Riddle Protocol" />
+    <meta name="twitter:description" content="A global riddle game. 1,000 puzzles. One world. Solve together." />
+    <link rel="canonical" href="https://ourai.site" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "OURAI — 1000-Step Riddle Protocol",
+      "description": "A global collaborative puzzle game with 1,000 progressively harder riddles, brain teasers, and ciphers.",
+      "applicationCategory": "GameApplication",
+      "browserRequirements": "Requires JavaScript"
+    }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

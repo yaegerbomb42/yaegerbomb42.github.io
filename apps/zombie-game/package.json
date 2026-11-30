@@ -1,0 +1,29 @@
+{
+  "name": "project-deadzone",
+  "version": "0.1.0",
+  "description": "Photorealistic procedural indoor zombie survival game (Three.js)",
+  "private": true,
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 5173",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --pool=forks",
+    "test:node": "tsx test/gen_smoke.ts && tsx test/ai_smoke.ts && tsx test/save_smoke.ts && tsx test/world_integration.ts"
+  },
+  "type": "module",
+  "dependencies": {
+    "cannon-es": "^0.20.0",
+    "seedrandom": "^3.0.5",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/seedrandom": "^3.0.8",
+    "@types/three": "^0.187.0",
+    "@vitest/coverage-v8": "^5.1.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^6.4.0",
+    "vitest": "^5.1.0"
+  }
+}

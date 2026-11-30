@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script>
+(function(){
+  var origFetch = window.fetch;
+  var API = "https://147-224-158-118.sslip.io/api";
+  window.YAEGER_API = API;
+  window.fetch = function(input, init) {
+    if (typeof input === "string") {
+      if (input.startsWith("/api/")) {
+        input = API + input.slice(4);
+      } else if (input.indexOf("swarmconnect.site") !== -1) {
+        input = input.replace(/https?:\/\/[^/]*swarmconnect\.site/g, "https://147-224-158-118.sslip.io");
+      }
+    }
+    return origFetch.call(this, input, init);
+  };
+})();
+</script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>STRIKE LORDS: FACTION WARS (Raidball)</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { width: 100vw; height: 100vh; overflow: hidden; background-color: #050811; font-family: 'Inter', sans-serif; color: #fff; }
+        #app { width: 100%; height: 100%; position: absolute; top: 0; left: 0; }
+        #ui-overlay {
+            position: absolute; top: 20px; left: 20px; z-index: 10;
+            background: rgba(10, 14, 23, 0.85); backdrop-filter: blur(10px);
+            border: 1px solid rgba(0, 229, 255, 0.3); padding: 15px 25px; border-radius: 12px;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+        }
+        h1 { font-size: 1.4rem; color: #00e5ff; text-transform: uppercase; letter-spacing: 2px; }
+        p { font-size: 0.85rem; color: #88aacc; margin-top: 5px; }
+    </style>
+  <script type="module" crossorigin src="./assets/index-CKwC34xa.js"></script>
+</head>
+<body>
+    <div id="app"></div>
+    <div id="ui-overlay">
+        <h1>STRIKE LORDS: FACTION WARS</h1>
+        <p>Drag ball to aim trajectory • Faction Raid 3D Arena</p>
+    </div>
+</body>
+</html>
