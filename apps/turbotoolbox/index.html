@@ -14,17 +14,20 @@
       } else if (input.indexOf("swarmconnect.site") !== -1) {
         input = input.replace(/https?:\/\/[^/]*swarmconnect\.site/g, "https://147-224-158-118.sslip.io");
       }
+      } else if (input.indexOf("localhost") !== -1 || input.indexOf("127.0.0.1") !== -1) {
+        input = input.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, "https://147-224-158-118.sslip.io");
+      }
     }
     return origFetch.call(this, input, init);
   };
 })();
 </script>
   <meta charset="UTF-8" />
-  <link rel="icon" type="image/png" sizes="512x512" href="/apple-touch-icon.png" />
-  <link rel="icon" type="image/png" sizes="32x32" href="/apple-touch-icon.png" />
-  <link rel="icon" type="image/png" sizes="16x16" href="/apple-touch-icon.png" />
-  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-  <link rel="manifest" href="/site.webmanifest" />
+  <link rel="icon" type="image/png" sizes="512x512" href="./apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="32x32" href="./apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="./apple-touch-icon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="manifest" href="./site.webmanifest" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#111827" />
   <meta name="google-site-verification" content="Z5KN1gnMXFH9NeBN9WqoO6VJmG7KDzHDUPel3NP0AQA" />

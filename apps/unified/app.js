@@ -229,7 +229,7 @@ function startUnifiedApp() {
   const modelSelector = document.getElementById('modelSelector');
 
   const BACKEND_URL = window.location.hostname === 'localhost' 
-    ? 'http://localhost:3017' 
+    ? 'https://147-224-158-118.sslip.io' 
     : 'https://unified.147-224-158-118.sslip.io';
 
   async function loadChatMessages() {

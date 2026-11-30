@@ -14,21 +14,24 @@
       } else if (input.indexOf("swarmconnect.site") !== -1) {
         input = input.replace(/https?:\/\/[^/]*swarmconnect\.site/g, "https://147-224-158-118.sslip.io");
       }
+      } else if (input.indexOf("localhost") !== -1 || input.indexOf("127.0.0.1") !== -1) {
+        input = input.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, "https://147-224-158-118.sslip.io");
+      }
     }
     return origFetch.call(this, input, init);
   };
 })();
 </script>
   <meta charset="UTF-8" />
-  <link rel="icon" type="image/png" href="/logo.png" />
+  <link rel="icon" type="image/png" href="./logo.png" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="CalAI - Modern AI-powered calendar application with glassmorphism design" />
-  <link rel="manifest" href="/manifest.json" />
-  <link rel="apple-touch-icon" href="/logo.png" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" href="./logo.png" />
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/sw.js');
+        navigator.serviceWorker.register('./sw.js');
       });
     }
   </script>

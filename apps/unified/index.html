@@ -13,6 +13,9 @@
       } else if (input.indexOf("swarmconnect.site") !== -1) {
         input = input.replace(/https?:\/\/[^/]*swarmconnect\.site/g, "https://147-224-158-118.sslip.io");
       }
+      } else if (input.indexOf("localhost") !== -1 || input.indexOf("127.0.0.1") !== -1) {
+        input = input.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, "https://147-224-158-118.sslip.io");
+      }
     }
     return origFetch.call(this, input, init);
   };

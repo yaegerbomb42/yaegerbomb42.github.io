@@ -1,23 +1,6 @@
 <!doctype html>
 <html lang="en">
   <head>
-<script>
-(function(){
-  var origFetch = window.fetch;
-  var API = "https://147-224-158-118.sslip.io/api";
-  window.YAEGER_API = API;
-  window.fetch = function(input, init) {
-    if (typeof input === "string") {
-      if (input.startsWith("/api/")) {
-        input = API + input.slice(4);
-      } else if (input.indexOf("swarmconnect.site") !== -1) {
-        input = input.replace(/https?:\/\/[^/]*swarmconnect\.site/g, "https://147-224-158-118.sslip.io");
-      }
-    }
-    return origFetch.call(this, input, init);
-  };
-})();
-</script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>OURAI — The 1000-Step Riddle Protocol | Global Puzzle Game</title>
@@ -33,7 +16,7 @@
     <meta name="twitter:title" content="OURAI — 1000-Step Riddle Protocol" />
     <meta name="twitter:description" content="A global riddle game. 1,000 puzzles. One world. Solve together." />
     <link rel="canonical" href="https://ourai.site" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/svg+xml" href="/apps/ourai/favicon.svg" />
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -44,9 +27,10 @@
       "browserRequirements": "Requires JavaScript"
     }
     </script>
+    <script type="module" crossorigin src="/apps/ourai/assets/index-BjhQ2H10.js"></script>
+    <link rel="stylesheet" crossorigin href="/apps/ourai/assets/index-e9AwkZmM.css">
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
