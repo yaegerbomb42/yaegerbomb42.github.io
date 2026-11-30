@@ -3,19 +3,69 @@
 <head>
 <script>
 (function(){
-  var origFetch = window.fetch;
   var API = "https://147-224-158-118.sslip.io/api";
+  var API_ORIGIN = "https://147-224-158-118.sslip.io";
   window.YAEGER_API = API;
-  window.fetch = function(input, init) {
-    if (typeof input === "string") {
-      if (input.startsWith("/api/")) {
-        input = API + input.slice(4);
-      } else if (input.indexOf("swarmconnect.site") !== -1) {
-        input = input.replace(/https?:\/\/[^/]*swarmconnect\.site/g, "https://147-224-158-118.sslip.io");
-      }
+
+  function rewriteUrl(u) {
+    if (typeof u !== "string") return u;
+    if (u.indexOf("/api/") === 0) return API + u.slice(4);
+    var out = u;
+    if (out.indexOf("swarmconnect.site") !== -1) {
+      out = out.replace(/https?:\/\/[^/]*swarmconnect\.site/g, API_ORIGIN);
     }
-    return origFetch.call(this, input, init);
-  };
+    if (out.indexOf("localhost") !== -1 || out.indexOf("127.0.0.1") !== -1) {
+      out = out.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+    }
+    return out;
+  }
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function(input, init) {
+      try {
+        if (typeof input === "string") {
+          input = rewriteUrl(input);
+        } else if (typeof URL !== "undefined" && input instanceof URL) {
+          input = rewriteUrl(input.href);
+        } else if (typeof Request !== "undefined" && input instanceof Request) {
+          var nextUrl = rewriteUrl(input.url);
+          if (nextUrl !== input.url) {
+            var opts = {
+              method: input.method,
+              headers: input.headers,
+              mode: input.mode,
+              credentials: input.credentials,
+              cache: input.cache,
+              redirect: input.redirect,
+              referrer: input.referrer,
+              integrity: input.integrity
+            };
+            if (input.method === "GET" || input.method === "HEAD") {
+              input = new Request(nextUrl, opts);
+            } else {
+              var self = this;
+              return input.clone().blob().then(function(body) {
+                opts.body = body;
+                return origFetch.call(self, new Request(nextUrl, opts), init);
+              });
+            }
+          }
+        }
+      } catch (e) {}
+      return origFetch.call(this, input, init);
+    };
+  }
+
+  // XMLHttpRequest fallback for apps that don't use fetch()
+  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      try { args[1] = rewriteUrl(String(url)); } catch (e) {}
+      return origOpen.apply(this, args);
+    };
+  }
 })();
 </script>
     <meta charset="UTF-8" />
