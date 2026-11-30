@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script>
+(function(){
+  var origFetch = window.fetch;
+  var API = "https://147-224-158-118.sslip.io/api";
+  window.YAEGER_API = API;
+  window.fetch = function(input, init) {
+    if (typeof input === "string") {
+      if (input.startsWith("/api/")) {
+        input = API + input.slice(4);
+      } else if (input.indexOf("swarmconnect.site") !== -1) {
+        input = input.replace(/https?:\/\/[^/]*swarmconnect\.site/g, "https://147-224-158-118.sslip.io");
+      }
+    }
+    return origFetch.call(this, input, init);
+  };
+})();
+</script>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Spider Connect — Tactical 2D Radar & Big Camera</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #030712;
+      --card-bg: #090f1d;
+      --border: #1e293b;
+      --cyan: #0ea5e9;
+      --cyan-bright: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Top Bar */
+    header {
+      height: 52px;
+      background: rgba(9, 15, 29, 0.95);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      z-index: 100;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-icon {
+      width: 32px;
+      height: 32px;
+      background: linear-gradient(135deg, #0284c7, #38bdf8);
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 14px rgba(14, 165, 233, 0.5);
+    }
+    .brand-title {
+      font-weight: 800;
+      font-size: 16px;
+      letter-spacing: -0.3px;
+    }
+    .status-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 12px;
+      font-family: 'JetBrains Mono', monospace;
+      font-weight: 600;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+    }
+    .dot.green { background: var(--green); box-shadow: 0 0 8px var(--green); }
+
+    .btn {
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: var(--text);
+      border-radius: 8px;
+      padding: 7px 14px;
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+    .btn:hover { background: #334155; }
+    .btn.active {
+      background: rgba(14, 165, 233, 0.2);
+      border-color: var(--cyan);
+      color: var(--cyan-bright);
+    }
+    .btn.estop {
+      background: #7f1d1d;
+      border-color: var(--red);
+      color: #fff;
+    }
+    .btn.estop:hover { background: #991b1b; }
+
+    /* 50 / 50 Balanced Grid */
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 480px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    /* 2D Canvas Container */
+    #radarStage {
+      position: relative;
+      background: #020617;
+      overflow: hidden;
+      cursor: crosshair;
+    }
+    #topDownCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .canvas-hud {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      background: rgba(9, 15, 29, 0.88);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      backdrop-filter: blur(8px);
+      pointer-events: none;
+      z-index: 10;
+    }
+    .hud-title { color: var(--cyan-bright); font-weight: 700; margin-bottom: 4px; }
+    .hud-sub { color: var(--muted); }
+
+    .canvas-hint {
+      position: absolute;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(9, 15, 29, 0.85);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: var(--cyan-bright);
+      padding: 6px 16px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+      pointer-events: none;
+      z-index: 10;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+    }
+
+    .canvas-tools {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 10;
+    }
+    .tool-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 8px;
+      background: rgba(9, 15, 29, 0.9);
+      border: 1px solid var(--border);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 16px;
+    }
+    .tool-btn:hover { background: #1e293b; color: var(--cyan-bright); }
+
+    .legend-box {
+      position: absolute;
+      bottom: 20px;
+      left: 16px;
+      background: rgba(9, 15, 29, 0.88);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      backdrop-filter: blur(8px);
+      z-index: 10;
+    }
+    .leg-row { display: flex; align-items: center; gap: 8px; }
+    .leg-color { width: 12px; height: 12px; border-radius: 3px; }
+
+    /* Right Sidebar (Big Camera & Telemetry) */
+    aside {
+      background: var(--card-bg);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+    }
+    .side-header {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Big HD Camera Box */
+    .cam-box {
+      position: relative;
+      width: 100%;
+      height: 360px;
+      background: #000;
+      overflow: hidden;
+      border-bottom: 1px solid var(--border);
+    }
+    #videoImg {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      background: #020617;
+    }
+    .cam-badge {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: rgba(0, 0, 0, 0.75);
+      border: 1px solid #334155;
+      border-radius: 4px;
+      padding: 3px 8px;
+      font-size: 10px;
+      font-family: 'JetBrains Mono', monospace;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .control-section {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .sec-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--cyan-bright);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .stat-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .stat-card {
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 7px 10px;
+    }
+    .stat-lbl { font-size: 10px; color: var(--muted); font-family: 'JetBrains Mono', monospace; }
+    .stat-val { font-size: 14px; font-weight: 700; margin-top: 2px; }
+
+    /* D-pad Drive Controls */
+    .dpad-container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      margin-top: 2px;
+    }
+    .dpad-row { display: flex; gap: 6px; }
+    .dpad-btn {
+      width: 44px;
+      height: 44px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 16px;
+    }
+    .dpad-btn:active { background: var(--cyan); }
+  </style>
+</head>
+<body>
+  <!-- Header Bar -->
+  <header>
+    <div class="brand">
+      <div class="brand-icon">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#fff" stroke-width="2.5">
+          <circle cx="12" cy="12" r="5"></circle>
+          <path d="M12 2v4m0 12v4M2 12h4m12 0h4"></path>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">HexaRadar 2D · Big Camera</div>
+      </div>
+    </div>
+
+    <div class="status-group">
+      <div class="pill" id="onlinePill">
+        <span class="dot green"></span>
+        <span id="linkStatusText">Robot Online</span>
+      </div>
+      <div class="pill">
+        <span style="color:var(--muted)">GAIT</span>
+        <span style="color:var(--green); font-weight:700">TRIPOD ONLY</span>
+      </div>
+      <div class="pill">
+        <span style="color:var(--muted)">BATT</span>
+        <span id="battText" style="color:var(--cyan-bright)">7.8V</span>
+      </div>
+      <button class="btn estop" id="estopBtn">E-STOP</button>
+    </div>
+  </header>
+
+  <!-- Workspace -->
+  <main>
+    <!-- Left: 2D Radar Canvas -->
+    <div id="radarStage">
+      <canvas id="topDownCanvas"></canvas>
+
+      <div class="canvas-hud">
+        <div class="hud-title">TOP-DOWN 2D RADAR (ALWAYS CENTERED)</div>
+        <div class="hud-sub">MODE: SYNCHRONIZED ALTERNATING TRIPOD</div>
+        <div class="hud-sub" id="hudCoords">ROBOT: (0, 0) · 0°</div>
+      </div>
+
+      <div class="canvas-tools">
+        <button class="tool-btn" id="zoomInBtn" title="Zoom In">+</button>
+        <button class="tool-btn" id="zoomOutBtn" title="Zoom Out">−</button>
+        <button class="tool-btn" id="btnRecenter" title="Center Lock">⊙</button>
+        <button class="tool-btn" id="btnClearMap" title="Clear Map">✕</button>
+      </div>
+
+      <div class="legend-box">
+        <div class="leg-row"><div class="leg-color" style="background:#0ea5e9; box-shadow:0 0 8px #0ea5e9;"></div><span>Permanent Wall (Solid Neon)</span></div>
+        <div class="leg-row"><div class="leg-color" style="background:#f59e0b; box-shadow:0 0 8px #f59e0b;"></div><span>Human / Dynamic (Decays automatically)</span></div>
+        <div class="leg-row"><div class="leg-color" style="background:#22c55e;"></div><span>A* Waypoint Trajectory</span></div>
+        <div class="leg-row"><div class="leg-color" style="background:#38bdf8;"></div><span>Continuous Whisker Radar Scan</span></div>
+      </div>
+
+      <div class="canvas-hint">TAP ANYWHERE ON 2D MAP TO RUN TO SPOT (AUTO-AVOIDING WALLS)</div>
+      <div id="canvasTooltip" style="position:absolute; pointer-events:none; z-index:20; background:#0f172a; border:1px solid #38bdf8; color:#38bdf8; font-family:'JetBrains Mono',monospace; font-size:11px; padding:4px 8px; border-radius:6px; display:none;"></div>
+    </div>
+
+    <!-- Right: Big Camera & Controls -->
+    <aside>
+      <div class="side-header">
+        <span>Robot Live Camera (Big View)</span>
+        <button class="btn" id="btnCenterHead" style="padding:3px 8px; font-size:11px;">🎯 Center</button>
+      </div>
+
+      <!-- Bigger Camera Viewport -->
+      <div class="cam-box">
+        <img id="videoImg" src="/video" alt="Robot Live Camera" onerror="setTimeout(() => { this.src = '/video?' + Date.now(); }, 2000)" />
+        <div class="cam-badge"><span class="dot green"></span> LIVE STREAM · 10.0.0.188</div>
+      </div>
+
+      <div class="control-section">
+        <div class="sec-title">Telemetry &amp; Wall Tracker</div>
+        <div class="stat-grid">
+          <div class="stat-card">
+            <div class="stat-lbl">WALL CLEARANCE</div>
+            <div class="stat-val" id="sonarRange" style="color:var(--cyan-bright)">--</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-lbl">MAPPED WALLS</div>
+            <div class="stat-val" id="wallCountVal">0 pts</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-lbl">GAIT METHOD</div>
+            <div class="stat-val" style="color:var(--green)">TRIPOD</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-lbl">SAFETY BUFFER</div>
+            <div class="stat-val" style="color:var(--amber)">28 cm</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="control-section">
+        <div class="sec-title">Lighting Controls</div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+          <button class="btn" id="btnLedWhite">💡 White Light</button>
+          <button class="btn" id="btnLedCyan">🔵 Neon Cyan</button>
+          <button class="btn" id="btnLedOff">⚫ Lights Off</button>
+          <button class="btn" id="btnRoam">🛰️ Auto-Roam</button>
+        </div>
+      </div>
+
+      <div class="control-section">
+        <div class="sec-title">Manual Drive Assist (Tripod)</div>
+        <div class="dpad-container">
+          <button class="dpad-btn" id="btnFwd">▲</button>
+          <div class="dpad-row">
+            <button class="dpad-btn" id="btnLeft">◄</button>
+            <button class="dpad-btn" id="btnStop" style="background:#7f1d1d">■</button>
+            <button class="dpad-btn" id="btnRight">►</button>
+          </div>
+          <button class="dpad-btn" id="btnBack">▼</button>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

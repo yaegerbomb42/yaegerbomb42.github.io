@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+<script>
+(function(){
+  var origFetch = window.fetch;
+  var API = "https://147-224-158-118.sslip.io/api";
+  window.YAEGER_API = API;
+  window.fetch = function(input, init) {
+    if (typeof input === "string") {
+      if (input.startsWith("/api/")) {
+        input = API + input.slice(4);
+      } else if (input.indexOf("swarmconnect.site") !== -1) {
+        input = input.replace(/https?:\/\/[^/]*swarmconnect\.site/g, "https://147-224-158-118.sslip.io");
+      }
+    }
+    return origFetch.call(this, input, init);
+  };
+})();
+</script>
+  <meta charset="UTF-8" />
+  <link rel="icon" type="image/png" href="/logo.png" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="CalAI - Modern AI-powered calendar application with glassmorphism design" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/logo.png" />
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/sw.js');
+      });
+    }
+  </script>
+  <title>CalAI - AI-Powered Calendar</title>
+  <script type="module" crossorigin src="./assets/index-BevMZirw.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-B81y7Mvk.css">
+</head>
+
+<body>
+  <div id="root"></div>
+</body>
+
+</html>

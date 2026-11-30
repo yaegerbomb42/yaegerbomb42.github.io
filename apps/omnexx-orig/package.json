@@ -1,0 +1,1 @@
+{"name":"omnexx-site","private":true,"scripts":{"build":"rm -rf dist && mkdir -p dist && cp index.html dist/ && cp -R public/. dist/"}}
