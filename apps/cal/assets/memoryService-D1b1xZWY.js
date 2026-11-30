@@ -1,0 +1,5 @@
+import{w as t}from"./index-DZcf6lAB.js";const s="calai-user-memory";class m{constructor(){this.memory=this.loadMemory()}loadMemory(){try{const e=localStorage.getItem(s);return e?JSON.parse(e):{facts:[],preferences:{},lessons:[],locations:{}}}catch(e){return t.error("Failed to load memory",e),{facts:[],preferences:{},lessons:[],locations:{}}}}saveMemory(){try{localStorage.setItem(s,JSON.stringify(this.memory))}catch(e){t.error("Failed to save memory",e)}}addFact(e){this.memory.facts.includes(e)||(this.memory.facts.push(e),this.saveMemory())}setNamedLocation(e,o){this.memory.locations[e.toLowerCase()]=o,this.saveMemory()}getNamedLocation(e){return this.memory.locations[e.toLowerCase()]}getMemoryContext(){let e=`USER KNOWLEDGE:
+`;this.memory.facts.length>0&&(e+=`- Facts: ${this.memory.facts.join(", ")}
+`);const o=Object.entries(this.memory.locations);return o.length>0&&(e+=`- Known Locations:
+`,o.forEach(([r,a])=>{e+=`  * ${r}: ${a}
+`})),e}clearMemory(){this.memory={facts:[],preferences:{},lessons:[],locations:{}},this.saveMemory()}}const i=new m;export{i as memoryService};
