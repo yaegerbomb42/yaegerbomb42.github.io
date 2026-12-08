@@ -1,0 +1,168 @@
+<!DOCTYPE html><!--XQ_4OiyYVgV2a_wS8rOgg--><html lang="en"><head>
+<!-- YAEGER_API_BRIDGE -->
+<script>
+(function(){
+  var API = "https://147-224-158-118.sslip.io/api";
+  var API_ORIGIN = "https://147-224-158-118.sslip.io";
+  window.YAEGER_API = API;
+
+  function rewriteUrl(u) {
+    if (typeof u !== "string") return u;
+    if (u.indexOf("/api/") === 0) return API + u.slice(4);
+    var out = u;
+    out = out.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app)/g, API_ORIGIN);
+    out = out.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+    return out;
+  }
+
+  function offlineFallback(urlStr, init) {
+    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
+    var p = String(urlStr || "");
+    try { p = new URL(p, location.href).pathname; } catch (e) {}
+    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
+    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
+    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
+    var payload = null;
+
+    if (p.indexOf("/api/notes") === 0) {
+      var list = read([]);
+      if (method === "POST") {
+        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        list.unshift(item); write(list); payload = item;
+      } else { payload = list; }
+    } else if (p.indexOf("/api/monk/notes") === 0) {
+      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
+      if (method === "POST") {
+        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
+        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
+      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
+    } else if (p.indexOf("/api/monk/reflect") === 0) {
+      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
+    } else if (p.indexOf("/api/sphere/content") === 0) {
+      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
+      if (method === "POST") {
+        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
+        write(slist);
+      }
+      payload = { items: slist };
+    } else if (p.indexOf("/api/clipper/process") === 0) {
+      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
+        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
+        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
+      ]};
+    } else if (p.indexOf("/api/bucket") === 0) {
+      payload = { items: read([]) };
+    } else if (p.indexOf("/api/entries") === 0) {
+      payload = { entries: read([]) };
+    } else if (p.indexOf("/api/challenges/") === 0) {
+      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
+    } else if (p.indexOf("/api/metrics") === 0) {
+      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
+    } else if (p.indexOf("/api/posts") === 0) {
+      payload = [];
+    } else if (p === "/api/health") {
+      payload = { ok: true, status: "ok", service: "offline-fallback" };
+    } else if (p === "/api/projects") {
+      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
+      payload = { directives: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
+      payload = { cycles: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
+      payload = null;
+    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
+      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
+    } else if (p === "/api/telemetry/sessions") {
+      payload = { sessions: [] };
+    } else if (p === "/api/needs-you") {
+      payload = { items: [], count: 0 };
+    } else if (p === "/api/keys") {
+      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
+    } else if (p === "/api/models") {
+      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
+    } else if (p === "/api/roles") {
+      payload = { roles: [] };
+    } else if (p.indexOf("/api/router/") === 0) {
+      payload = { sessions: [], aliases: [] };
+    } else if (p === "/api/stats") {
+      var now = Date.now();
+      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
+    } else if (p === "/api/report") {
+      payload = { ok: true };
+    } else if (p === "/api/computers") {
+      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
+    } else if (p.indexOf("/api/kv/") === 0) {
+      var kvKey = "yaeger_kv:" + p;
+      if (method === "POST" || method === "PUT" || method === "PATCH") {
+        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
+        payload = { ok: true, value: kb };
+      } else {
+        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
+        payload = { value: kr, items: kr || {} };
+      }
+    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
+      payload = { results: [], provider: "offline-fallback" };
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0) {
+      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
+      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
+    } else {
+      payload = { ok: true, offline: true };
+    }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function(input, init) {
+      var targetUrl = "";
+      try {
+        if (typeof input === "string") {
+          input = rewriteUrl(input);
+          targetUrl = input;
+        } else if (typeof URL !== "undefined" && input instanceof URL) {
+          input = rewriteUrl(input.href);
+          targetUrl = input;
+        } else if (typeof Request !== "undefined" && input instanceof Request) {
+          var nextUrl = rewriteUrl(input.url);
+          targetUrl = nextUrl;
+          if (nextUrl !== input.url) {
+            var opts = {
+              method: input.method, headers: input.headers, mode: input.mode,
+              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
+              referrer: input.referrer, integrity: input.integrity
+            };
+            if (input.method === "GET" || input.method === "HEAD") {
+              input = new Request(nextUrl, opts);
+            } else {
+              var self = this;
+              return input.clone().blob().then(function(body) {
+                opts.body = body;
+                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
+              });
+            }
+          }
+        }
+      } catch (e) {}
+      var p = origFetch.call(this, input, init);
+      if (targetUrl.indexOf(API_ORIGIN) === 0) {
+        return p.catch(function() { return offlineFallback(targetUrl, init); });
+      }
+      return p;
+    };
+  }
+
+  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      try { args[1] = rewriteUrl(String(url)); } catch (e) {}
+      return origOpen.apply(this, args);
+    };
+  }
+})();
+</script>
+<!-- /YAEGER_API_BRIDGE --><meta charSet="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="stylesheet" href="/apps/swarmagents-orig/_next/static/css/018a8e25f242b800.css" data-precedence="next"/><link rel="preload" as="script" fetchPriority="low" href="/apps/swarmagents-orig/_next/static/chunks/webpack-10334fa2a992d599.js"/><script src="/apps/swarmagents-orig/_next/static/chunks/4bd1b696-c023c6e3521b1417.js" async=""></script><script src="/apps/swarmagents-orig/_next/static/chunks/255-b23af5df356df051.js" async=""></script><script src="/apps/swarmagents-orig/_next/static/chunks/main-app-183bb07b67ac1bb8.js" async=""></script><script src="/apps/swarmagents-orig/_next/static/chunks/619-ba102abea3e3d0e4.js" async=""></script><script src="/apps/swarmagents-orig/_next/static/chunks/app/error-92198985cf9fe458.js" async=""></script><script src="/apps/swarmagents-orig/_next/static/chunks/app/not-found-e62359a77c61b597.js" async=""></script><title>About — SwarmAgents</title><meta name="description" content="What SwarmAgents is and what it does."/><link rel="manifest" href="/apps/swarmagents-orig/manifest.webmanifest"/><link rel="icon" href="/apps/swarmagents-orig/favicon.ico" type="image/x-icon" sizes="16x16"/><link rel="icon" href="/apps/swarmagents-orig/icon.png?6e0b631088e906cc" type="image/png" sizes="512x512"/><link rel="apple-touch-icon" href="/apps/swarmagents-orig/apple-icon.png?16654bf59f222ae8" type="image/png" sizes="180x180"/><script src="/apps/swarmagents-orig/_next/static/chunks/polyfills-42372ed130431b0a.js" noModule=""></script></head><body data-nonce=""><div hidden=""><!--$--><!--/$--></div><!--$--><main class="min-h-dvh bg-[#07070a] text-white antialiased"><div class="mx-auto max-w-2xl px-5 py-16"><p class="font-mono text-[11px] uppercase tracking-[0.2em] text-cyan-300/70">SwarmAgents</p><h1 class="mt-3 text-3xl font-semibold">About</h1><div class="mt-6 space-y-4 text-sm leading-relaxed text-white/70"><p>SwarmAgents is a single chat bar that drives an autonomous agent running on its own Linux computer. You describe what you want — build something, fetch something, run a command — and the agent plans the work, runs it in the VM, and shows you what it did.</p><p>One prompt bar, one agent, every tool. The agent works in a pipeline of roles you can reorder, against providers you bring yourself — your own API keys, stored per account and encrypted at rest. You need at least one provider configured before the agent can run; with none set up, a run errors until you add one.</p><p>SwarmAgents is under active development. Some pages linked from the product are still being written; this page and the<!-- --> <a href="/status" class="text-cyan-300 underline underline-offset-2 hover:text-cyan-200">status page</a> <!-- -->are the public pages that exist today.</p></div><p class="mt-10 border-t border-white/10 pt-6 text-xs text-white/40"><a href="/" class="text-cyan-300 hover:text-cyan-200">← Back to the console</a></p></div></main><!--$--><!--/$--><!--/$--><script src="/apps/swarmagents-orig/_next/static/chunks/webpack-10334fa2a992d599.js" id="_R_" async=""></script><script>(self.__next_f=self.__next_f||[]).push([0])</script><script>self.__next_f.push([1,"1:\"$Sreact.fragment\"\n2:I[9766,[],\"\"]\n3:I[9567,[\"619\",\"static/chunks/619-ba102abea3e3d0e4.js\",\"39\",\"static/chunks/app/error-92198985cf9fe458.js\"],\"default\"]\n4:I[8924,[],\"\"]\n5:I[2619,[\"619\",\"static/chunks/619-ba102abea3e3d0e4.js\",\"345\",\"static/chunks/app/not-found-e62359a77c61b597.js\"],\"\"]\n6:I[4431,[],\"OutletBoundary\"]\n8:I[5278,[],\"AsyncMetadataOutlet\"]\na:I[4431,[],\"ViewportBoundary\"]\nc:I[4431,[],\"MetadataBoundary\"]\nd:\"$Sreact.suspense\"\nf:I[7150,[],\"\"]\n:HL[\"/apps/swarmagents-orig/_next/static/css/018a8e25f242b800.css\",\"style\"]\n"])</script><script>self.__next_f.push([1,"0:{\"P\":null,\"b\":\"XQ_4OiyYVgV2a-wS8rOgg\",\"p\":\"/apps/swarmagents-orig\",\"c\":[\"\",\"about\",\"\"],\"i\":false,\"f\":[[[\"\",{\"children\":[\"about\",{\"children\":[\"__PAGE__\",{}]}]},\"$undefined\",\"$undefined\",true],[\"\",[\"$\",\"$1\",\"c\",{\"children\":[[[\"$\",\"link\",\"0\",{\"rel\":\"stylesheet\",\"href\":\"/apps/swarmagents-orig/_next/static/css/018a8e25f242b800.css\",\"precedence\":\"next\",\"crossOrigin\":\"$undefined\",\"nonce\":\"$undefined\"}]],[\"$\",\"html\",null,{\"lang\":\"en\",\"children\":[\"$\",\"body\",null,{\"data-nonce\":\"\",\"children\":[\"$\",\"$L2\",null,{\"parallelRouterKey\":\"children\",\"error\":\"$3\",\"errorStyles\":[],\"errorScripts\":[],\"template\":[\"$\",\"$L4\",null,{}],\"templateStyles\":\"$undefined\",\"templateScripts\":\"$undefined\",\"notFound\":[[\"$\",\"main\",null,{\"className\":\"flex min-h-dvh flex-col items-center justify-center bg-[#07070a] px-4 text-center text-white antialiased\",\"children\":[[\"$\",\"p\",null,{\"className\":\"font-mono text-xs uppercase tracking-[0.3em] text-white/40\",\"children\":\"404\"}],[\"$\",\"h1\",null,{\"className\":\"mt-4 text-2xl font-semibold tracking-tight sm:text-3xl\",\"children\":\"This page doesn’t exist.\"}],[\"$\",\"p\",null,{\"className\":\"mt-3 max-w-md text-sm leading-relaxed text-white/50\",\"children\":\"The link may be outdated, the share token invalid, or the page moved. Head back to your workspace to keep going.\"}],[\"$\",\"$L5\",null,{\"href\":\"/\",\"className\":\"mt-8 inline-flex items-center rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm text-white/80 transition hover:bg-white/10 hover:text-white\",\"children\":\"Back to the workspace\"}]]}],[]],\"forbidden\":\"$undefined\",\"unauthorized\":\"$undefined\"}]}]}]]}],{\"children\":[\"about\",[\"$\",\"$1\",\"c\",{\"children\":[null,[\"$\",\"$L2\",null,{\"parallelRouterKey\":\"children\",\"error\":\"$undefined\",\"errorStyles\":\"$undefined\",\"errorScripts\":\"$undefined\",\"template\":[\"$\",\"$L4\",null,{}],\"templateStyles\":\"$undefined\",\"templateScripts\":\"$undefined\",\"notFound\":\"$undefined\",\"forbidden\":\"$undefined\",\"unauthorized\":\"$undefined\"}]]}],{\"children\":[\"__PAGE__\",[\"$\",\"$1\",\"c\",{\"children\":[[\"$\",\"main\",null,{\"className\":\"min-h-dvh bg-[#07070a] text-white antialiased\",\"children\":[\"$\",\"div\",null,{\"className\":\"mx-auto max-w-2xl px-5 py-16\",\"children\":[[\"$\",\"p\",null,{\"className\":\"font-mono text-[11px] uppercase tracking-[0.2em] text-cyan-300/70\",\"children\":\"SwarmAgents\"}],[\"$\",\"h1\",null,{\"className\":\"mt-3 text-3xl font-semibold\",\"children\":\"About\"}],[\"$\",\"div\",null,{\"className\":\"mt-6 space-y-4 text-sm leading-relaxed text-white/70\",\"children\":[[\"$\",\"p\",null,{\"children\":\"SwarmAgents is a single chat bar that drives an autonomous agent running on its own Linux computer. You describe what you want — build something, fetch something, run a command — and the agent plans the work, runs it in the VM, and shows you what it did.\"}],[\"$\",\"p\",null,{\"children\":\"One prompt bar, one agent, every tool. The agent works in a pipeline of roles you can reorder, against providers you bring yourself — your own API keys, stored per account and encrypted at rest. You need at least one provider configured before the agent can run; with none set up, a run errors until you add one.\"}],[\"$\",\"p\",null,{\"children\":[\"SwarmAgents is under active development. Some pages linked from the product are still being written; this page and the\",\" \",[\"$\",\"a\",null,{\"href\":\"/status\",\"className\":\"text-cyan-300 underline underline-offset-2 hover:text-cyan-200\",\"children\":\"status page\"}],\" \",\"are the public pages that exist today.\"]}]]}],[\"$\",\"p\",null,{\"className\":\"mt-10 border-t border-white/10 pt-6 text-xs text-white/40\",\"children\":[\"$\",\"a\",null,{\"href\":\"/\",\"className\":\"text-cyan-300 hover:text-cyan-200\",\"children\":\"← Back to the console\"}]}]]}]}],null,[\"$\",\"$L6\",null,{\"children\":[\"$L7\",[\"$\",\"$L8\",null,{\"promise\":\"$@9\"}]]}]]}],{},null,false]},null,false]},[[\"$\",\"main\",\"l\",{\"className\":\"flex min-h-dvh flex-col items-center justify-center bg-[#07070a] px-4 text-center text-white antialiased\",\"children\":[[\"$\",\"div\",null,{\"aria-hidden\":true,\"className\":\"h-9 w-9 animate-spin rounded-full border-2 border-white/15 border-t-white/70\"}],[\"$\",\"p\",null,{\"className\":\"mt-5 text-sm text-white/50\",\"children\":\"Loading…\"}]]}],[],[]],false],[\"$\",\"$1\",\"h\",{\"children\":[null,[[\"$\",\"$La\",null,{\"children\":\"$Lb\"}],null],[\"$\",\"$Lc\",null,{\"children\":[\"$\",\"div\",null,{\"hidden\":true,\"children\":[\"$\",\"$d\",null,{\"fallback\":null,\"children\":\"$Le\"}]}]}]]}],false]],\"m\":\"$undefined\",\"G\":[\"$f\",[]],\"s\":false,\"S\":true}\n"])</script><script>self.__next_f.push([1,"b:[[\"$\",\"meta\",\"0\",{\"charSet\":\"utf-8\"}],[\"$\",\"meta\",\"1\",{\"name\":\"viewport\",\"content\":\"width=device-width, initial-scale=1\"}]]\n7:null\n"])</script><script>self.__next_f.push([1,"10:I[622,[],\"IconMark\"]\n"])</script><script>self.__next_f.push([1,"9:{\"metadata\":[[\"$\",\"title\",\"0\",{\"children\":\"About — SwarmAgents\"}],[\"$\",\"meta\",\"1\",{\"name\":\"description\",\"content\":\"What SwarmAgents is and what it does.\"}],[\"$\",\"link\",\"2\",{\"rel\":\"manifest\",\"href\":\"/apps/swarmagents-orig/manifest.webmanifest\",\"crossOrigin\":\"$undefined\"}],[\"$\",\"link\",\"3\",{\"rel\":\"icon\",\"href\":\"/apps/swarmagents-orig/favicon.ico\",\"type\":\"image/x-icon\",\"sizes\":\"16x16\"}],[\"$\",\"link\",\"4\",{\"rel\":\"icon\",\"href\":\"/apps/swarmagents-orig/icon.png?6e0b631088e906cc\",\"type\":\"image/png\",\"sizes\":\"512x512\"}],[\"$\",\"link\",\"5\",{\"rel\":\"apple-touch-icon\",\"href\":\"/apps/swarmagents-orig/apple-icon.png?16654bf59f222ae8\",\"type\":\"image/png\",\"sizes\":\"180x180\"}],[\"$\",\"$L10\",\"6\",{}]],\"error\":null,\"digest\":\"$undefined\"}\n"])</script><script>self.__next_f.push([1,"e:\"$9:metadata\"\n"])</script></body></html>

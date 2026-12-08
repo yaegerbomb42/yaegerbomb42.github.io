@@ -86,9 +86,26 @@
       payload = { roles: [] };
     } else if (p.indexOf("/api/router/") === 0) {
       payload = { sessions: [], aliases: [] };
+    } else if (p === "/api/stats") {
+      var now = Date.now();
+      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
+    } else if (p === "/api/report") {
+      payload = { ok: true };
+    } else if (p === "/api/computers") {
+      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
+    } else if (p.indexOf("/api/kv/") === 0) {
+      var kvKey = "yaeger_kv:" + p;
+      if (method === "POST" || method === "PUT" || method === "PATCH") {
+        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
+        payload = { ok: true, value: kb };
+      } else {
+        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
+        payload = { value: kr, items: kr || {} };
+      }
     } else if (p.indexOf("/api/roadmap-analysis") === 0) {
       payload = { results: [], provider: "offline-fallback" };
-    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat/completions") === 0 || p.indexOf("/api/studio/chat") === 0) {
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0) {
       var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
       payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
     } else {
@@ -147,6 +164,13 @@
   }
 })();
 </script>
+<!-- /YAEGER_API_BRIDGE -->
+<meta charset="UTF-8" />
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
 <!-- /YAEGER_API_BRIDGE -->
 <!-- YAEGER_API_BRIDGE -->
 

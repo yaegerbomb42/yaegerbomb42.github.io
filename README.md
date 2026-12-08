@@ -2,14 +2,14 @@
 
 Live showcase hub: **https://yaegerbomb42.github.io**
 
-A single-page arena hosting **57 live pods** (9 unified Arena/AI/media pods + 48 original/adapted source apps recovered across `yaegerbomb42/monolith`, `backup-20261120`, and local Mac archives), all loading directly from `https://yaegerbomb42.github.io`.
+A single-page arena hosting **60 live pods** (9 unified Arena/AI/media pods + 51 original/adapted source apps recovered across `yaegerbomb42/monolith`, `backup-20261120`, and local Mac archives), all loading directly from `https://yaegerbomb42.github.io`.
 
 ## Structure
 
 ```
 index.html          hub shell
 assets/             hub JS + CSS bundles
-apps/<slug>/        48 staged original/adapted apps (self-contained, relative paths)
+apps/<slug>/        51 staged original/adapted apps (self-contained, relative paths)
 .nojekyll           required so GitHub Pages serves Next.js /_next/ and static files verbatim
 ```
 
