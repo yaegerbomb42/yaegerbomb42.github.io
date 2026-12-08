@@ -7,11 +7,26 @@
 
   function rewriteUrl(u) {
     if (typeof u !== "string") return u;
-    if (u.indexOf("/api/") === 0) return API + u.slice(4);
-    var out = u;
-    out = out.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app)/g, API_ORIGIN);
-    out = out.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
-    return out;
+    var cleanU = u;
+    cleanU = cleanU.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app|whatisbest\.cloud)/g, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/[a-z0-9-]+\.147-224-158-118\.sslip\.io/gi, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+
+    var relPrefixes = [
+      "/challenges/", "/player/", "/comparison/", "/telemetry/", "/i18n/",
+      "/runtime/", "/mcp/", "/vm/", "/auth/", "/stream/"
+    ];
+    for (var i = 0; i < relPrefixes.length; i++) {
+      if (cleanU.indexOf(relPrefixes[i]) === 0) return API + cleanU;
+      var absP = API_ORIGIN + relPrefixes[i];
+      if (cleanU.indexOf(absP) === 0) return API + cleanU.slice(API_ORIGIN.length);
+    }
+    if (cleanU.indexOf("/dandd/stats") !== -1 || cleanU === "/stats") return API + "/stats";
+    if (cleanU.indexOf("/pixelworld/status") !== -1 || cleanU === "/status") return API + "/v1/status";
+    if (cleanU.indexOf("/spider-connect/video") !== -1 || cleanU === "/video") return API + "/stream/feed";
+    if (cleanU.indexOf("/stream/feed") !== -1) return API + "/stream/feed";
+    if (cleanU.indexOf("/api/") === 0) return API + cleanU.slice(4);
+    return cleanU;
   }
 
   function offlineFallback(urlStr, init) {
@@ -143,6 +158,10 @@
   var origFetch = window.fetch;
   if (typeof origFetch === "function") {
     window.fetch = function(input, init) {
+      var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
+      if (rawCheck.indexOf("socket.io") !== -1) {
+        return Promise.resolve(new Response('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}', { status: 200, headers: { "Content-Type": "text/plain" } }));
+      }
       var targetUrl = "";
       try {
         if (typeof input === "string") {
@@ -184,12 +203,26 @@
     var origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(method, url) {
       var args = Array.prototype.slice.call(arguments);
-      try { args[1] = rewriteUrl(String(url)); } catch (e) {}
+      try {
+        var uStr = String(url);
+        if (uStr.indexOf("socket.io") !== -1) {
+          args[1] = "data:text/plain," + encodeURIComponent('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}');
+          args[0] = "GET";
+        } else {
+          args[1] = rewriteUrl(uStr);
+        }
+      } catch (e) {}
       return origOpen.apply(this, args);
     };
   }
 })();
 </script>
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
 <!-- /YAEGER_API_BRIDGE -->
 <!-- YAEGER_API_BRIDGE -->
 
