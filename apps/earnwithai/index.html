@@ -1,6 +1,7 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
+<!-- YAEGER_API_BRIDGE -->
 <script>
 (function(){
   var API = "https://147-224-158-118.sslip.io/api";
@@ -11,35 +12,113 @@
     if (typeof u !== "string") return u;
     if (u.indexOf("/api/") === 0) return API + u.slice(4);
     var out = u;
-    if (out.indexOf("swarmconnect.site") !== -1) {
-      out = out.replace(/https?:\/\/[^/]*swarmconnect\.site/g, API_ORIGIN);
-    }
-    if (out.indexOf("localhost") !== -1 || out.indexOf("127.0.0.1") !== -1) {
-      out = out.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
-    }
+    out = out.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app)/g, API_ORIGIN);
+    out = out.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
     return out;
+  }
+
+  function offlineFallback(urlStr, init) {
+    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
+    var p = String(urlStr || "");
+    try { p = new URL(p, location.href).pathname; } catch (e) {}
+    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
+    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
+    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
+    var payload = null;
+
+    if (p.indexOf("/api/notes") === 0) {
+      var list = read([]);
+      if (method === "POST") {
+        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        list.unshift(item); write(list); payload = item;
+      } else { payload = list; }
+    } else if (p.indexOf("/api/monk/notes") === 0) {
+      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
+      if (method === "POST") {
+        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
+        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
+      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
+    } else if (p.indexOf("/api/monk/reflect") === 0) {
+      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
+    } else if (p.indexOf("/api/sphere/content") === 0) {
+      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
+      if (method === "POST") {
+        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
+        write(slist);
+      }
+      payload = { items: slist };
+    } else if (p.indexOf("/api/clipper/process") === 0) {
+      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
+        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
+        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
+      ]};
+    } else if (p.indexOf("/api/bucket") === 0) {
+      payload = { items: read([]) };
+    } else if (p.indexOf("/api/entries") === 0) {
+      payload = { entries: read([]) };
+    } else if (p.indexOf("/api/challenges/") === 0) {
+      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
+    } else if (p.indexOf("/api/metrics") === 0) {
+      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
+    } else if (p.indexOf("/api/posts") === 0) {
+      payload = [];
+    } else if (p === "/api/health") {
+      payload = { ok: true, status: "ok", service: "offline-fallback" };
+    } else if (p === "/api/projects") {
+      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
+      payload = { directives: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
+      payload = { cycles: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
+      payload = null;
+    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
+      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
+    } else if (p === "/api/telemetry/sessions") {
+      payload = { sessions: [] };
+    } else if (p === "/api/needs-you") {
+      payload = { items: [], count: 0 };
+    } else if (p === "/api/keys") {
+      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
+    } else if (p === "/api/models") {
+      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
+    } else if (p === "/api/roles") {
+      payload = { roles: [] };
+    } else if (p.indexOf("/api/router/") === 0) {
+      payload = { sessions: [], aliases: [] };
+    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
+      payload = { results: [], provider: "offline-fallback" };
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat/completions") === 0 || p.indexOf("/api/studio/chat") === 0) {
+      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
+      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
+    } else {
+      payload = { ok: true, offline: true };
+    }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
   }
 
   var origFetch = window.fetch;
   if (typeof origFetch === "function") {
     window.fetch = function(input, init) {
+      var targetUrl = "";
       try {
         if (typeof input === "string") {
           input = rewriteUrl(input);
+          targetUrl = input;
         } else if (typeof URL !== "undefined" && input instanceof URL) {
           input = rewriteUrl(input.href);
+          targetUrl = input;
         } else if (typeof Request !== "undefined" && input instanceof Request) {
           var nextUrl = rewriteUrl(input.url);
+          targetUrl = nextUrl;
           if (nextUrl !== input.url) {
             var opts = {
-              method: input.method,
-              headers: input.headers,
-              mode: input.mode,
-              credentials: input.credentials,
-              cache: input.cache,
-              redirect: input.redirect,
-              referrer: input.referrer,
-              integrity: input.integrity
+              method: input.method, headers: input.headers, mode: input.mode,
+              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
+              referrer: input.referrer, integrity: input.integrity
             };
             if (input.method === "GET" || input.method === "HEAD") {
               input = new Request(nextUrl, opts);
@@ -47,13 +126,17 @@
               var self = this;
               return input.clone().blob().then(function(body) {
                 opts.body = body;
-                return origFetch.call(self, new Request(nextUrl, opts), init);
+                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
               });
             }
           }
         }
       } catch (e) {}
-      return origFetch.call(this, input, init);
+      var p = origFetch.call(this, input, init);
+      if (targetUrl.indexOf(API_ORIGIN) === 0) {
+        return p.catch(function() { return offlineFallback(targetUrl, init); });
+      }
+      return p;
     };
   }
 
@@ -67,16 +150,354 @@
   }
 })();
 </script>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>EarnWithAI</title>
-    <style>
-        body { background: #000; color: #fff; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; font-family: sans-serif; overflow: hidden; }
-        .glow { font-size: 2rem; background: linear-gradient(135deg, #22c55e 0%, #16a34a 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; filter: drop-shadow(0 0 10px rgba(34, 197, 94, 0.3)); }
-    </style>
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>EarnWithAI — Opportunity Lab</title>
+<style>
+  :root{
+    --bg:#05070b; --panel:#0b1118; --panel2:#0f1722; --line:#1b2733;
+    --text:#e6edf6; --dim:#8095ab; --green:#22c55e; --green2:#4ade80; --blue:#38bdf8;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;min-height:100vh;
+    background:
+      radial-gradient(900px 520px at 12% -8%, rgba(34,197,94,.12), transparent 60%),
+      radial-gradient(800px 480px at 92% 4%, rgba(56,189,248,.10), transparent 55%),
+      var(--bg);
+    color:var(--text);
+    font:14px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  }
+  .wrap{max-width:1040px;margin:0 auto;padding:26px 18px 70px}
+  header{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;margin-bottom:22px}
+  .brand{display:flex;align-items:center;gap:12px}
+  .logo{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;font-size:20px;
+    background:linear-gradient(145deg,#0f2a1a,#07130c);border:1px solid #1d4d2f;
+    box-shadow:0 0 24px rgba(34,197,94,.16) inset}
+  h1{margin:0;font-size:20px;letter-spacing:.02em}
+  .tagline{color:var(--dim);font-size:12px}
+  .badge{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:6px 12px;font-size:11px;color:var(--dim)}
+  .badge b{color:var(--green2)}
+  .panel{background:linear-gradient(180deg,var(--panel),#080d13);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:18px}
+  .panel h2{margin:0 0 12px;font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);font-weight:600}
+  .row{display:flex;gap:10px;flex-wrap:wrap}
+  input,textarea,select,button{font:inherit;color:inherit}
+  input,textarea,select{
+    width:100%;background:#070c12;border:1px solid var(--line);border-radius:10px;padding:11px 12px;outline:none;
+    transition:border-color .15s
+  }
+  input:focus,textarea:focus,select:focus{border-color:var(--green)}
+  textarea{resize:vertical;min-height:76px}
+  button{
+    background:linear-gradient(180deg,#123322,#0b2116);border:1px solid #1f5c37;color:#c8ffdc;
+    border-radius:10px;padding:11px 18px;cursor:pointer;font-weight:600;letter-spacing:.02em;
+    transition:transform .08s,border-color .15s,filter .15s
+  }
+  button:hover{border-color:var(--green2);filter:brightness(1.12)}
+  button:active{transform:translateY(1px)}
+  button:disabled{opacity:.5;cursor:progress}
+  button.ghost{background:transparent;border-color:var(--line);color:var(--dim);font-weight:500}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:760px){.grid2{grid-template-columns:1fr}}
+  label{display:block;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);margin:0 0 6px}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  .chip{border:1px solid var(--line);background:#0a1219;border-radius:999px;padding:6px 12px;font-size:12px;color:var(--dim);cursor:pointer;user-select:none;transition:all .15s}
+  .chip.on{border-color:var(--green);color:#d6ffe4;background:#0d2417}
+  .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
+  .opp{background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:15px;display:flex;flex-direction:column;gap:9px;
+    animation:rise .35s ease both}
+  @keyframes rise{from{opacity:0;transform:translateY(8px)}}
+  .opp h3{margin:0;font-size:15px;line-height:1.35}
+  .opp p{margin:0;color:#a7bacd;font-size:13px}
+  .opp .meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:8px}
+  .pill{font-size:10px;letter-spacing:.08em;text-transform:uppercase;border-radius:999px;padding:3px 9px;border:1px solid var(--line);color:var(--dim)}
+  .pill.easy{color:#8ef0b0;border-color:#1f5c37}
+  .pill.medium{color:#ffd88a;border-color:#5c4a1f}
+  .pill.hard{color:#ff9fb0;border-color:#5c2431}
+  .money{color:var(--green2);font-weight:700}
+  .status{font-size:12px;color:var(--dim);min-height:18px;margin-top:10px}
+  .status.err{color:#ff9fb0}
+  .skeleton{height:110px;border-radius:14px;background:linear-gradient(90deg,#0d151f,#131e2a,#0d151f);background-size:200% 100%;animation:sh 1.2s infinite}
+  @keyframes sh{to{background-position:-200% 0}}
+  .empty{color:var(--dim);text-align:center;padding:30px;font-size:13px;border:1px dashed var(--line);border-radius:14px}
+</style>
 </head>
 <body>
-    <div class="glow">EarnWithAI</div>
-    <script src="https://yaeger.info/tracker.js" async defer></script>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo">💸</div>
+      <div>
+        <h1>EarnWithAI</h1>
+        <div class="tagline">Turn your skills into AI-assisted income streams</div>
+      </div>
+    </div>
+    <div class="badge">ROUTER <b id="routeBadge">smart-fast</b></div>
+  </header>
+
+  <section class="panel">
+    <h2>Your profile</h2>
+    <div class="grid2">
+      <div>
+        <label for="skills">Skills &amp; strengths</label>
+        <textarea id="skills" placeholder="e.g. React, technical writing, video editing, sales"></textarea>
+      </div>
+      <div>
+        <label for="hours">Hours per week</label>
+        <input id="hours" type="text" inputmode="numeric" value="10" />
+        <label style="margin-top:12px">Risk appetite</label>
+        <select id="risk">
+          <option value="low">Low — steady, proven demand</option>
+          <option value="medium" selected>Medium — balanced</option>
+          <option value="high">High — frontier &amp; experimental</option>
+        </select>
+      </div>
+    </div>
+    <label style="margin-top:14px">Interest areas</label>
+    <div class="chips" id="chips">
+      <span class="chip on" data-v="freelance">Freelance</span>
+      <span class="chip on" data-v="products">Digital products</span>
+      <span class="chip" data-v="content">Content</span>
+      <span class="chip" data-v="automation">Automation</span>
+      <span class="chip" data-v="consulting">Consulting</span>
+      <span class="chip" data-v="teaching">Teaching</span>
+    </div>
+    <div class="row" style="margin-top:16px">
+      <button id="genBtn">✨ Generate opportunities</button>
+      <button class="ghost" id="clearBtn">Clear</button>
+    </div>
+    <div class="status" id="status"></div>
+  </section>
+
+  <section>
+    <h2 style="font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);font-weight:600;margin:0 0 12px">
+      Opportunity board
+    </h2>
+    <div class="cards" id="cards">
+      <div class="empty" style="grid-column:1/-1">Describe your skills and hit generate to build a ranked opportunity board.</div>
+    </div>
+  </section>
+</div>
+
+
+
+<script>
+(function(){
+  "use strict";
+  var $ = function(id){ return document.getElementById(id); };
+  var cards = $("cards");
+  var statusEl = $("status");
+  var chips = Array.prototype.slice.call(document.querySelectorAll("#chips .chip"));
+
+  chips.forEach(function(c){
+    c.addEventListener("click", function(){ c.classList.toggle("on"); });
+  });
+
+  function interests(){
+    return chips.filter(function(c){ return c.classList.contains("on"); })
+                .map(function(c){ return c.getAttribute("data-v"); });
+  }
+
+  function setStatus(msg, isErr){
+    statusEl.textContent = msg || "";
+    statusEl.className = "status" + (isErr ? " err" : "");
+  }
+
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[c];
+    });
+  }
+
+  // Local fallback bank — used when the API is unreachable.
+  var BANK = [
+    { title:"AI-assisted technical writing sprint", desc:"Package your documentation skills into fixed-scope sprints for devtool startups that need launch-ready docs.", effort:"easy", pay:"$1.5k–4k / project", tag:"Freelance" },
+    { title:"Niche prompt-pack product line", desc:"Ship a focused pack of production prompts for one vertical (e.g. real-estate listings) with a paid landing page.", effort:"easy", pay:"$300–1.2k / mo", tag:"Digital products" },
+    { title:"Automation audit for small agencies", desc:"Audit repetitive workflows and sell a fixed-price automation roadmap plus implementation retainer.", effort:"medium", pay:"$2k–6k / engagement", tag:"Consulting" },
+    { title:"Build-in-public teardown channel", desc:"Weekly teardown of an AI tool's UX and cost model; monetize via sponsorships and a paid template.", effort:"medium", pay:"$500–3k / mo", tag:"Content" },
+    { title:"Internal-tool micro-SaaS", desc:"Ship a narrow internal tool (shift scheduling, quote builder) for one trade niche and charge per seat.", effort:"hard", pay:"$1k–8k MRR", tag:"Products" },
+    { title:"Cohort workshop on AI workflows", desc:"Run a 2-hour paid workshop teaching your team's AI workflow to other teams in the same industry.", effort:"easy", pay:"$400–1.5k / session", tag:"Teaching" },
+    { title:"Done-for-you content repurposing", desc:"Turn long-form podcasts into short clips, threads, and newsletters using an AI pipeline you operate.", effort:"medium", pay:"$800–2.5k / mo", tag:"Automation" },
+    { title:"Template store for your stack", desc:"Sell battle-tested starter templates for the framework you know best, with paid updates.", effort:"easy", pay:"$200–1.5k / mo", tag:"Digital products" }
+  ];
+
+  function localIdeas(skills, hrs, risk, tags){
+    var pool = BANK.slice();
+    if (tags.length) {
+      var filtered = pool.filter(function(p){
+        return tags.some(function(t){ return p.tag.toLowerCase().indexOf(t.toLowerCase()) !== -1; });
+      });
+      if (filtered.length >= 3) pool = filtered;
+    }
+    if (risk === "low") pool.sort(function(a,b){ return a.effort === "easy" ? -1 : 1; });
+    if (risk === "high") pool.sort(function(a,b){ return a.effort === "hard" ? -1 : 1; });
+    return pool.slice(0, 6).map(function(p){
+      return {
+        title: p.title,
+        desc: p.desc + (skills ? " Tailored to: " + skills.split(",").slice(0,3).join(", ") + "." : ""),
+        effort: p.effort,
+        pay: p.pay,
+        tag: p.tag,
+        hours: hrs
+      };
+    });
+  }
+
+  function render(list){
+    if (!list || !list.length) {
+      cards.innerHTML = '<div class="empty" style="grid-column:1/-1">No opportunities returned. Try again.</div>';
+      return;
+    }
+    cards.innerHTML = "";
+    list.forEach(function(o, i){
+      var d = document.createElement("div");
+      d.className = "opp";
+      d.style.animationDelay = (i * 40) + "ms";
+      var effort = (o.effort || "medium").toLowerCase();
+      if (["easy","medium","hard"].indexOf(effort) === -1) effort = "medium";
+      d.innerHTML =
+        '<h3>' + escapeHtml(o.title || "Opportunity") + '</h3>' +
+        '<p>' + escapeHtml(o.desc || o.description || "") + '</p>' +
+        '<div class="meta">' +
+          '<span class="pill ' + effort + '">' + escapeHtml(effort) + '</span>' +
+          '<span class="pill">' + escapeHtml(o.tag || "AI") + '</span>' +
+          '<span class="pill money">' + escapeHtml(o.pay || o.potential || "—") + '</span>' +
+        '</div>';
+      cards.appendChild(d);
+    });
+  }
+
+  function skeleton(){
+    cards.innerHTML = "";
+    for (var i = 0; i < 3; i++) {
+      var s = document.createElement("div");
+      s.className = "skeleton";
+      cards.appendChild(s);
+    }
+  }
+
+  function parseIdeas(text){
+    // Try JSON first, then fenced JSON, then line-based fallback.
+    var t = String(text || "").trim();
+    var candidates = [t];
+    var fence = t.match(/```(?:json)?\s*([\s\S]*?)```/);
+    if (fence) candidates.push(fence[1]);
+    var brace = t.match(/\[[\s\S]*\]/);
+    if (brace) candidates.push(brace[0]);
+    var obj = t.match(/\{[\s\S]*\}/);
+    if (obj) candidates.push(obj[0]);
+
+    for (var i = 0; i < candidates.length; i++) {
+      try {
+        var parsed = JSON.parse(candidates[i]);
+        var arr = Array.isArray(parsed) ? parsed : (parsed.opportunities || parsed.ideas || parsed.items);
+        if (Array.isArray(arr) && arr.length) {
+          return arr.map(function(x){
+            if (typeof x === "string") return { title: x, desc: "", effort: "medium", pay: "—", tag: "AI" };
+            return {
+              title: x.title || x.name || "Opportunity",
+              desc: x.desc || x.description || x.summary || "",
+              effort: x.effort || x.difficulty || "medium",
+              pay: x.pay || x.potential || x.income || "—",
+              tag: x.tag || x.category || "AI"
+            };
+          });
+        }
+      } catch (e) {}
+    }
+
+    // Line fallback: numbered / bulleted list
+    var lines = t.split("\n").map(function(l){ return l.replace(/^[\s\-\*\d\.\)]+/, "").trim(); })
+                 .filter(function(l){ return l.length > 12; });
+    if (lines.length) {
+      return lines.slice(0, 6).map(function(l){
+        return { title: l.slice(0, 70), desc: l, effort: "medium", pay: "—", tag: "AI" };
+      });
+    }
+    return null;
+  }
+
+  async function generate(){
+    var skills = $("skills").value.trim();
+    var hrs = $("hours").value.trim() || "10";
+    var risk = $("risk").value;
+    var tags = interests();
+
+    if (!skills) {
+      setStatus("Add at least one skill so the ideas can be tailored.", true);
+      $("skills").focus();
+      return;
+    }
+
+    $("genBtn").disabled = true;
+    setStatus("Routing through the smart router…");
+    skeleton();
+
+    var prompt =
+      "You are an income strategist. Given these skills: \"" + skills + "\", " +
+      hrs + " hours/week, risk appetite \"" + risk + "\", and interest areas: " +
+      (tags.join(", ") || "any") + ". " +
+      "Propose 6 concrete AI-assisted income opportunities ranked by fit. " +
+      "Return ONLY a JSON array. Each item: {\"title\":string,\"desc\":string,\"effort\":\"easy|medium|hard\",\"pay\":string,\"tag\":string}. " +
+      "Keep desc under 160 chars. Be specific and realistic.";
+
+    try {
+      var res = await fetch(API + "/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: prompt, taskType: "creative", max_tokens: 900 })
+      });
+      if (!res.ok) throw new Error("API " + res.status);
+      var data = await res.json();
+      var text = data.text || data.content || data.output || "";
+      if (data.routedTier) $("routeBadge").textContent = data.routedTier;
+
+      var ideas = parseIdeas(text);
+      if (!ideas) throw new Error("Could not parse model output");
+      render(ideas);
+      setStatus("Generated " + ideas.length + " opportunities via " + (data.routedTier || "smart router") + ".");
+    } catch (err) {
+      var fallback = localIdeas(skills, hrs, risk, tags);
+      render(fallback);
+      setStatus("Live router unavailable (" + err.message + "). Showing curated local playbook.", true);
+    } finally {
+      $("genBtn").disabled = false;
+    }
+  }
+
+  $("genBtn").addEventListener("click", generate);
+  $("clearBtn").addEventListener("click", function(){
+    $("skills").value = "";
+    cards.innerHTML = '<div class="empty" style="grid-column:1/-1">Describe your skills and hit generate to build a ranked opportunity board.</div>';
+    setStatus("");
+  });
+  $("skills").addEventListener("keydown", function(e){
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) generate();
+  });
+
+  // Warm start: render the curated playbook so the pod is never empty.
+  render(localIdeas("", "10", "medium", []));
+  setStatus("Curated playbook loaded. Add your skills for tailored ideas.");
+})();
+</script>
 </body>
 </html>

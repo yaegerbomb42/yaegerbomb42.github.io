@@ -2,51 +2,40 @@
 
 Live showcase hub: **https://yaegerbomb42.github.io**
 
-A single-page arena that hosts 35 recovered apps as live pods. Most pods are
-the original app source staged under `apps/<slug>/`; the hub itself is a
-React/Vite build.
+A single-page arena hosting **57 live pods** (9 unified Arena/AI/media pods + 48 original/adapted source apps recovered across `yaegerbomb42/monolith`, `backup-20261120`, and local Mac archives), all loading directly from `https://yaegerbomb42.github.io`.
 
 ## Structure
 
 ```
 index.html          hub shell
 assets/             hub JS + CSS bundles
-apps/<slug>/        staged original apps (self-contained, relative paths)
-.nojekyll           required so GitHub Pages serves files verbatim
+apps/<slug>/        48 staged original/adapted apps (self-contained, relative paths)
+.nojekyll           required so GitHub Pages serves Next.js /_next/ and static files verbatim
 ```
 
-## API
+## Zero-Domain VPS Backend + Offline Fallback
 
-Pods that need a backend call the public API at:
+Pods needing AI or persistence talk to the Oracle VPS over HTTPS without any custom domain via:
 
 ```
 https://147-224-158-118.sslip.io/api
 ```
 
-An injected fetch/XHR bridge in each staged `index.html` rewrites `/api/*`
-and legacy `localhost` origins to that host, so apps work unchanged when
-served from GitHub Pages.
+An injected `YAEGER_API_BRIDGE` in each staged HTML file rewrites `/api/*` and legacy origins (`swarmconnect.site`, `looper.icu`, `yaeger.info`, `famgame.app`, `localhost`) to that `sslip.io` endpoint, with automatic `localStorage` client fallbacks if offline.
 
-Routes: `/api/health`, `/api/llm/chat`, `/api/chat/completions` (SSE
-streaming supported), `/api/generate`, `/api/studio/chat`,
-`/api/generate-narration`, `/api/vision/detect`, `/api/swarm/*`,
-`/api/mynow/*`, `/api/3d/generate`, `/api/games/*`, `/api/entries`,
-`/api/barcode/:code`, `/api/leaderboard`, `/api/feedback`, `/api/bucket`.
+Routes include: `/api/health`, `/api/llm/chat`, `/api/chat/completions` (SSE), `/api/generate`, `/api/studio/chat`, `/api/generate-narration`, `/api/vision/detect`, `/api/swarm/*`, `/api/mynow/*`, `/api/3d/generate`, `/api/games/*`, `/api/entries`, `/api/leaderboard`, `/api/feedback`, `/api/bucket`, `/api/notes`, `/api/storage`, `/api/files`, `/api/ai`, `/api/roadmap-analysis`, `/api/challenges/:context`, `/api/complete`, `/api/clipper/process`, `/api/monk/*`, `/api/sphere/content`, `/api/auth/*`, `/api/progress/*`, `/api/dashboard/*`, `/api/curriculum/lessons/*`, `/api/adaptive/*`, `/api/keys`, `/api/models`, `/api/roles`, `/api/router/*`, `/api/explore`, `/api/virality`, `/api/track`, `/api/send-sms`.
 
-## Deploy
+## One-Command Update & Deploy
 
-Built from the `arena/` project:
+From `yaeger-hub/`:
 
 ```bash
-cd arena && npm run build
-rsync -a --delete --exclude='.git' dist/ ../yaegerbomb42.github.io/
+./deploy_all.sh            # Stage apps, sanitize secrets, build Arena, push github.io & deploy VPS API
+./deploy_all.sh --pages    # Build & push github.io only
+./deploy_all.sh --vps      # Deploy vps-api/server.mjs to Oracle VPS only
 ```
-
-`arena/public/.nojekyll` and `arena/public/README.md` keep both files alive
-across the `--delete` sync.
 
 ## Notes
 
-- No API keys live in this repo. All provider keys stay on the VPS in
-  `/home/ubuntu/yaeger-api/.env` (mode `600`).
-- Pods are sandboxed iframes; see `arena/src/components/pods/OriginalAppPod.tsx`.
+- Zero secrets live in this repo. All provider keys stay on the VPS in `/home/ubuntu/yaeger-api/.env` (mode `600`).
+- Pods render in lazy-loaded sandboxed iframes with direct `OPEN ↗` links to `/apps/<slug>/`.

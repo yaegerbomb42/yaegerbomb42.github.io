@@ -1,0 +1,6 @@
+1:"$Sreact.fragment"
+2:I[2123,["135","static/chunks/7508b87c-009e059000b389e6.js","563","static/chunks/5b86099a-cbe04194a5f28cc9.js","282","static/chunks/282-32f1422137d45cf0.js","177","static/chunks/app/layout-553a65ff6014a380.js"],"Providers"]
+3:I[7121,[],""]
+4:I[4581,[],""]
+:HL["/apps/roadmap/_next/static/css/10e6e07ea00f35e1.css","style"]
+0:{"buildId":"IBh_A89KNtjlKYc3HXtrO","rsc":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/apps/roadmap/_next/static/css/10e6e07ea00f35e1.css","precedence":"next"}]],["$","html",null,{"lang":"en","className":"h-full","children":[["$","head",null,{"children":["$","script",null,{"type":"application/ld+json","dangerouslySetInnerHTML":{"__html":"{\"@context\":\"https://schema.org\",\"@type\":\"SoftwareApplication\",\"name\":\"Roadmap.info\",\"operatingSystem\":\"Web\",\"applicationCategory\":\"ProductivityApplication\",\"description\":\"AI-powered roadmap tracker and goal visualization tool.\",\"offers\":{\"@type\":\"Offer\",\"price\":\"0\",\"priceCurrency\":\"USD\"}}"}}]}],["$","body",null,{"className":"__variable_d3ff17 __variable_d4b48c __variable_8f14a7 min-h-full antialiased","children":["$","$L2",null,{"children":["$","$L3",null,{"parallelRouterKey":"children","template":["$","$L4",null,{}]}]}]}]]}]]}],"loading":null,"isPartial":false}
