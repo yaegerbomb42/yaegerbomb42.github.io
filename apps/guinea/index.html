@@ -642,7 +642,7 @@
 
       <div id="cam-viewport" class="relative w-full aspect-video min-h-[260px] sm:min-h-[460px] max-h-[80vh] rounded-2xl overflow-hidden bg-black border border-white/10 flex items-center justify-center group shadow-2xl">
         <div class="scanline"></div>
-        <img id="cam-feed" src="/api/stream/feed" class="w-full h-full object-contain bg-black rounded-2xl transition-opacity duration-300" alt="Live Piggy Stream">
+        <img id="cam-feed" src="https://147-224-158-118.sslip.io/api/stream/feed" class="w-full h-full object-contain bg-black rounded-2xl transition-opacity duration-300" alt="Live Piggy Stream">
 
         <!-- STALE / OFFLINE BROADCASTER OVERLAY BANNER -->
         <div id="stale-warning-overlay" class="absolute inset-0 bg-slate-950/85 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center space-y-3 z-10 transition-opacity hidden">
@@ -878,7 +878,7 @@
     // ── Frame Fetch Poller ──────────────────────────────────
     function forceRefreshFrame() {
       const img = document.getElementById('cam-feed');
-      if (img) img.src = '/api/stream/feed?t=' + Date.now();
+      if (img) img.src = 'https://147-224-158-118.sslip.io/api/stream/feed?t=' + Date.now();
       checkStreamLiveness();
     }
 
@@ -901,7 +901,7 @@
           img.dataset.blobUrl = url;
           if (prev) URL.revokeObjectURL(prev);
         } catch (e) {
-          img.src = '/api/stream/feed?t=' + Date.now();
+          img.src = 'https://147-224-158-118.sslip.io/api/stream/feed?t=' + Date.now();
         } finally {
           frameFetchBusy = false;
         }

@@ -221,165 +221,433 @@
 })();
 </script>
 <!-- /YAEGER_API_BRIDGE -->
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Video Clip Finder — Clipper</title>
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet" />
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.8.1/font/bootstrap-icons.min.css" />
-  <link rel="stylesheet" href="./styles.css" />
-  <style>
-    body {
-      background-color: #0b1020;
-      color: #e2e8f0;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-      min-height: 100vh;
-    }
-    .card { border: 1px solid rgba(148,163,184,0.18); background: #11182c; color: #e2e8f0; box-shadow: 0 12px 32px rgba(0,0,0,0.45); }
-    .clip-item { background: #172038; border: 1px solid rgba(56,189,248,0.2); border-radius: 0.75rem; padding: 1rem; margin-bottom: 1rem; }
-    .clip-reason { font-size: 0.88rem; color: #94a3b8; }
-    .clip-time { font-size: 0.82rem; color: #38bdf8; font-weight: 600; font-family: monospace; }
-    .clip-quality { font-size: 0.75rem; color: #34d399; background: rgba(16, 185, 129, 0.14); padding: 0.2rem 0.45rem; border-radius: 4px; }
-    .clip-badge-bar { height: 6px; border-radius: 999px; background: linear-gradient(90deg, #38bdf8, #34d399); margin-top: 8px; }
-    #status-message { display: none; margin-top: 1rem; }
-  </style>
-</head>
-<body>
-  <div class="container py-5">
-    <div class="row justify-content-center">
-      <div class="col-md-9 col-lg-8">
-        <div class="card">
-          <div class="card-body p-4">
-            <div class="d-flex justify-content-between align-items-center mb-2">
-              <h1 class="h3 mb-0 fw-bold text-info"><i class="bi bi-scissors me-2"></i>Video Clip Finder</h1>
-              <span class="badge bg-info text-dark">VPS LiteLLM Powered</span>
-            </div>
-            <p class="text-muted mb-4">Enter a video URL or topic to extract AI-scored highlight timestamps &amp; exportable EDL/JSON clip manifests.</p>
-
-            <form id="url-form" class="mb-3">
-              <div class="input-group">
-                <span class="input-group-text bg-dark text-info border-secondary"><i class="bi bi-link-45deg"></i></span>
-                <input type="text" id="video-url" class="form-control form-control-lg bg-dark text-light border-secondary"
-                       placeholder="https://www.youtube.com/watch?v=dQw4w9WgXcQ" required />
-                <button type="submit" id="generate-button" class="btn btn-info fw-bold px-4">
-                  <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true" style="display: none;"></span>
-                  Find Clips
-                </button>
-              </div>
-            </form>
-
-            <div class="d-flex gap-2 flex-wrap mb-3">
-              <button type="button" class="btn btn-sm btn-outline-secondary demo-url" data-url="https://www.youtube.com/watch?v=aircAruvnKk">Sample: Neural Networks</button>
-              <button type="button" class="btn btn-sm btn-outline-secondary demo-url" data-url="https://www.youtube.com/watch?v=kqtD5dpn9C8">Sample: Python Speedrun</button>
-            </div>
-
-            <div id="status-message" class="alert" role="alert"></div>
-            <div id="clips-list-container"></div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <script>
-    const urlForm = document.getElementById('url-form');
-    const videoUrlInput = document.getElementById('video-url');
-    const generateButton = document.getElementById('generate-button');
-    const buttonSpinner = generateButton.querySelector('.spinner-border');
-    const statusMessage = document.getElementById('status-message');
-    const clipsListContainer = document.getElementById('clips-list-container');
-
-    document.querySelectorAll('.demo-url').forEach(btn => {
-      btn.addEventListener('click', () => {
-        videoUrlInput.value = btn.dataset.url;
-      });
-    });
-
-    function showStatus(message, type = 'info') {
-      statusMessage.textContent = message;
-      statusMessage.className = `alert alert-${type}`;
-      statusMessage.style.display = 'block';
-    }
-
-    function formatTime(seconds) {
-      const m = Math.floor(seconds / 60);
-      const s = Math.floor(seconds % 60);
-      return `${m}:${s.toString().padStart(2, '0')}`;
-    }
-
-    function downloadClipManifest(resultId, clip) {
-      const payload = {
-        result_id: resultId,
-        source_url: videoUrlInput.value.trim(),
-        clip
-      };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `clip-${resultId}-${clip.index}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    }
-
-    urlForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const url = videoUrlInput.value.trim();
-      if (!url) return;
-
-      statusMessage.style.display = 'none';
-      clipsListContainer.innerHTML = '';
-      generateButton.disabled = true;
-      buttonSpinner.style.display = 'inline-block';
-
-      try {
-        const response = await fetch('/api/clipper/process', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url })
-        });
-        const data = await response.json();
-        if (!response.ok || data.status !== 'success') {
-          throw new Error(data.error || `Request failed (${response.status})`);
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Video Clip Finder</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap-icons/1.8.1/font/bootstrap-icons.min.css">
+    <style>
+        body {
+            background-color: #f8f9fa;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            position: relative; /* Needed for absolute positioning of scattered clips */
+            min-height: 100vh;
+            overflow-x: hidden; /* Prevent horizontal scroll from scattered items */
         }
-        renderClips(data.result_id, data.clips || []);
-      } catch (err) {
-        showStatus(`Error: ${err.message}`, 'danger');
-      } finally {
-        generateButton.disabled = false;
-        buttonSpinner.style.display = 'none';
-      }
-    });
+        .loading { display: none; }
+        #status-message { display: none; margin-top: 1rem; }
+        .card { border: none; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        .input-group { box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+        .btn-primary { background-color: #0d6efd; border: none; padding: 0.5rem 1.5rem; }
+        .btn-primary:hover { background-color: #0b5ed7; }
+        .form-control:focus { box-shadow: 0 0 0 0.2rem rgba(13,110,253,0.25); border-color: #86b7fe; }
 
-    function renderClips(resultId, clips) {
-      clipsListContainer.innerHTML = '';
-      if (!clips.length) {
-        showStatus('No engaging clips returned.', 'warning');
-        return;
-      }
-      clips.forEach((clip) => {
-        const el = document.createElement('div');
-        el.className = 'clip-item';
-        const q = clip.quality || { resolution: '1080p', fps: 60, vcodec: 'h264' };
-        el.innerHTML = `
-          <div class="d-flex justify-content-between align-items-start gap-3">
-            <div class="flex-grow-1">
-              <h6 class="mb-1 text-white">${clip.display_title || 'Highlight Clip'}</h6>
-              <p class="clip-reason mb-2">${clip.reason || ''}</p>
-              <div class="d-flex align-items-center gap-2 flex-wrap">
-                <span class="clip-time">${formatTime(clip.start_seconds)} - ${formatTime(clip.end_seconds)}</span>
-                <span class="clip-quality">${q.resolution} · ${q.fps}fps</span>
-              </div>
-              <div class="clip-badge-bar" style="width:${Math.min(100, Math.max(25, ((clip.end_seconds - clip.start_seconds) / 60) * 100))}%"></div>
+        /* Styles for List View (YouTube) */
+        #clips-list-container {
+             margin-top: 2rem;
+             display: block; /* Show by default */
+        }
+        .clip-item {
+            margin-bottom: 1rem;
+            transition: transform 0.2s ease-in-out, box-shadow 0.2s ease-in-out;
+            border-radius: 0.5rem;
+            background: white;
+            padding: 1rem;
+            position: relative;
+        }
+        .clip-item:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+        }
+        .clip-preview-inline {
+            position: absolute;
+            right: 1rem;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 160px;
+            height: 90px;
+            border-radius: 4px;
+            overflow: hidden;
+            background: #000;
+        }
+        .clip-preview-inline video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+        .clip-reason { font-size: 0.85rem; color: #666; margin-top: 0.25rem; }
+        .clip-time { font-size: 0.8rem; color: #0d6efd; font-weight: 500; }
+        .clip-quality { font-size: 0.75rem; color: #28a745; background: rgba(40, 167, 69, 0.1); padding: 0.2rem 0.4rem; border-radius: 3px; display: inline-block; margin-top: 0.25rem; }
+        .clip-quality-info { font-size: 0.7rem; color: #6c757d; margin-top: 0.15rem; }
+        .download-button { text-decoration: none; }
+
+        /* Styles for Scattered View (Pornhub) */
+        #scatter-container {
+            position: relative;
+            width: 100%;
+            min-height: 500px; /* Ensure space */
+            margin-top: 2rem;
+            display: none; /* Hidden by default */
+            border: 1px dashed #ccc; /* Optional: visualize container */
+            padding: 10px;
+            box-sizing: border-box;
+        }
+        .scatter-preview {
+            position: absolute;
+            width: 180px;
+            height: 100px;
+            border: 2px solid #ccc;
+            border-radius: 5px;
+            overflow: hidden;
+            cursor: pointer;
+            transition: transform 0.2s ease, box-shadow 0.2s ease;
+            background-color: #000;
+            box-shadow: 0 3px 8px rgba(0,0,0,0.15);
+        }
+        .scatter-preview:hover {
+            transform: scale(1.1);
+            box-shadow: 0 6px 15px rgba(0,0,0,0.25);
+            z-index: 10;
+            border-color: #dc3545; /* Pornhub-like color */
+        }
+        .scatter-preview video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            pointer-events: none; /* Prevent video stealing click */
+        }
+        .scatter-preview .download-overlay { /* Simple overlay text */
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            width: 100%;
+            background-color: rgba(0,0,0,0.6);
+            color: white;
+            font-size: 0.7rem;
+            text-align: center;
+            padding: 2px 0;
+            opacity: 0;
+            transition: opacity 0.2s ease;
+            pointer-events: none;
+        }
+        .scatter-preview:hover .download-overlay {
+            opacity: 1;
+        }
+
+        /* Optional Hover Preview (can be removed if scatter works well) */
+        #hoverPreviewVideo { display: none; /* Disabled for now */ }
+
+    </style>
+</head>
+<body class="bg-light">
+    <div class="container py-5">
+        <div class="row justify-content-center">
+            <div class="col-md-8 col-lg-7">
+                <div class="card">
+                    <div class="card-body p-4">
+                        <h1 class="text-center mb-3 fw-bold">Video Clip Finder</h1>
+                        <p class="text-center text-muted mb-4">Enter a YouTube or Pornhub video URL to find clips.</p>
+
+                        <form id="url-form" class="mb-4">
+                            <div class="input-group">
+                                <span class="input-group-text"><i class="bi bi-link-45deg"></i></span>
+                                <input type="url" id="video-url" class="form-control form-control-lg"
+                                       placeholder="e.g., https://www.youtube.com/watch?v=..." required>
+                                <button type="submit" id="generate-button" class="btn btn-primary btn-lg">
+                                    <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true" style="display: none;"></span>
+                                    Find Clips
+                                </button>
+                            </div>
+                        </form>
+
+                        <div id="status-message" class="alert" role="alert"></div>
+
+                        <!-- Container for List View -->
+                        <div id="clips-list-container"></div>
+                    </div>
+                </div>
+                 <!-- Container for Scattered View (Positioned below card) -->
+                 <div id="scatter-container"></div>
             </div>
-            <button type="button" class="btn btn-outline-info btn-sm dl-btn">
-              <i class="bi bi-download me-1"></i> Export JSON
-            </button>
-          </div>
-        `;
-        el.querySelector('.dl-btn').addEventListener('click', () => downloadClipManifest(resultId, clip));
-        clipsListContainer.appendChild(el);
-      });
-    }
-  </script>
+        </div>
+    </div>
+
+    <!-- Optional Hover Preview Element (Keep the element but maybe don't use it) -->
+    <video id="hoverPreviewVideo" autoplay muted loop preload="metadata"></video>
+
+    <script>
+        const urlForm = document.getElementById('url-form');
+        const videoUrlInput = document.getElementById('video-url');
+        const generateButton = document.getElementById('generate-button');
+        const buttonSpinner = generateButton.querySelector('.spinner-border');
+        const statusMessage = document.getElementById('status-message');
+        const clipsListContainer = document.getElementById('clips-list-container');
+        const scatterContainer = document.getElementById('scatter-container');
+        const hoverPreviewVideo = document.getElementById('hoverPreviewVideo'); // Keep reference if needed later
+
+        let currentResultId = null;
+        let currentSourceType = null;
+        // let hoverTimeout; // Hover preview logic removed for simplicity
+
+        function showStatus(message, type = 'info') {
+            statusMessage.textContent = message;
+            statusMessage.className = `alert alert-${type}`;
+            statusMessage.style.display = 'block';
+        }
+
+        // --- Download Trigger Function ---
+        function triggerDownload(downloadUrl) {
+            if (!downloadUrl) {
+                console.error("triggerDownload: No download URL provided.");
+                showStatus("Could not initiate download (missing URL).", "danger");
+                return;
+            }
+            console.log("Triggering download for:", downloadUrl);
+            // Create a temporary link and click it
+            const link = document.createElement('a');
+            link.href = downloadUrl;
+            link.style.display = 'none'; // Make it invisible
+            // download attribute is not strictly needed if backend sets Content-Disposition
+            // link.download = ''; // Suggests a filename, but backend should control it
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link); // Clean up the link
+        }
+
+        urlForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const url = videoUrlInput.value.trim();
+            if (!url) return;
+
+            // Clear previous results and status
+            statusMessage.style.display = 'none';
+            clipsListContainer.innerHTML = '';
+            scatterContainer.innerHTML = '';
+            scatterContainer.style.display = 'none';
+            clipsListContainer.style.display = 'block'; // Default to list view
+            currentResultId = null;
+            currentSourceType = null;
+            generateButton.disabled = true;
+            buttonSpinner.style.display = 'inline-block';
+
+            try {
+                const response = await fetch('/api/clipper/process', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ url })
+                });
+
+                const data = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(data.error || `Request failed with status ${response.status}`);
+                }
+
+                if (data.status === 'success') {
+                    currentResultId = data.result_id;
+                    currentSourceType = data.source_type; // Store source type
+                    const clips = data.clips;
+
+                    if (!clips || clips.length === 0) {
+                        showStatus(data.message || 'No engaging clips were found for this video.', 'warning');
+                    } else {
+                        statusMessage.style.display = 'none';
+                        // Call appropriate display function based on source
+                        if (currentSourceType === 'pornhub') {
+                            displayScatteredClips(clips);
+                        } else {
+                            displayListClips(clips);
+                        }
+                    }
+                } else {
+                    throw new Error(data.error || 'Processing failed for an unknown reason.');
+                }
+            } catch (error) {
+                console.error("Processing error:", error);
+                showStatus(`Error: ${error.message}`, 'danger');
+            } finally {
+                generateButton.disabled = false;
+                buttonSpinner.style.display = 'none';
+            }
+        });
+
+        // --- Display Clips in a List (YouTube Style) ---
+        function displayListClips(clips) {
+            clipsListContainer.innerHTML = ''; // Clear previous
+            scatterContainer.style.display = 'none'; // Hide scatter
+            clipsListContainer.style.display = 'block'; // Show list
+
+            if (!currentResultId) {
+                console.error("[displayListClips] Error: currentResultId is missing!");
+                showStatus("An internal error occurred (missing result ID).", "danger");
+                return;
+            }
+
+            clips.forEach((clip, loopIndex) => {
+                if (clip.start_seconds === undefined || clip.end_seconds === undefined || clip.index === undefined) {
+                    console.warn(`[displayListClips] Skipping clip at loop index ${loopIndex} due to incomplete data:`, clip);
+                    return;
+                }
+
+                const clipElement = document.createElement('div');
+                clipElement.className = 'card clip-item mb-3';
+                clipElement.dataset.index = String(clip.index);
+                clipElement.dataset.resultId = currentResultId;
+
+                let downloadUrl, previewUrl;
+                try {
+                    downloadUrl = `/download/${encodeURIComponent(currentResultId)}/${encodeURIComponent(clip.index)}`;
+                    previewUrl = `/preview/${encodeURIComponent(currentResultId)}/${encodeURIComponent(clip.index)}`;
+                } catch (urlError) {
+                    console.error(`[displayListClips] Error generating URLs for clip index ${loopIndex}: ${urlError.message}`);
+                    return; // Skip this clip
+                }
+
+                const qualityInfo = clip.quality || {};
+                const qualityBadge = qualityInfo.resolution ? `<span class="clip-quality">${qualityInfo.resolution}</span>` : '';
+                const qualityDetails = qualityInfo.fps ? `<div class="clip-quality-info">${qualityInfo.fps}fps • ${qualityInfo.vcodec || ''}</div>` : '';
+
+                clipElement.innerHTML = `
+                    <div class="card-body">
+                        <div class="d-flex justify-content-between align-items-start">
+                            <div>
+                                <h6 class="card-title mb-1">${clip.display_title || 'Clip'}</h6>
+                                <p class="clip-reason mb-1">${clip.reason || ''}</p>
+                                <div class="d-flex align-items-center gap-2">
+                                    <span class="clip-time">${formatTime(clip.start_seconds)} - ${formatTime(clip.end_seconds)}</span>
+                                    ${qualityBadge}
+                                </div>
+                                ${qualityDetails}
+                            </div>
+                            <!-- Use button element for better semantics and attach listener -->
+                            <button type="button" class="btn btn-outline-success btn-sm download-button" title="Download Clip" data-download-url="${downloadUrl}">
+                                <i class="bi bi-download me-1"></i> Download
+                            </button>
+                        </div>
+                        <div class="clip-preview-inline">
+                            <video data-preview-src="${previewUrl}" muted loop playsinline preload="metadata"></video>
+                        </div>
+                    </div>
+                `;
+
+                 const inlinePreviewVideo = clipElement.querySelector('.clip-preview-inline video');
+                 if (inlinePreviewVideo) {
+                     inlinePreviewVideo.onerror = (e) => { console.error(`[displayListClips] Error loading inline preview video for clip ${clip.index}:`, e); inlinePreviewVideo.parentElement.innerHTML = '<small class="text-danger p-1">Preview unavailable</small>'; };
+                     inlinePreviewVideo.src = previewUrl; // Set src after attaching handler
+                 }
+
+                 // Add click listener to the download button
+                 const downloadButton = clipElement.querySelector('.download-button');
+                 if(downloadButton) {
+                     downloadButton.addEventListener('click', (e) => {
+                         e.preventDefault(); // Prevent default button action if any
+                         triggerDownload(downloadButton.dataset.downloadUrl);
+                     });
+                 }
+
+                clipsListContainer.appendChild(clipElement);
+            });
+
+            // Attempt to play inline previews
+            clipsListContainer.querySelectorAll('.clip-preview-inline video').forEach((video, idx) => {
+                if (video.src && video.src !== window.location.href) {
+                    video.play().catch(e => console.warn(`[displayListClips] Inline preview play failed for video ${idx}:`, e));
+                }
+            });
+        }
+
+        // --- Display Clips Scattered (Pornhub Style) ---
+        function displayScatteredClips(clips) {
+            scatterContainer.innerHTML = ''; // Clear previous
+            clipsListContainer.style.display = 'none'; // Hide list
+            scatterContainer.style.display = 'block'; // Show scatter
+
+            if (!currentResultId) {
+                console.error("[displayScatteredClips] Error: currentResultId is missing!");
+                showStatus("An internal error occurred (missing result ID).", "danger");
+                return;
+            }
+
+            const containerWidth = scatterContainer.offsetWidth - 200; // Subtract approx width of element + padding
+            const containerHeight = scatterContainer.offsetHeight - 120; // Subtract approx height of element + padding
+
+            clips.forEach((clip, loopIndex) => {
+                 if (clip.start_seconds === undefined || clip.end_seconds === undefined || clip.index === undefined) {
+                    console.warn(`[displayScatteredClips] Skipping clip at loop index ${loopIndex} due to incomplete data:`, clip);
+                    return;
+                }
+
+                let downloadUrl, previewUrl;
+                 try {
+                    downloadUrl = `/download/${encodeURIComponent(currentResultId)}/${encodeURIComponent(clip.index)}`;
+                    previewUrl = `/preview/${encodeURIComponent(currentResultId)}/${encodeURIComponent(clip.index)}`;
+                } catch (urlError) {
+                    console.error(`[displayScatteredClips] Error generating URLs for clip index ${loopIndex}: ${urlError.message}`);
+                    return; // Skip this clip
+                }
+
+                const scatterElement = document.createElement('div');
+                scatterElement.className = 'scatter-preview';
+                scatterElement.dataset.downloadUrl = downloadUrl; // Store download URL
+
+                // Random positioning
+                const top = Math.max(0, Math.random() * containerHeight);
+                const left = Math.max(0, Math.random() * containerWidth);
+                scatterElement.style.top = `${top}px`;
+                scatterElement.style.left = `${left}px`;
+
+                scatterElement.innerHTML = `
+                    <video src="${previewUrl}" muted loop playsinline preload="metadata"></video>
+                    <div class="download-overlay">Click to Download</div>
+                `;
+
+                const previewVideoElement = scatterElement.querySelector('video');
+                if(previewVideoElement) {
+                    previewVideoElement.onerror = (e) => { console.error(`[displayScatteredClips] Error loading scatter preview video for clip ${clip.index}:`, e); scatterElement.innerHTML = '<small class="text-danger p-1">Preview Error</small>'; };
+                    // Attempt to play on hover (optional)
+                    scatterElement.addEventListener('mouseenter', () => previewVideoElement.play().catch(e => {}));
+                    scatterElement.addEventListener('mouseleave', () => previewVideoElement.pause());
+                }
+
+                // Add click listener to the whole element for download
+                scatterElement.addEventListener('click', () => {
+                    triggerDownload(scatterElement.dataset.downloadUrl);
+                });
+
+                scatterContainer.appendChild(scatterElement);
+            });
+             // Attempt to play all scattered videos initially (might fail due to browser policy)
+             scatterContainer.querySelectorAll('.scatter-preview video').forEach((video, idx) => {
+                if (video.src && video.src !== window.location.href) {
+                    video.play().catch(e => console.warn(`[displayScatteredClips] Scatter preview play failed for video ${idx}:`, e));
+                }
+            });
+        }
+
+
+        function formatTime(seconds) {
+            const minutes = Math.floor(seconds / 60);
+            const remainingSeconds = Math.floor(seconds % 60);
+            return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`;
+        }
+
+        // Optional: Simplified hover logic (or remove entirely)
+        /*
+        function handleMouseEnter(event) { ... }
+        function handleMouseLeave(event) { ... }
+        clipsListContainer.addEventListener('mouseover', (event) => {
+             if (event.target.closest('.clip-item')) {
+                  // handleMouseEnter(event.target.closest('.clip-item')); // Re-enable if needed
+             }
+        });
+         clipsListContainer.addEventListener('mouseout', (event) => {
+             if (event.target.closest('.clip-item')) {
+                  // handleMouseLeave(event.target.closest('.clip-item')); // Re-enable if needed
+             }
+        });
+        */
+
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>
