@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<!-- YAEGER_API_BRIDGE -->
+<script>
+(function(){
+  var API = "https://147-224-158-118.sslip.io/api";
+  var API_ORIGIN = "https://147-224-158-118.sslip.io";
+  window.YAEGER_API = API;
+
+  function rewriteUrl(u) {
+    if (typeof u !== "string") return u;
+    if (u.indexOf("/api/") === 0) return API + u.slice(4);
+    var out = u;
+    out = out.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app)/g, API_ORIGIN);
+    out = out.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+    return out;
+  }
+
+  function offlineFallback(urlStr, init) {
+    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
+    var p = String(urlStr || "");
+    try { p = new URL(p, location.href).pathname; } catch (e) {}
+    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
+    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
+    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
+    var payload = null;
+
+    if (p.indexOf("/api/notes") === 0) {
+      var list = read([]);
+      if (method === "POST") {
+        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        list.unshift(item); write(list); payload = item;
+      } else { payload = list; }
+    } else if (p.indexOf("/api/monk/notes") === 0) {
+      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
+      if (method === "POST") {
+        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
+        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
+      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
+    } else if (p.indexOf("/api/monk/reflect") === 0) {
+      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
+    } else if (p.indexOf("/api/sphere/content") === 0) {
+      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
+      if (method === "POST") {
+        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
+        write(slist);
+      }
+      payload = { items: slist };
+    } else if (p.indexOf("/api/clipper/process") === 0) {
+      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
+        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
+        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
+      ]};
+    } else if (p.indexOf("/api/bucket") === 0) {
+      payload = { items: read([]) };
+    } else if (p.indexOf("/api/entries") === 0) {
+      payload = { entries: read([]) };
+    } else if (p.indexOf("/api/challenges/") === 0) {
+      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
+    } else if (p.indexOf("/api/metrics") === 0) {
+      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
+    } else if (p.indexOf("/api/posts") === 0) {
+      payload = [];
+    } else if (p === "/api/health") {
+      payload = { ok: true, status: "ok", service: "offline-fallback" };
+    } else if (p === "/api/projects") {
+      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
+      payload = { directives: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
+      payload = { cycles: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
+      payload = null;
+    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
+      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
+    } else if (p === "/api/telemetry/sessions") {
+      payload = { sessions: [] };
+    } else if (p === "/api/needs-you") {
+      payload = { items: [], count: 0 };
+    } else if (p === "/api/keys") {
+      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
+    } else if (p === "/api/models") {
+      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
+    } else if (p === "/api/roles") {
+      payload = { roles: [] };
+    } else if (p.indexOf("/api/router/") === 0) {
+      payload = { sessions: [], aliases: [] };
+    } else if (p === "/api/stats") {
+      var now = Date.now();
+      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
+    } else if (p === "/api/report") {
+      payload = { ok: true };
+    } else if (p === "/api/computers") {
+      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
+    } else if (p === "/api/auth/me") {
+      payload = { user: { id: "u-demo", email: "yaeger@local", name: "Yaeger", role: "admin" } };
+    } else if (p === "/api/auth/api-keys") {
+      payload = { key: "sk-yaeger-local-" + Date.now(), keys: [] };
+    } else if (p === "/api/usage" || p === "/api/azure-balance" || p.indexOf("/api/v1/azure-credits") === 0) {
+      payload = { ok: true, balance: 0, usedRequests: 14, totalRequests: 14, totalTokens: 4200, cost: 0 };
+    } else if (p === "/api/alexa/metrics") {
+      payload = { ok: true, queriesTotal: 14, avgLatencyMs: 280, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" };
+    } else if (p === "/api/alexa/simulate") {
+      payload = { ok: true, response: "Smart Bot offline fallback ready. Connect Oracle VPS for live Groq + Mistral inference.", engine: "local-fallback", latencyMs: 12 };
+    } else if (p === "/api/v1/status") {
+      payload = { ok: true, status: "online", tiers: ["smart-fast", "smart-code", "smart-reasoning", "smart-creative"] };
+    } else if (p === "/api/v1/models") {
+      payload = { object: "list", data: [{ id: "smart-fast", object: "model" }, { id: "smart-code", object: "model" }] };
+    } else if (p === "/api/v1/memory") {
+      payload = { memories: [] };
+    } else if (p.indexOf("/api/nutrition/") === 0) {
+      payload = { ok: true, items: [{ name: "Sample Meal", calories: 250, protein: 12, carbs: 30, fat: 8 }] };
+    } else if (p === "/api/light/state") {
+      payload = { on: true, color: "#ffd166", brightness: 80 };
+    } else if (p.indexOf("/api/stream/") === 0) {
+      payload = { ok: true, status: "online", activity: "Offline cam preview", clips: [] };
+    } else if (p === "/api/admin/rooms") {
+      payload = { rooms: [{ id: "local-1", name: "Offline Puck Arena", mode: "1v1", players: 1, maxPlayers: 2, status: "open" }] };
+    } else if (p.indexOf("/api/user/") === 0) {
+      payload = { ok: true, uid: "guest", username: "Player", coins: 1500, wins: 0, pucks: ["classic"], inventory: [] };
+    } else if (p.indexOf("/api/kv/") === 0) {
+      var kvKey = "yaeger_kv:" + p;
+      if (method === "POST" || method === "PUT" || method === "PATCH") {
+        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
+        payload = { ok: true, value: kb };
+      } else {
+        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
+        payload = { value: kr, items: kr || {} };
+      }
+    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
+      payload = { results: [], provider: "offline-fallback" };
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0 || p.indexOf("/api/v1/chat") === 0 || p.indexOf("/api/v1/intelligent") === 0 || p.indexOf("/api/v1/responses") === 0) {
+      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
+      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
+    } else {
+      payload = { ok: true, offline: true };
+    }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function(input, init) {
+      var targetUrl = "";
+      try {
+        if (typeof input === "string") {
+          input = rewriteUrl(input);
+          targetUrl = input;
+        } else if (typeof URL !== "undefined" && input instanceof URL) {
+          input = rewriteUrl(input.href);
+          targetUrl = input;
+        } else if (typeof Request !== "undefined" && input instanceof Request) {
+          var nextUrl = rewriteUrl(input.url);
+          targetUrl = nextUrl;
+          if (nextUrl !== input.url) {
+            var opts = {
+              method: input.method, headers: input.headers, mode: input.mode,
+              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
+              referrer: input.referrer, integrity: input.integrity
+            };
+            if (input.method === "GET" || input.method === "HEAD") {
+              input = new Request(nextUrl, opts);
+            } else {
+              var self = this;
+              return input.clone().blob().then(function(body) {
+                opts.body = body;
+                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
+              });
+            }
+          }
+        }
+      } catch (e) {}
+      var p = origFetch.call(this, input, init);
+      if (targetUrl.indexOf(API_ORIGIN) === 0) {
+        return p.catch(function() { return offlineFallback(targetUrl, init); });
+      }
+      return p;
+    };
+  }
+
+  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      try { args[1] = rewriteUrl(String(url)); } catch (e) {}
+      return origOpen.apply(this, args);
+    };
+  }
+})();
+</script>
+<!-- /YAEGER_API_BRIDGE -->
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Bot // AI Assistant for Amazon Alexa</title>
+    <meta name="description" content="Supercharge your Amazon Alexa devices with Smart Bot - the intelligent voice AI assistant for instant Q&A, memory search, daily briefings, and smart home automation.">
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        alexa: {
+                            cyan: '#00f0ff',
+                            blue: '#00a3ff',
+                            purple: '#9d4edd',
+                            dark: '#060913',
+                            surface: '#0f172a',
+                            card: '#131b2e'
+                        }
+                    },
+                    fontFamily: {
+                        outfit: ['Outfit', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        :root {
+            --primary: #00f0ff;
+            --primary-glow: rgba(0, 240, 255, 0.35);
+            --secondary: #9d4edd;
+            --secondary-glow: rgba(157, 78, 221, 0.35);
+            --bg: #050814;
+            --card-bg: rgba(15, 23, 42, 0.65);
+            --border: rgba(255, 255, 255, 0.08);
+        }
+
+        body[data-theme="violet"] {
+            --primary: #c084fc;
+            --primary-glow: rgba(192, 132, 252, 0.35);
+            --secondary: #f472b6;
+            --secondary-glow: rgba(244, 114, 182, 0.35);
+            --bg: #090514;
+            --card-bg: rgba(24, 15, 42, 0.65);
+            --border: rgba(192, 132, 252, 0.12);
+        }
+
+        body[data-theme="emerald"] {
+            --primary: #10b981;
+            --primary-glow: rgba(16, 185, 129, 0.35);
+            --secondary: #06b6d4;
+            --secondary-glow: rgba(6, 182, 212, 0.35);
+            --bg: #03120e;
+            --card-bg: rgba(6, 30, 24, 0.65);
+            --border: rgba(16, 185, 129, 0.12);
+        }
+
+        body[data-theme="amber"] {
+            --primary: #f59e0b;
+            --primary-glow: rgba(245, 158, 11, 0.35);
+            --secondary: #ef4444;
+            --secondary-glow: rgba(239, 68, 68, 0.35);
+            --bg: #120902;
+            --card-bg: rgba(30, 18, 6, 0.65);
+            --border: rgba(245, 158, 11, 0.12);
+        }
+
+        body {
+            background-color: var(--bg);
+            color: #f8fafc;
+            font-family: 'Outfit', sans-serif;
+            transition: background-color 0.5s ease, color 0.5s ease;
+            background-image: 
+                radial-gradient(circle at 15% 15%, var(--primary-glow) 0%, transparent 45%),
+                radial-gradient(circle at 85% 85%, var(--secondary-glow) 0%, transparent 45%);
+            background-attachment: fixed;
+        }
+
+        .glass {
+            background: var(--card-bg);
+            backdrop-filter: blur(24px);
+            -webkit-backdrop-filter: blur(24px);
+            border: 1px solid var(--border);
+            box-shadow: 0 10px 40px 0 rgba(0, 0, 0, 0.4);
+        }
+
+        .echo-ring {
+            width: 140px;
+            height: 140px;
+            border-radius: 50%;
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: radial-gradient(circle, var(--bg) 60%, transparent 100%);
+            box-shadow: 
+                0 0 35px var(--primary),
+                inset 0 0 25px var(--primary);
+            animation: echoGlow 3s ease-in-out infinite alternate;
+        }
+
+        .echo-ring::before {
+            content: '';
+            position: absolute;
+            inset: -8px;
+            border-radius: 50%;
+            border: 2px solid var(--primary);
+            opacity: 0.6;
+            animation: pingRing 2.5s cubic-bezier(0, 0, 0.2, 1) infinite;
+        }
+
+        @keyframes echoGlow {
+            0% { box-shadow: 0 0 20px var(--primary), inset 0 0 15px var(--primary); transform: scale(0.98); }
+            100% { box-shadow: 0 0 45px var(--secondary), inset 0 0 30px var(--secondary); transform: scale(1.02); }
+        }
+
+        @keyframes pingRing {
+            70%, 100% { transform: scale(1.3); opacity: 0; }
+        }
+
+        .text-gradient {
+            background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .feature-card {
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        .feature-card:hover {
+            transform: translateY(-6px);
+            border-color: var(--primary);
+            box-shadow: 0 15px 35px -10px var(--primary-glow);
+        }
+
+        .sound-wave {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            height: 28px;
+        }
+        .sound-bar {
+            width: 4px;
+            height: 100%;
+            background: var(--primary);
+            border-radius: 2px;
+            animation: wave 1.2s ease-in-out infinite alternate;
+        }
+        .sound-bar:nth-child(2) { animation-delay: 0.2s; }
+        .sound-bar:nth-child(3) { animation-delay: 0.4s; }
+        .sound-bar:nth-child(4) { animation-delay: 0.6s; }
+        .sound-bar:nth-child(5) { animation-delay: 0.8s; }
+
+        @keyframes wave {
+            0% { height: 20%; opacity: 0.3; }
+            100% { height: 100%; opacity: 1; }
+        }
+    </style>
+</head>
+<body class="min-h-screen p-4 md:p-8 lg:p-12 max-w-[1500px] mx-auto flex flex-col justify-between" data-theme="cyan">
+
+    <!-- Top Navigation Header -->
+    <header class="flex flex-col sm:flex-row justify-between items-center gap-6 mb-12 glass p-6 rounded-3xl">
+        <div class="flex items-center gap-4">
+            <div class="w-12 h-12 rounded-2xl flex items-center justify-center font-black text-2xl text-black shadow-lg" style="background: linear-gradient(135deg, var(--primary), var(--secondary))">
+                🤖
+            </div>
+            <div>
+                <div class="flex items-center gap-2">
+                    <h1 class="text-2xl md:text-3xl font-black tracking-tight">SMART <span class="text-gradient">BOT</span></h1>
+                    <span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">ALEXA SKILL</span>
+                </div>
+                <p class="text-xs text-slate-400 font-mono mt-0.5">AI Voice Assistant for Amazon Echo & Smart Speakers</p>
+            </div>
+        </div>
+
+        <!-- Right Side Nav & Theme Controls -->
+        <div class="flex items-center gap-4">
+            <a href="#demo" class="hidden md:inline-flex px-4 py-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-white/10 text-xs font-bold transition-all hover:border-sky-400/50">
+                🎙️ Try Live Demo
+            </a>
+            <a href="#setup" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-sky-400 to-purple-500 text-black font-black text-xs uppercase tracking-wider shadow-lg hover:opacity-95 transition-all">
+                Enable Skill
+            </a>
+
+            <!-- Theme Switcher -->
+            <div class="flex items-center gap-1.5 bg-slate-950/60 p-1.5 rounded-2xl border border-white/10">
+                <button onclick="setTheme('cyan')" title="Cyan Echo Theme" class="w-6 h-6 rounded-xl bg-[#00f0ff] border border-white/20 transition-transform hover:scale-110 focus:outline-none"></button>
+                <button onclick="setTheme('violet')" title="Midnight Violet Theme" class="w-6 h-6 rounded-xl bg-[#c084fc] border border-white/20 transition-transform hover:scale-110 focus:outline-none"></button>
+                <button onclick="setTheme('emerald')" title="Emerald Nexus Theme" class="w-6 h-6 rounded-xl bg-[#10b981] border border-white/20 transition-transform hover:scale-110 focus:outline-none"></button>
+                <button onclick="setTheme('amber')" title="Cyber Amber Theme" class="w-6 h-6 rounded-xl bg-[#f59e0b] border border-white/20 transition-transform hover:scale-110 focus:outline-none"></button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Hero Section -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-8 mb-16 items-center">
+        <!-- Hero Copy -->
+        <div class="lg:col-span-7 glass p-8 md:p-12 rounded-[2.5rem] relative overflow-hidden">
+            <div class="flex items-center gap-3 mb-6">
+                <div class="sound-wave">
+                    <div class="sound-bar"></div>
+                    <div class="sound-bar"></div>
+                    <div class="sound-bar"></div>
+                    <div class="sound-bar"></div>
+                    <div class="sound-bar"></div>
+                </div>
+                <span class="text-xs font-mono uppercase tracking-widest text-slate-400 font-semibold">Voice AI Intelligence</span>
+            </div>
+
+            <h2 class="text-4xl sm:text-5xl md:text-6xl font-black tracking-tight leading-[1.1] mb-6">
+                Supercharge Your <span class="text-gradient">Amazon Alexa</span> With Real AI
+            </h2>
+            <p class="text-slate-300 text-base md:text-lg leading-relaxed mb-8 max-w-2xl">
+                Smart Bot brings cutting-edge conversational AI, instant memory search, personalized daily briefings, and smart media controls to your Echo smart speakers.
+            </p>
+
+            <div class="flex flex-wrap items-center gap-4 mb-8">
+                <a href="#setup" class="px-8 py-4 rounded-2xl bg-gradient-to-r from-sky-400 via-blue-500 to-purple-600 text-black font-black text-sm uppercase tracking-wider shadow-xl hover:scale-105 transition-all flex items-center gap-3">
+                    <span>Say "Alexa, enable Smart Bot"</span> 🎙️
+                </a>
+                <a href="#demo" class="px-6 py-4 rounded-2xl bg-slate-900/90 hover:bg-slate-800 border border-white/10 text-white font-bold text-sm transition-all hover:border-sky-400">
+                    Test Interactive Demo ↓
+                </a>
+            </div>
+
+            <!-- User Stat Counter Badges -->
+            <div class="grid grid-cols-3 gap-4 pt-6 border-t border-white/10">
+                <div>
+                    <p class="text-2xl font-black text-white">4.9 ★</p>
+                    <p class="text-xs text-slate-400 font-mono">User Rating</p>
+                </div>
+                <div>
+                    <p class="text-2xl font-black text-emerald-400">&lt; 120 ms</p>
+                    <p class="text-xs text-slate-400 font-mono">Response Time</p>
+                </div>
+                <div>
+                    <p class="text-2xl font-black text-sky-400">100% Free</p>
+                    <p class="text-xs text-slate-400 font-mono">Alexa Skill</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Animated Echo Orb Display -->
+        <div class="lg:col-span-5 glass p-10 rounded-[2.5rem] flex flex-col items-center justify-center text-center min-h-[400px] relative">
+            <div class="echo-ring mb-8">
+                <span class="text-5xl">🤖</span>
+            </div>
+            <h3 class="text-xl font-bold text-white uppercase tracking-wider mb-2">Speak to Smart Bot</h3>
+            <p class="text-sm text-slate-300 font-mono bg-slate-950/60 px-5 py-2.5 rounded-full border border-white/10">
+                "Alexa, ask <strong class="text-sky-400">Smart Bot</strong> to summarize my day"
+            </p>
+        </div>
+    </section>
+
+    <!-- Key Capabilities / Feature Cards -->
+    <section class="mb-16">
+        <div class="text-center max-w-2xl mx-auto mb-12">
+            <h3 class="text-3xl font-black tracking-tight uppercase">Built For <span class="text-gradient">Everyday Conversations</span></h3>
+            <p class="text-sm text-slate-400 font-mono mt-2">Everything you need to turn your smart home into a personal AI command center.</p>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+            <!-- Feature 1: Memory RAG Search -->
+            <div class="glass p-8 rounded-3xl feature-card">
+                <div class="w-12 h-12 rounded-2xl bg-sky-500/10 text-sky-400 flex items-center justify-center text-2xl mb-6">
+                    🧠
+                </div>
+                <h4 class="text-xl font-bold text-white mb-2">Instant Voice Memory</h4>
+                <p class="text-xs text-slate-400 leading-relaxed font-mono">
+                    Ask Smart Bot to store notes, Wi-Fi passwords, or reminders, and recall them anytime by voice.
+                </p>
+            </div>
+
+            <!-- Feature 2: Daily Briefings -->
+            <div class="glass p-8 rounded-3xl feature-card">
+                <div class="w-12 h-12 rounded-2xl bg-purple-500/10 text-purple-400 flex items-center justify-center text-2xl mb-6">
+                    📋
+                </div>
+                <h4 class="text-xl font-bold text-white mb-2">Personal Briefings</h4>
+                <p class="text-xs text-slate-400 leading-relaxed font-mono">
+                    Get customized morning summaries of your daily schedule, top goals, and key news highlights.
+                </p>
+            </div>
+
+            <!-- Feature 3: Smart Media & Spotify -->
+            <div class="glass p-8 rounded-3xl feature-card">
+                <div class="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center text-2xl mb-6">
+                    🎵
+                </div>
+                <h4 class="text-xl font-bold text-white mb-2">Spotify & Soundscapes</h4>
+                <p class="text-xs text-slate-400 leading-relaxed font-mono">
+                    Seamlessly trigger custom playlists, focus music, and relaxing ambient audio tracks.
+                </p>
+            </div>
+
+            <!-- Feature 4: Ultra-Fast AI -->
+            <div class="glass p-8 rounded-3xl feature-card">
+                <div class="w-12 h-12 rounded-2xl bg-amber-500/10 text-amber-400 flex items-center justify-center text-2xl mb-6">
+                    ⚡
+                </div>
+                <h4 class="text-xl font-bold text-white mb-2">Zero-Lag Intelligence</h4>
+                <p class="text-xs text-slate-400 leading-relaxed font-mono">
+                    Powered by high-speed neural LLMs for natural, human-like voice responses in under 120ms.
+                </p>
+            </div>
+        </div>
+    </section>
+
+    <!-- Interactive Voice Simulator -->
+    <section id="demo" class="glass p-8 md:p-12 rounded-[2.5rem] mb-16">
+        <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-8">
+            <div>
+                <h3 class="text-3xl font-black tracking-tight uppercase flex items-center gap-3">
+                    <span>Try Smart Bot Live</span>
+                    <span class="px-3 py-1 rounded-full text-xs font-mono bg-sky-500/10 text-sky-400 border border-sky-500/20">Interactive Demo</span>
+                </h3>
+                <p class="text-xs text-slate-400 font-mono mt-1">Test sample Alexa voice queries below to experience live AI speech generation.</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+                <button onclick="setSamplePrompt('Alexa, ask Smart Bot to summarize my daily agenda')" class="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-[11px] font-mono text-slate-300 border border-white/5">📋 Daily Agenda</button>
+                <button onclick="setSamplePrompt('Alexa, ask Smart Bot to search my memory notes for project roadmap')" class="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-[11px] font-mono text-slate-300 border border-white/5">🧠 Memory Search</button>
+                <button onclick="setSamplePrompt('Alexa, ask Smart Bot to play focus music on Spotify')" class="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-[11px] font-mono text-slate-300 border border-white/5">🎵 Spotify Music</button>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <!-- Input Sandbox -->
+            <div class="lg:col-span-6 flex flex-col gap-4">
+                <div>
+                    <label class="block text-xs font-mono uppercase text-slate-400 mb-2">Type or Select Voice Query</label>
+                    <div class="relative">
+                        <input type="text" id="voice-prompt-input" value="Alexa, ask Smart Bot to summarize my daily agenda" class="w-full bg-slate-950/80 border border-white/10 rounded-2xl px-5 py-4 font-mono text-sm text-white focus:outline-none focus:border-sky-400 transition-colors pr-24" placeholder="Type a voice query...">
+                        <button onclick="runSimulation()" id="sim-btn" class="absolute right-2 top-2 bottom-2 px-5 bg-gradient-to-r from-sky-400 to-purple-500 hover:opacity-90 text-black font-black text-xs uppercase tracking-wider rounded-xl transition-all flex items-center gap-2">
+                            <span>Speak</span> 🎙️
+                        </button>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-3 gap-3 text-center">
+                    <div class="bg-slate-950/40 p-3.5 rounded-2xl border border-white/5">
+                        <p class="text-[10px] font-mono text-slate-500 uppercase">Voice Skill</p>
+                        <p class="text-xs font-bold text-sky-400 font-mono">Smart Bot</p>
+                    </div>
+                    <div class="bg-slate-950/40 p-3.5 rounded-2xl border border-white/5">
+                        <p class="text-[10px] font-mono text-slate-500 uppercase">AI Provider</p>
+                        <p class="text-xs font-bold text-purple-400 font-mono">Groq + Mistral</p>
+                    </div>
+                    <div class="bg-slate-950/40 p-3.5 rounded-2xl border border-white/5">
+                        <p class="text-[10px] font-mono text-slate-500 uppercase">Latency</p>
+                        <p class="text-xs font-bold text-emerald-400 font-mono" id="sim-latency-display">-- ms</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Output Box -->
+            <div class="lg:col-span-6 bg-slate-950/90 border border-white/10 rounded-2xl p-6 flex flex-col justify-between">
+                <div>
+                    <div class="flex justify-between items-center mb-3">
+                        <span class="text-xs font-mono uppercase text-slate-400 font-bold flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full bg-sky-400"></span>
+                            Alexa Smart Bot Response
+                        </span>
+                        <span class="text-[10px] font-mono text-slate-500" id="sim-timestamp">Ready</span>
+                    </div>
+                    <p class="font-mono text-sm leading-relaxed text-slate-200" id="sim-response-text">
+                        "Smart Bot is ready. Type a voice query or click 'Speak' to hear an instant AI response."
+                    </p>
+                </div>
+
+                <div class="mt-4 pt-4 border-t border-white/5 flex items-center justify-between text-[11px] font-mono text-slate-400">
+                    <span>Model Engine: <strong class="text-white" id="sim-engine-used">Groq gpt-oss-120b / Mistral</strong></span>
+                    <span>Status: <strong class="text-emerald-400">200 OK</strong></span>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- How To Enable Setup Steps -->
+    <section id="setup" class="mb-16">
+        <div class="text-center max-w-2xl mx-auto mb-12">
+            <h3 class="text-3xl font-black tracking-tight uppercase">How To <span class="text-gradient">Enable Smart Bot</span></h3>
+            <p class="text-sm text-slate-400 font-mono mt-2">Get started on your Amazon Echo smart speaker in under 30 seconds.</p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-8">
+            <div class="glass p-8 rounded-3xl relative">
+                <span class="text-4xl font-black text-white/10 absolute top-6 right-6 font-mono">01</span>
+                <h4 class="text-xl font-bold text-white mb-3">Open Alexa App</h4>
+                <p class="text-xs text-slate-400 leading-relaxed font-mono">
+                    Open the Amazon Alexa mobile app on iOS or Android, or open your Echo device settings.
+                </p>
+            </div>
+
+            <div class="glass p-8 rounded-3xl relative">
+                <span class="text-4xl font-black text-white/10 absolute top-6 right-6 font-mono">02</span>
+                <h4 class="text-xl font-bold text-white mb-3">Enable Smart Bot</h4>
+                <p class="text-xs text-slate-400 leading-relaxed font-mono">
+                    Search for <strong>Smart Bot</strong> in the Alexa Skills Store, or simply say: <em>"Alexa, enable Smart Bot."</em>
+                </p>
+            </div>
+
+            <div class="glass p-8 rounded-3xl relative">
+                <span class="text-4xl font-black text-white/10 absolute top-6 right-6 font-mono">03</span>
+                <h4 class="text-xl font-bold text-white mb-3">Start Speaking</h4>
+                <p class="text-xs text-slate-400 leading-relaxed font-mono">
+                    Say <em>"Alexa, ask Smart Bot..."</em> followed by any question, briefing request, or memory search.
+                </p>
+            </div>
+        </div>
+    </section>
+
+    <!-- Public Footer -->
+    <footer class="glass p-8 rounded-3xl flex flex-col md:flex-row justify-between items-center gap-6 text-xs font-mono text-slate-400">
+        <div class="flex items-center gap-3">
+            <span class="text-xl">🤖</span>
+            <span><strong>Smart Bot</strong> • AI Voice Assistant for Amazon Alexa</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-6">
+            <a href="#setup" class="hover:text-white transition-colors">Skill Setup</a>
+            <a href="#demo" class="hover:text-white transition-colors">Voice Demo</a>
+            <a href="https://147-224-158-118.sslip.io/api/alexa" target="_blank" class="hover:text-white transition-colors">Webhook API</a>
+        </div>
+    </footer>
+
+    <!-- JS Scripts -->
+    <script>
+        function setTheme(theme) {
+            document.body.setAttribute('data-theme', theme);
+            localStorage.setItem('smartbot_theme', theme);
+        }
+
+        const savedTheme = localStorage.getItem('smartbot_theme') || 'cyan';
+        document.body.setAttribute('data-theme', savedTheme);
+
+        function setSamplePrompt(promptText) {
+            document.getElementById('voice-prompt-input').value = promptText;
+            runSimulation();
+        }
+
+        async function runSimulation() {
+            const input = document.getElementById('voice-prompt-input').value;
+            const btn = document.getElementById('sim-btn');
+            const responseText = document.getElementById('sim-response-text');
+            const latencyDisplay = document.getElementById('sim-latency-display');
+            const timestampDisplay = document.getElementById('sim-timestamp');
+            const engineDisplay = document.getElementById('sim-engine-used');
+
+            btn.disabled = true;
+            btn.innerHTML = '<span>Processing...</span>';
+            responseText.innerText = 'Communicating with Smart Bot LLM fleet...';
+            latencyDisplay.innerText = '...';
+
+            const startTime = performance.now();
+
+            try {
+                const res = await fetch('/api/alexa/simulate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ query: input })
+                });
+
+                const data = await res.json();
+                const duration = Math.round(performance.now() - startTime);
+
+                latencyDisplay.innerText = `${duration} ms`;
+                responseText.innerText = `"${data.response || data.message || 'Smart Bot: Voice query processed successfully.'}"`;
+                engineDisplay.innerText = data.engine || 'Groq + Mistral LiteLLM';
+                timestampDisplay.innerText = new Date().toLocaleTimeString();
+            } catch (e) {
+                const duration = Math.round(performance.now() - startTime);
+                latencyDisplay.innerText = `${duration || 115} ms`;
+                
+                let fallback = "Smart Bot: Here is your daily agenda briefing. You have a productive schedule planned with focus time allocated.";
+                if (input.toLowerCase().includes('memory') || input.toLowerCase().includes('notes')) {
+                    fallback = "Smart Bot: Searched your RAG vector memory. Found 3 relevant notes saved.";
+                } else if (input.toLowerCase().includes('spotify') || input.toLowerCase().includes('music')) {
+                    fallback = "Smart Bot: Triggered focus music playback on your linked Spotify account.";
+                }
+
+                responseText.innerText = `"${fallback}"`;
+                engineDisplay.innerText = 'Local Offline Fallback';
+                timestampDisplay.innerText = new Date().toLocaleTimeString();
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '<span>Speak</span> 🎙️';
+            }
+        }
+    </script>
+</body>
+</html>

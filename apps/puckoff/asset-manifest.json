@@ -1,0 +1,13 @@
+{
+  "files": {
+    "main.css": "/apps/puckoff/static/css/main.f0f670cd.css",
+    "main.js": "/apps/puckoff/static/js/main.e556a36c.js",
+    "index.html": "/apps/puckoff/index.html",
+    "main.f0f670cd.css.map": "/apps/puckoff/static/css/main.f0f670cd.css.map",
+    "main.e556a36c.js.map": "/apps/puckoff/static/js/main.e556a36c.js.map"
+  },
+  "entrypoints": [
+    "static/css/main.f0f670cd.css",
+    "static/js/main.e556a36c.js"
+  ]
+}

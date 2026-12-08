@@ -1,0 +1,1082 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<!-- YAEGER_API_BRIDGE -->
+<script>
+(function(){
+  var API = "https://147-224-158-118.sslip.io/api";
+  var API_ORIGIN = "https://147-224-158-118.sslip.io";
+  window.YAEGER_API = API;
+
+  function rewriteUrl(u) {
+    if (typeof u !== "string") return u;
+    if (u.indexOf("/api/") === 0) return API + u.slice(4);
+    var out = u;
+    out = out.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app)/g, API_ORIGIN);
+    out = out.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+    return out;
+  }
+
+  function offlineFallback(urlStr, init) {
+    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
+    var p = String(urlStr || "");
+    try { p = new URL(p, location.href).pathname; } catch (e) {}
+    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
+    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
+    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
+    var payload = null;
+
+    if (p.indexOf("/api/notes") === 0) {
+      var list = read([]);
+      if (method === "POST") {
+        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        list.unshift(item); write(list); payload = item;
+      } else { payload = list; }
+    } else if (p.indexOf("/api/monk/notes") === 0) {
+      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
+      if (method === "POST") {
+        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
+        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
+      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
+    } else if (p.indexOf("/api/monk/reflect") === 0) {
+      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
+    } else if (p.indexOf("/api/sphere/content") === 0) {
+      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
+      if (method === "POST") {
+        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
+        write(slist);
+      }
+      payload = { items: slist };
+    } else if (p.indexOf("/api/clipper/process") === 0) {
+      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
+        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
+        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
+      ]};
+    } else if (p.indexOf("/api/bucket") === 0) {
+      payload = { items: read([]) };
+    } else if (p.indexOf("/api/entries") === 0) {
+      payload = { entries: read([]) };
+    } else if (p.indexOf("/api/challenges/") === 0) {
+      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
+    } else if (p.indexOf("/api/metrics") === 0) {
+      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
+    } else if (p.indexOf("/api/posts") === 0) {
+      payload = [];
+    } else if (p === "/api/health") {
+      payload = { ok: true, status: "ok", service: "offline-fallback" };
+    } else if (p === "/api/projects") {
+      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
+      payload = { directives: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
+      payload = { cycles: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
+      payload = null;
+    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
+      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
+    } else if (p === "/api/telemetry/sessions") {
+      payload = { sessions: [] };
+    } else if (p === "/api/needs-you") {
+      payload = { items: [], count: 0 };
+    } else if (p === "/api/keys") {
+      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
+    } else if (p === "/api/models") {
+      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
+    } else if (p === "/api/roles") {
+      payload = { roles: [] };
+    } else if (p.indexOf("/api/router/") === 0) {
+      payload = { sessions: [], aliases: [] };
+    } else if (p === "/api/stats") {
+      var now = Date.now();
+      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
+    } else if (p === "/api/report") {
+      payload = { ok: true };
+    } else if (p === "/api/computers") {
+      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
+    } else if (p === "/api/auth/me") {
+      payload = { user: { id: "u-demo", email: "yaeger@local", name: "Yaeger", role: "admin" } };
+    } else if (p === "/api/auth/api-keys") {
+      payload = { key: "sk-yaeger-local-" + Date.now(), keys: [] };
+    } else if (p === "/api/usage" || p === "/api/azure-balance" || p.indexOf("/api/v1/azure-credits") === 0) {
+      payload = { ok: true, balance: 0, usedRequests: 14, totalRequests: 14, totalTokens: 4200, cost: 0 };
+    } else if (p === "/api/alexa/metrics") {
+      payload = { ok: true, queriesTotal: 14, avgLatencyMs: 280, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" };
+    } else if (p === "/api/alexa/simulate") {
+      payload = { ok: true, response: "Smart Bot offline fallback ready. Connect Oracle VPS for live Groq + Mistral inference.", engine: "local-fallback", latencyMs: 12 };
+    } else if (p === "/api/v1/status") {
+      payload = { ok: true, status: "online", tiers: ["smart-fast", "smart-code", "smart-reasoning", "smart-creative"] };
+    } else if (p === "/api/v1/models") {
+      payload = { object: "list", data: [{ id: "smart-fast", object: "model" }, { id: "smart-code", object: "model" }] };
+    } else if (p === "/api/v1/memory") {
+      payload = { memories: [] };
+    } else if (p.indexOf("/api/nutrition/") === 0) {
+      payload = { ok: true, items: [{ name: "Sample Meal", calories: 250, protein: 12, carbs: 30, fat: 8 }] };
+    } else if (p === "/api/light/state") {
+      payload = { on: true, color: "#ffd166", brightness: 80 };
+    } else if (p.indexOf("/api/stream/") === 0) {
+      payload = { ok: true, status: "online", activity: "Offline cam preview", clips: [] };
+    } else if (p === "/api/admin/rooms") {
+      payload = { rooms: [{ id: "local-1", name: "Offline Puck Arena", mode: "1v1", players: 1, maxPlayers: 2, status: "open" }] };
+    } else if (p.indexOf("/api/user/") === 0) {
+      payload = { ok: true, uid: "guest", username: "Player", coins: 1500, wins: 0, pucks: ["classic"], inventory: [] };
+    } else if (p.indexOf("/api/kv/") === 0) {
+      var kvKey = "yaeger_kv:" + p;
+      if (method === "POST" || method === "PUT" || method === "PATCH") {
+        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
+        payload = { ok: true, value: kb };
+      } else {
+        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
+        payload = { value: kr, items: kr || {} };
+      }
+    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
+      payload = { results: [], provider: "offline-fallback" };
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0 || p.indexOf("/api/v1/chat") === 0 || p.indexOf("/api/v1/intelligent") === 0 || p.indexOf("/api/v1/responses") === 0) {
+      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
+      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
+    } else {
+      payload = { ok: true, offline: true };
+    }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function(input, init) {
+      var targetUrl = "";
+      try {
+        if (typeof input === "string") {
+          input = rewriteUrl(input);
+          targetUrl = input;
+        } else if (typeof URL !== "undefined" && input instanceof URL) {
+          input = rewriteUrl(input.href);
+          targetUrl = input;
+        } else if (typeof Request !== "undefined" && input instanceof Request) {
+          var nextUrl = rewriteUrl(input.url);
+          targetUrl = nextUrl;
+          if (nextUrl !== input.url) {
+            var opts = {
+              method: input.method, headers: input.headers, mode: input.mode,
+              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
+              referrer: input.referrer, integrity: input.integrity
+            };
+            if (input.method === "GET" || input.method === "HEAD") {
+              input = new Request(nextUrl, opts);
+            } else {
+              var self = this;
+              return input.clone().blob().then(function(body) {
+                opts.body = body;
+                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
+              });
+            }
+          }
+        }
+      } catch (e) {}
+      var p = origFetch.call(this, input, init);
+      if (targetUrl.indexOf(API_ORIGIN) === 0) {
+        return p.catch(function() { return offlineFallback(targetUrl, init); });
+      }
+      return p;
+    };
+  }
+
+  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      try { args[1] = rewriteUrl(String(url)); } catch (e) {}
+      return origOpen.apply(this, args);
+    };
+  }
+})();
+</script>
+<!-- /YAEGER_API_BRIDGE -->
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Piggy Broadcaster Node</title>
+  
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Pig Streamer">
+  <meta name="theme-color" content="#080a0f">
+  
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800;900&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Outfit', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body {
+      background-color: #080a0f;
+      color: #f8fafc;
+      font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+      touch-action: manipulation;
+      user-select: none;
+      -webkit-user-select: none;
+      margin: 0;
+      padding: 16px;
+      min-height: 100vh;
+      box-sizing: border-box;
+    }
+    .glass-card {
+      background: #0f172a;
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.02) 100%), rgba(15, 23, 42, 0.9);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 20px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    button {
+      cursor: pointer;
+      -webkit-appearance: none;
+      font-family: inherit;
+    }
+    .btn-main {
+      width: 100%;
+      padding: 16px;
+      background: #10b981;
+      color: #022c22;
+      font-weight: 900;
+      border: none;
+      border-radius: 16px;
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-top: 12px;
+      box-shadow: 0 4px 14px rgba(16, 185, 129, 0.4);
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between p-4 max-w-sm mx-auto relative select-none">
+
+  <!-- Simple Clean Header -->
+  <header class="text-center pt-3 pb-2 space-y-1">
+    <div class="inline-flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1 rounded-full text-emerald-400 text-xs font-mono font-bold uppercase tracking-widest">
+      <span id="pulse-indicator" class="w-2 h-2 rounded-full bg-slate-600"></span>
+      <span id="node-status">HARDWARE BROADCASTER</span>
+    </div>
+    <h1 class="text-xl font-black text-white uppercase tracking-tight">Piggy Camera Broadcaster</h1>
+    <p class="text-[11px] text-slate-400">Streams rear camera feed & plays audio to pigs</p>
+  </header>
+
+  <main class="space-y-4 flex-1 flex flex-col justify-center">
+
+    <!-- ── Permission Help Panel (shown by JS on load) ───────────────────── -->
+    <div id="perm-help-panel" class="hidden glass-card p-4 rounded-3xl border border-amber-500/30 shadow-2xl space-y-3">
+      <div class="flex items-start gap-3">
+        <span id="perm-help-icon" class="text-2xl mt-0.5">📋</span>
+        <div class="flex-1 min-w-0">
+          <div id="perm-help-title" class="text-xs font-black uppercase tracking-wider text-amber-300">Camera &amp; Mic Permission Needed</div>
+          <p id="perm-help-subtitle" class="text-[11px] text-slate-300 leading-snug mt-1">When prompted, tap "Allow" for both Camera and Microphone. If no popup appears, follow the steps below.</p>
+        </div>
+      </div>
+
+      <!-- Safari / iOS guide -->
+      <div id="perm-safari-guide" class="hidden space-y-1.5">
+        <div class="text-[10px] font-bold uppercase tracking-widest text-amber-400">📱 Safari on iPhone / iPad</div>
+        <div class="bg-black/50 rounded-2xl border border-white/10 p-3 space-y-1.5 text-[11px] text-slate-300 font-mono">
+          <div><span class="text-amber-300 font-bold">Option A</span> — tap button above, allow popup</div>
+          <div class="border-t border-white/10 pt-1.5"><span class="text-amber-300 font-bold">Option B</span> — if no popup or was denied:</div>
+          <div class="pl-2 space-y-1">
+            <div>1. Tap <span class="bg-white/20 px-1.5 py-0.5 rounded font-bold text-white">aA</span> in Safari address bar</div>
+            <div>2. Tap <span class="font-bold text-white">Website Settings</span></div>
+            <div>3. Set <span class="font-bold text-white">Camera</span> &amp; <span class="font-bold text-white">Microphone</span> → <span class="text-emerald-400 font-bold">Allow</span></div>
+            <div>4. Reload this page &amp; tap the button</div>
+          </div>
+          <div class="border-t border-white/10 pt-1.5"><span class="text-amber-300 font-bold">Option C</span> — system settings (if blocked globally):</div>
+          <div class="pl-2 space-y-1">
+            <div>1. Open <span class="font-bold text-white">Settings → Safari</span></div>
+            <div>2. Scroll to <span class="font-bold text-white">Camera</span> &amp; <span class="font-bold text-white">Microphone</span> → set both to <span class="text-emerald-400 font-bold">Allow</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Chrome iOS/Desktop guide -->
+      <div id="perm-chrome-guide" class="hidden space-y-1.5">
+        <div class="text-[10px] font-bold uppercase tracking-widest text-amber-400">🌐 Chrome Browser</div>
+        <div class="bg-black/50 rounded-2xl border border-white/10 p-3 space-y-1.5 text-[11px] text-slate-300 font-mono">
+          <div><span class="text-amber-300 font-bold">If popup didn't appear or was denied:</span></div>
+          <div class="pl-2 space-y-1">
+            <div>1. Tap the <span class="bg-white/20 px-1.5 py-0.5 rounded font-bold text-white">🔒</span> or <span class="bg-white/20 px-1.5 py-0.5 rounded font-bold text-white">ℹ️</span> icon in address bar</div>
+            <div>2. Tap <span class="font-bold text-white">Site settings</span> or <span class="font-bold text-white">Permissions</span></div>
+            <div>3. Set <span class="font-bold text-white">Camera</span> &amp; <span class="font-bold text-white">Microphone</span> → <span class="text-emerald-400 font-bold">Allow</span></div>
+            <div>4. Reload this page &amp; tap the button</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Android guide -->
+      <div id="perm-android-guide" class="hidden space-y-1.5">
+        <div class="text-[10px] font-bold uppercase tracking-widest text-amber-400">🤖 Android / Chrome</div>
+        <div class="bg-black/50 rounded-2xl border border-white/10 p-3 space-y-1.5 text-[11px] text-slate-300 font-mono">
+          <div><span class="text-amber-300 font-bold">If popup didn't appear or was denied:</span></div>
+          <div class="pl-2 space-y-1">
+            <div>1. Tap lock icon <span class="bg-white/20 px-1.5 py-0.5 rounded font-bold text-white">🔒</span> in address bar</div>
+            <div>2. Tap <span class="font-bold text-white">Permissions</span> → enable <span class="font-bold text-white">Camera</span> &amp; <span class="font-bold text-white">Microphone</span></div>
+            <div>3. Reload &amp; tap the Start button</div>
+          </div>
+        </div>
+      </div>
+
+      <button onclick="document.getElementById('perm-help-panel').classList.add('hidden')" class="w-full py-2 bg-white/5 hover:bg-white/10 text-slate-400 text-[10px] font-mono uppercase tracking-wider rounded-xl border border-white/10 transition-all">
+        Dismiss — I've already granted permissions
+      </button>
+    </div>
+
+    <!-- Minimal Live Viewfinder Box (Rear Back Camera) -->
+    <div class="glass-card p-3 rounded-3xl relative overflow-hidden flex flex-col items-center border border-white/10 shadow-2xl">
+      
+      <!-- Preview Window (Hidden view for low power / background streaming) -->
+      <div class="relative w-full aspect-video min-h-[140px] rounded-2xl overflow-hidden bg-slate-950 border border-white/15 shadow-inner flex flex-col items-center justify-center p-4 text-center">
+        <video id="video-preview" autoplay playsinline muted class="absolute inset-0 w-full h-full object-cover opacity-0 pointer-events-none"></video>
+        <canvas id="snapshot-canvas" class="hidden"></canvas>
+
+        <div class="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-2xl mb-2 animate-pulse">
+          ⚡
+        </div>
+        <div class="text-xs font-black text-white uppercase tracking-wider">Low Power Stream Active</div>
+        <p class="text-[10px] text-slate-400 font-mono mt-0.5">Camera preview hidden to minimize device battery & power usage</p>
+
+        <div id="rec-tag" class="absolute top-2.5 left-2.5 bg-red-600/90 text-white text-[10px] font-mono font-bold px-2 py-0.5 rounded-full hidden flex items-center gap-1.5 animate-pulse shadow-md">
+          <span>●</span> LIVE BROADCASTING
+        </div>
+        <div id="upload-health" class="absolute top-2.5 right-2.5 bg-black/70 text-emerald-300 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full hidden border border-emerald-500/30"></div>
+
+        <div id="audio-toast" class="absolute bottom-2 left-2 right-2 bg-amber-500/95 text-slate-950 font-mono font-bold text-xs py-2 px-3 rounded-xl shadow-xl opacity-0 transition-opacity text-center backdrop-blur-md">
+          🔊 Playing Voice Sting...
+        </div>
+      </div>
+
+      <!-- Error & Troubleshooting Banner -->
+      <div id="error-banner" class="w-full mt-3 p-3 bg-red-950/90 border border-red-500/50 rounded-2xl hidden text-left space-y-2 backdrop-blur-md">
+        <div class="flex items-center gap-2 text-red-400 font-bold text-xs uppercase tracking-wider">
+          <span>⚠️</span> <span id="error-title">Camera Permission Blocked</span>
+        </div>
+        <p id="error-desc" class="text-[11px] text-slate-300 leading-snug"></p>
+        <div class="pt-1 text-[10px] text-amber-300/90 font-mono bg-black/50 p-2.5 rounded-xl border border-white/10 space-y-1">
+          <div class="font-bold uppercase tracking-wider text-amber-400 mb-1">💡 How to Fix on iPhone / Safari:</div>
+          <div>1. Tap <span class="bg-white/20 px-1 rounded font-bold">aA</span> icon in Safari address bar</div>
+          <div>2. Select <span class="font-bold">Website Settings</span> → <span class="font-bold">Camera & Mic</span></div>
+          <div>3. Change to <span class="text-emerald-400 font-bold">Allow</span>, then tap button below to retry</div>
+        </div>
+        <button onclick="startBroadcast()" class="w-full py-2.5 bg-red-600 hover:bg-red-500 text-white font-bold text-xs rounded-xl uppercase tracking-wider transition-all shadow-md">
+          🔄 Retry Camera Permission
+        </button>
+      </div>
+
+      <!-- Single Big Permission / Start Button -->
+      <div class="w-full mt-3 space-y-2">
+        <button id="broadcast-btn" onclick="startBroadcast()" class="btn-main w-full py-4 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black rounded-2xl text-xs uppercase tracking-wider transition-all shadow-xl flex items-center justify-center gap-2">
+          <span>📷 Start Low Power Stream</span>
+        </button>
+        <button id="light-btn" onclick="toggleLightBroadcaster()" class="w-full py-3 bg-amber-500/80 hover:bg-amber-400 text-slate-950 font-black rounded-2xl text-xs uppercase tracking-wider transition-all shadow-lg flex items-center justify-center gap-2">
+          <span>💡 Toggle Enclosure Light</span>
+        </button>
+        <button id="clip-btn" onclick="saveClip()" disabled class="w-full py-3 bg-indigo-600/80 hover:bg-indigo-500 disabled:opacity-40 text-white font-black rounded-2xl text-xs uppercase tracking-wider transition-all shadow-lg flex items-center justify-center gap-2">
+          <span>🎬 Clip It — Save Last 30s</span>
+        </button>
+        <div id="clip-status" class="text-[10px] font-mono text-slate-400 text-center h-3"></div>
+      </div>
+
+    </div>
+
+    <!-- Status Cards -->
+    <div class="glass-card p-3 rounded-2xl text-[11px] font-mono space-y-1.5 text-slate-400">
+      <div class="flex justify-between border-b border-white/10 pb-1">
+        <span>Lens:</span>
+        <span class="text-emerald-400 font-bold">REAR CAMERA (BACK)</span>
+      </div>
+      <div class="flex justify-between border-b border-white/10 pb-1">
+        <span>Speaker:</span>
+        <span class="text-amber-400 font-bold">iPhone Speaker Active</span>
+      </div>
+      <div class="flex justify-between">
+        <span>Destination:</span>
+        <span class="text-slate-300 font-bold">pigs.yaeger.info</span>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- Footer -->
+  <footer class="text-center py-2 text-[10px] text-slate-500 font-mono">
+    pigs.yaeger.info/stream Node
+  </footer>
+
+  <script>
+    // Auto-redirect HTTP to HTTPS for secure context camera/mic permissions
+    if (window.location.protocol === 'http:' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+      window.location.href = 'https://' + window.location.host + window.location.pathname + window.location.search + window.location.hash;
+    }
+
+    // ── Permission pre-flight check ──────────────────────────────────────────
+    // iOS 12 Safari does not support query({name: 'camera'}) or optional chaining.
+    function checkPermissionState() {
+      if (!navigator.permissions || !navigator.permissions.query) {
+        showPermissionHelp('prompt');
+        return;
+      }
+      try {
+        navigator.permissions.query({ name: 'camera' }).then(function(camState) {
+          if (camState.state === 'denied') {
+            showPermissionHelp('denied');
+          } else {
+            showPermissionHelp('prompt');
+          }
+        }).catch(function() {
+          showPermissionHelp('prompt');
+        });
+      } catch(e) {
+        showPermissionHelp('prompt');
+      }
+    }
+
+    function showPermissionHelp(state) {
+      const panel = document.getElementById('perm-help-panel');
+      if (!panel) return;
+      panel.classList.remove('hidden');
+
+      const isBlockedState = state === 'denied';
+      document.getElementById('perm-help-icon').innerText  = isBlockedState ? '🔒' : '📋';
+      document.getElementById('perm-help-title').innerText = isBlockedState
+        ? 'Camera Permission Blocked — Fix Required'
+        : 'Camera & Mic Permission Needed';
+      document.getElementById('perm-help-subtitle').innerText = isBlockedState
+        ? 'Your browser has camera/mic blocked for this site. Tap the button below, then follow the steps.'
+        : 'When prompted, tap "Allow" for both Camera and Microphone. If no popup appears, follow the steps below.';
+
+      // Show the correct guide for the platform
+      const ua = navigator.userAgent.toLowerCase();
+      const isSafari  = /safari/.test(ua) && !/chrome/.test(ua);
+      const isChrome  = /chrome/.test(ua);
+      const isAndroid = /android/.test(ua);
+
+      document.getElementById('perm-safari-guide').classList.toggle('hidden',  !(isSafari || (!isChrome && !isAndroid)));
+      document.getElementById('perm-chrome-guide').classList.toggle('hidden',  !(isChrome && !isAndroid));
+      document.getElementById('perm-android-guide').classList.toggle('hidden', !isAndroid);
+      // Always show at least one guide
+      if (![isSafari, isChrome, isAndroid].some(Boolean)) {
+        document.getElementById('perm-safari-guide').classList.remove('hidden');
+      }
+    }
+
+    let currentStream = null;
+    let isStreaming = false;
+    let broadcastInterval = null;
+    let globalAudioCtx = null;
+    let selectedFacingMode = "environment";
+
+    const CUE_SCRIPTS = {
+      bits: { text: "Bits!", pitch: 1.0, rate: 0.85 },
+      bytes: { text: "Bytes!", pitch: 1.0, rate: 0.85 },
+      food_time: { text: "Food time!", pitch: 1.0, rate: 0.85 },
+      lap_time: { text: "Lap time!", pitch: 1.0, rate: 0.85 },
+      cleaning_time: { text: "Cleaning time!", pitch: 1.0, rate: 0.85 },
+      happy_squeak: { text: "Happy squeak!", pitch: 1.0, rate: 0.85 },
+      treats: { text: "Treats!", pitch: 1.0, rate: 0.85 },
+      play_time: { text: "Play time!", pitch: 1.0, rate: 0.85 },
+      guineapig_squeak: { text: "Guinea pig squeak!", pitch: 1.0, rate: 1.0 }
+    };
+
+    async function toggleBroadcast() {
+      if (!isStreaming) {
+        startBroadcast();
+      } else {
+        stopBroadcast();
+      }
+    }
+
+    function startBroadcast() {
+      const btn = document.getElementById('broadcast-btn');
+      const errBanner = document.getElementById('error-banner');
+      if (errBanner) errBanner.classList.add('hidden');
+
+      if (!window.isSecureContext) {
+        showError("HTTPS Required", "Camera access is disabled over HTTP. Please access this page using https://pigs.yaeger.info/stream.");
+        return;
+      }
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showError("Browser Unsupported", "Your browser or app does not support mediaDevices.getUserMedia. Please open pigs.yaeger.info/stream in Safari or Chrome.");
+        return;
+      }
+
+      if (currentStream) {
+        currentStream.getTracks().forEach(t => t.stop());
+      }
+
+      btn.disabled = true;
+      btn.innerHTML = '<span>⏳ Requesting Camera Permission...</span>';
+      btn.className = 'w-full py-4 bg-amber-500 text-slate-950 font-black rounded-2xl text-xs uppercase tracking-wider transition-all shadow-xl flex items-center justify-center gap-2 animate-pulse';
+
+      // Call getUserMedia synchronously in the immediate call-stack of the click event loop
+      // to ensure transient user activation / gesture token is 100% active.
+      const primaryConfig = {
+        video: { facingMode: { ideal: selectedFacingMode }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        audio: { echoCancellation: true, noiseSuppression: true }
+      };
+
+      navigator.mediaDevices.getUserMedia(primaryConfig)
+        .catch(firstErr => {
+          console.warn('[Broadcaster] Video+Audio failed, trying Video-Only...', firstErr);
+          return navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: selectedFacingMode }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+          });
+        })
+        .catch(videoErr => {
+          console.warn('[Broadcaster] Video fallback failed, trying bare video...', videoErr);
+          return navigator.mediaDevices.getUserMedia({ video: true });
+        })
+        .then(async (stream) => {
+          currentStream = stream;
+          if (!currentStream) {
+            throw new Error("Unable to access camera hardware.");
+          }
+
+          // Unlock audio now that media permissions are active
+          try { unlockAudioElement(); } catch(e) {}
+          if (!globalAudioCtx) {
+            globalAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+          }
+          if (globalAudioCtx.state === 'suspended') {
+            await globalAudioCtx.resume();
+          }
+
+          const video = document.getElementById('video-preview');
+          video.srcObject = currentStream;
+          await video.play();
+
+          isStreaming = true;
+          btn.disabled = false;
+          document.getElementById('clip-btn').disabled = false;
+          document.getElementById('pulse-indicator').className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+          
+          const hasAudio = currentStream.getAudioTracks().length > 0;
+          document.getElementById('node-status').innerText = hasAudio ? 'LIVE STREAMING + AUDIO' : 'LIVE STREAMING (VIDEO ONLY)';
+          document.getElementById('rec-tag').classList.remove('hidden');
+          
+          btn.innerText = '⏹️ Stop Piggy Camera Stream';
+          btn.className = 'w-full py-4 bg-red-600 hover:bg-red-500 text-white font-black rounded-2xl text-xs uppercase tracking-wider transition-all shadow-xl';
+
+          // Rolling 30s capture buffer for "Clip It"
+          startClipBuffer(currentStream);
+
+          // High-FPS capture with latest-frame-wins upload (never block capture on slow network)
+          const canvas = document.getElementById('snapshot-canvas');
+          const ctx = canvas.getContext('2d');
+          if (broadcastInterval) clearInterval(broadcastInterval);
+          const TARGET_W = 720;
+          const JPEG_QUALITY = 0.72;
+          const CAPTURE_MS = 83; // 12 FPS — sustainable on mobile uplink
+          let canvasW = 0, canvasH = 0;
+          let pendingBlob = null;
+          let uploadInFlight = false;
+          let uploadsOk = 0;
+          let uploadsFail = 0;
+          let lastUploadAt = 0;
+
+          function paintUploadHealth() {
+            const el = document.getElementById('upload-health');
+            if (!el) return;
+            el.textContent = uploadsOk > 0
+              ? `↑ ${uploadsOk} frames sent`
+              : (uploadsFail > 0 ? `⚠ upload failing (${uploadsFail})` : 'waiting for frames…');
+          }
+
+          function ensureCanvasSize() {
+            let w = video.videoWidth;
+            let h = video.videoHeight;
+            if (!w || !h) return false;
+            if (w > TARGET_W) {
+              h = Math.round(h * (TARGET_W / w));
+              w = TARGET_W;
+            }
+            if (w !== canvasW || h !== canvasH) {
+              canvas.width = w;
+              canvas.height = h;
+              canvasW = w;
+              canvasH = h;
+            }
+            return true;
+          }
+
+          function flushUpload() {
+            if (uploadInFlight || !pendingBlob) return;
+            const now = Date.now();
+            if (now - lastUploadAt < CAPTURE_MS - 5) return;
+            const blob = pendingBlob;
+            pendingBlob = null;
+            uploadInFlight = true;
+            lastUploadAt = now;
+            fetch('/api/stream/upload', {
+              method: 'POST',
+              headers: { 'Content-Type': 'image/jpeg' },
+              body: blob
+            }).then((res) => {
+              if (res.ok) {
+                uploadsOk += 1;
+                uploadsFail = 0;
+              } else {
+                uploadsFail += 1;
+              }
+              paintUploadHealth();
+            }).catch(() => {
+              uploadsFail += 1;
+              paintUploadHealth();
+            }).finally(() => {
+              uploadInFlight = false;
+              if (pendingBlob) flushUpload();
+            });
+          }
+
+          function captureFrame() {
+            if (!ensureCanvasSize()) return;
+            ctx.drawImage(video, 0, 0, canvasW, canvasH);
+            canvas.toBlob((blob) => {
+              if (!blob) return;
+              pendingBlob = blob;
+              flushUpload();
+            }, 'image/jpeg', JPEG_QUALITY);
+          }
+
+          function startCaptureLoop() {
+            if (broadcastInterval) clearInterval(broadcastInterval);
+            if (!ensureCanvasSize()) {
+              video.addEventListener('loadedmetadata', startCaptureLoop, { once: true });
+              return;
+            }
+            paintUploadHealth();
+            captureFrame();
+            broadcastInterval = setInterval(() => {
+              captureFrame();
+              flushUpload();
+            }, CAPTURE_MS);
+          }
+
+          startCaptureLoop();
+
+          if (hasAudio) {
+            startAudioRecorder(currentStream);
+          }
+
+          listenForVoiceCommands();
+        })
+        .catch(err => {
+          console.error("Camera permission error:", err);
+          btn.disabled = false;
+          btn.innerText = '📷 Enable Back Camera & Start Stream';
+          btn.className = 'w-full py-4 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black rounded-2xl text-xs uppercase tracking-wider transition-all shadow-xl';
+
+          handlePermError(err);
+        });
+    }
+
+    async function toggleLightBroadcaster() {
+      const btn = document.getElementById('light-btn');
+      if (btn) btn.innerText = '💡 Toggling Light...';
+      
+      // 1. Try hardware camera torch if stream is active and torch track is available
+      if (currentStream) {
+        const videoTrack = currentStream.getVideoTracks()[0];
+        if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
+          const capabilities = videoTrack.getCapabilities();
+          if (capabilities.torch) {
+            try {
+              const currentSettings = videoTrack.getSettings();
+              const newTorchState = !currentSettings.torch;
+              await videoTrack.applyConstraints({ advanced: [{ torch: newTorchState }] });
+              console.log('[Broadcaster] Hardware torch set to:', newTorchState);
+            } catch (e) {
+              console.warn('[Broadcaster] Hardware torch error:', e);
+            }
+          }
+        }
+      }
+
+      // 2. Trigger smart plug webhook API
+      try {
+        const stateRes = await fetch('/api/light/state?t=' + Date.now());
+        const stateData = await stateRes.json();
+        const curState = (stateData && stateData.state) ? stateData.state : 'off';
+        const targetState = curState === 'on' ? 'off' : 'on';
+
+        const res = await fetch('/api/light', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: targetState })
+        });
+        const data = await res.json();
+        if (btn) {
+          btn.innerText = data.ok ? `💡 Light: ${data.state ? data.state.toUpperCase() : 'TOGGLED'}` : '⚠️ Light Toggle Failed';
+          setTimeout(() => { btn.innerText = '💡 Toggle Enclosure Light'; }, 2500);
+        }
+      } catch (e) {
+        if (btn) {
+          btn.innerText = '⚠️ Light Toggle Error';
+          setTimeout(() => { btn.innerText = '💡 Toggle Enclosure Light'; }, 2500);
+        }
+      }
+    }
+
+    function showError(title, message) {
+      const errBanner = document.getElementById('error-banner');
+      const errTitle = document.getElementById('error-title');
+      const errDesc = document.getElementById('error-desc');
+      if (errTitle) errTitle.innerText = title;
+      if (errDesc) errDesc.innerText = message;
+      if (errBanner) errBanner.classList.remove('hidden');
+    }
+
+    // Shared permission error decoder used by both grant-only and start flows
+    function handlePermError(err) {
+      let title = 'Camera Permission Blocked';
+      let message = err.message || 'Unable to access camera.';
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        message = 'Camera/mic access was denied. Follow the steps in the guide above to allow in settings, then tap Retry.';
+        showPermissionHelp('denied');
+      } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+        message = 'No camera found on this device.';
+      } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
+        message = 'Camera is in use by another app (e.g. FaceTime). Close other apps and retry.';
+      }
+      showError(title, message);
+    }
+
+    let mediaRecorder = null;
+    // Rolling 30-second capture buffer. MediaRecorder emits one blob per
+    // timeslice tick; blobs older than 30s are popped and released.
+    let clipRecorder = null;
+    let clipChunks = []; // [{t: epochMs, blob: Blob}]
+    let clipMimeType = '';
+
+    const CLIP_WINDOW_MS = 30 * 1000;
+    const CLIP_SLICE_MS = 500;
+
+    function pickClipMime() {
+      if (typeof MediaRecorder === 'undefined') return '';
+      const c = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4', ''];
+      for (const m of c) { if (!m || MediaRecorder.isTypeSupported(m)) return m; }
+      return '';
+    }
+
+    function startClipBuffer(stream) {
+      try {
+        clipMimeType = pickClipMime();
+        clipRecorder = new MediaRecorder(stream, clipMimeType ? { mimeType: clipMimeType } : {});
+        clipRecorder.ondataavailable = (e) => {
+          if (!e.data || e.data.size === 0) return;
+          const now = Date.now();
+          clipChunks.push({ t: now, blob: e.data });
+          // Pop expired chunks (FIFO eviction beyond 30s)
+          while (clipChunks.length && (now - clipChunks[0].t) > CLIP_WINDOW_MS) {
+            clipChunks.shift();
+          }
+        };
+        clipRecorder.start(CLIP_SLICE_MS);
+        console.log('[ClipIt] rolling 30s buffer active, mime:', clipMimeType || 'default');
+      } catch (err) {
+        console.error('[ClipIt] recorder failed:', err);
+      }
+    }
+
+    function startAudioRecorder(stream) {
+      try {
+        const audioTracks = stream.getAudioTracks();
+        if (!audioTracks.length) {
+          console.warn("No audio tracks found in stream");
+          return;
+        }
+        
+        const audioStream = new MediaStream(audioTracks);
+        let mimeType = '';
+        if (typeof MediaRecorder !== 'undefined') {
+          if (MediaRecorder.isTypeSupported('audio/mp4')) mimeType = 'audio/mp4';
+          else if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) mimeType = 'audio/webm;codecs=opus';
+          else if (MediaRecorder.isTypeSupported('audio/webm')) mimeType = 'audio/webm';
+          else if (MediaRecorder.isTypeSupported('audio/aac')) mimeType = 'audio/aac';
+        }
+
+        mediaRecorder = new MediaRecorder(audioStream, mimeType ? { mimeType } : {});
+        mediaRecorder.ondataavailable = async (e) => {
+          if (e.data && e.data.size > 0) {
+            const reader = new FileReader();
+            reader.onloadend = async () => {
+              try {
+                await fetch('/api/stream/upload-audio', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ audio: reader.result })
+                });
+              } catch(err) {
+                console.error("Audio chunk upload failed:", err);
+              }
+            };
+            reader.readAsDataURL(e.data);
+          }
+        };
+        mediaRecorder.start(1000); // 1-second live audio chunks
+        console.log("MediaRecorder started with mimeType:", mimeType);
+      } catch (e) {
+        console.error("MediaRecorder start failed:", e);
+      }
+    }
+
+    function stopBroadcast() {
+      isStreaming = false;
+      if (broadcastInterval) clearInterval(broadcastInterval);
+      try { if (clipRecorder && clipRecorder.state !== 'inactive') clipRecorder.stop(); } catch(e) {}
+      try { if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop(); } catch(e) {}
+      clipChunks = [];
+      document.getElementById('clip-btn').disabled = true;
+      if (currentStream) currentStream.getTracks().forEach(t => t.stop());
+
+      document.getElementById('pulse-indicator').className = 'w-2 h-2 rounded-full bg-slate-600';
+      document.getElementById('node-status').innerText = 'HARDWARE BROADCASTER';
+      document.getElementById('rec-tag').classList.add('hidden');
+
+      const btn = document.getElementById('broadcast-btn');
+      btn.innerText = '📷 Enable Back Camera & Start Stream';
+      btn.className = 'w-full py-4 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black rounded-2xl text-xs uppercase tracking-wider transition-all shadow-xl';
+    }
+
+    function listenForVoiceCommands() {
+      setInterval(async () => {
+        try {
+          const res = await fetch('/api/stream/audio-command');
+          const data = await res.json();
+          if (data && (data.cueId || data.customText)) {
+            console.log("Audio command received on iPhone:", data);
+            playVoiceSting(data.cueId, data.customText);
+          }        } catch (e) {
+          console.error("Audio command fetch failed:", e);
+        }
+      }, 400);
+    }
+
+    let clipSaving = false;
+    async function saveClip() {
+      if (clipSaving || !clipChunks.length) {
+        const s = document.getElementById('clip-status');
+        if (s) s.innerText = clipSaving ? 'saving…' : 'buffer empty (needs ~1s of footage)';
+        return;
+      }
+      clipSaving = true;
+      const status = document.getElementById('clip-status');
+      if (status) status.innerText = '📦 packaging last 30s…';
+
+      try {
+        const cutoff = Date.now() - CLIP_WINDOW_MS;
+        const parts = clipChunks.filter(c => c.t >= cutoff).map(c => c.blob);
+        const blobType = clipMimeType || (parts[0] && parts[0].type) || 'video/webm';
+        const blob = new Blob(parts, { type: blobType });
+
+        const reader = new FileReader();
+        const dataUrl = await new Promise((resolve, reject) => {
+          reader.onloadend = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+
+        if (status) status.innerText = '⬆️ uploading clip…';
+        const res = await fetch('/api/stream/save-clip', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clip: dataUrl, mime: blob.type })
+        });
+        const out = await res.json();
+        if (res.ok && out.ok) {
+          if (status) status.innerText = `✅ saved ${out.name} (${(out.size/1024).toFixed(0)} KB)`;
+        } else {
+          if (status) status.innerText = `⚠️ save failed: ${out.error || res.status}`;
+        }
+      } catch (e) {
+        if (status) status.innerText = '⚠️ clip upload error';
+        console.error('[ClipIt] save error', e);
+      } finally {
+        clipSaving = false;
+        setTimeout(() => { const s = document.getElementById('clip-status'); if (s) s.innerText=''; }, 4000);
+      }
+    }
+
+    function getStreamAudioContext() {
+      if (!globalAudioCtx) {
+        globalAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (globalAudioCtx.state === 'suspended') {
+        globalAudioCtx.resume();
+      }
+      return globalAudioCtx;
+    }
+
+    let PRE_LOADED_AUDIO = {};
+    function unlockAudioElement() {
+      const files = {
+        happy_squeak: 'happy_squeak.mp3',
+        food_time: 'food_time.mp3',
+        treats: 'treats.mp3',
+        cleaning_time: 'cleaning_time.mp3',
+        cleaning: 'cleaning_time.mp3',
+        bits: 'bits.mp3',
+        bytes: 'bytes.mp3',
+        lap_time: 'lap_time.mp3',
+        play_time: 'play_time.mp3',
+        guineapig_squeak: 'guineapig_squeak.mp3'
+      };
+      for (const [key, src] of Object.entries(files)) {
+        try {
+          const a = new Audio();
+          a.volume = 1.0;
+          a.preload = 'auto';
+          a.src = encodeURI(src);
+          // Prime inside the user gesture: muted, so iOS allows it unconditionally
+          a.muted = true;
+          const p = a.play();
+          if (p !== undefined) {
+            p.then(() => {
+              a.pause();
+              a.currentTime = 0;
+              a.muted = false;
+            }).catch(e => {
+              a.muted = false;
+            });
+          } else {
+            a.muted = false;
+          }
+          PRE_LOADED_AUDIO[key] = a;
+        } catch(e) {}
+      }
+      // Unlock speechSynthesis on iOS — silent utterance on gesture
+      try {
+        if ('speechSynthesis' in window) {
+          const u = new SpeechSynthesisUtterance(' ');
+          u.volume = 0;
+          window.speechSynthesis.speak(u);
+          window.speechSynthesis.cancel();
+        }
+      } catch(e) {}
+    }
+
+    async function rePrimeAudio(cueId, src) {
+      // iOS may drop pre-primed elements after being backgrounded — re-prime on demand
+      try {
+        const a = PRE_LOADED_AUDIO[cueId];
+        if (!a) return false;
+        await a.play();
+        return true;
+      } catch (e) {
+        try {
+          const fresh = new Audio(encodeURI(src));
+          fresh.volume = 1.0;
+          await fresh.play();
+          PRE_LOADED_AUDIO[cueId] = fresh;
+          return true;
+        } catch (e2) {
+          return false;
+        }
+      }
+    }
+
+    async function playVoiceSting(cueId, customText) {
+      const toast = document.getElementById('audio-toast');
+      const cue = CUE_SCRIPTS[cueId] || { text: customText, pitch: 1.0, rate: 0.85 };
+
+      const displayText = customText ? customText : (cueId === 'happy_squeak' ? 'Happy Squeak! 🐹🎶' : (cue.text || 'Sound Cue'));
+      toast.innerText = `🔊 "${displayText}"`;
+      toast.style.opacity = '1';
+      setTimeout(() => toast.style.opacity = '0', 3000);
+
+      // Resume audio context if it got suspended (iOS backgrounding)
+      try {
+        const ctx = getStreamAudioContext();
+        if (ctx && ctx.state === 'suspended') await ctx.resume();
+      } catch(e) {}
+
+      const fallbackSrc = cueId ? `${cueId}.mp3` : null;
+      if (cueId && fallbackSrc) {
+        try {
+          const audio = PRE_LOADED_AUDIO[cueId] || new Audio(encodeURI(fallbackSrc));
+          PRE_LOADED_AUDIO[cueId] = audio;
+          audio.muted = false;
+          audio.currentTime = 0;
+          const played = await rePrimeAudio(cueId, fallbackSrc);
+          if (played) return;
+        } catch(e) {}
+      }
+
+      // Speech synthesis & online TTS fallback for custom text (calm female voice)
+      const textToSpeak = customText || cue.text;
+      if (textToSpeak) {
+        // Try playing via remote calm female TTS MP3 stream first (guarantees audio playback on iOS 12.8 without relying on device SpeechSynthesis engine)
+        try {
+          const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(textToSpeak)}&tl=en-us&client=tw-ob`;
+          const ttsAudio = new Audio(ttsUrl);
+          ttsAudio.volume = 1.0;
+          await ttsAudio.play();
+          return;
+        } catch(e) {}
+
+        if ('speechSynthesis' in window) {
+          try {
+            window.speechSynthesis.cancel();
+            const utterance = new SpeechSynthesisUtterance(textToSpeak);
+            utterance.pitch = 1.0;
+            utterance.rate = 0.85;
+            utterance.volume = 1.0;
+            utterance.lang = 'en-US';
+
+            // Select calm female voice on device (Samantha, Karen, Victoria, Zira, Jenny, Google US Female)
+            const voices = window.speechSynthesis.getVoices();
+            const femaleVoice = voices.find(v => 
+              v.name.includes('Samantha') || 
+              v.name.includes('Karen') || 
+              v.name.includes('Victoria') || 
+              v.name.includes('Google US English') ||
+              v.name.includes('Jenny') ||
+              v.name.includes('Zira') ||
+              (v.lang.startsWith('en') && v.name.includes('Female'))
+            );
+            if (femaleVoice) {
+              utterance.voice = femaleVoice;
+            }
+
+            window.speechSynthesis.speak(utterance);
+          } catch(err) {
+            console.error("SpeechSynthesis error:", err);
+          }
+        }
+      }
+    }
+
+    // Auto-start listening for remote sound button triggers immediately on load
+    window.addEventListener('load', () => {
+      listenForVoiceCommands();
+      // Check permission state and show inline guide proactively
+      checkPermissionState();
+    });
+
+    // Prime/re-prime audio on any user gesture — iOS drops primed elements when backgrounded
+    let lastPrimeAt = 0;
+    document.addEventListener('pointerdown', () => {
+      const now = Date.now();
+      if (now - lastPrimeAt < 30000) return;
+      lastPrimeAt = now;
+      try { unlockAudioElement(); } catch(e) {}
+    }, { passive: true });
+  </script>
+</body>
+</html>

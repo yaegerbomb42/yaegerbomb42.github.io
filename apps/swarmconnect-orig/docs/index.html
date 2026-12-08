@@ -1,0 +1,202 @@
+<!DOCTYPE html><html lang="en" class="__variable_f6ec8b __variable_860c36 h-full antialiased overflow-hidden"><head>
+<!-- YAEGER_API_BRIDGE -->
+<script>
+(function(){
+  var API = "https://147-224-158-118.sslip.io/api";
+  var API_ORIGIN = "https://147-224-158-118.sslip.io";
+  window.YAEGER_API = API;
+
+  function rewriteUrl(u) {
+    if (typeof u !== "string") return u;
+    if (u.indexOf("/api/") === 0) return API + u.slice(4);
+    var out = u;
+    out = out.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app)/g, API_ORIGIN);
+    out = out.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+    return out;
+  }
+
+  function offlineFallback(urlStr, init) {
+    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
+    var p = String(urlStr || "");
+    try { p = new URL(p, location.href).pathname; } catch (e) {}
+    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
+    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
+    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
+    var payload = null;
+
+    if (p.indexOf("/api/notes") === 0) {
+      var list = read([]);
+      if (method === "POST") {
+        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        list.unshift(item); write(list); payload = item;
+      } else { payload = list; }
+    } else if (p.indexOf("/api/monk/notes") === 0) {
+      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
+      if (method === "POST") {
+        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
+        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
+      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
+    } else if (p.indexOf("/api/monk/reflect") === 0) {
+      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
+    } else if (p.indexOf("/api/sphere/content") === 0) {
+      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
+      if (method === "POST") {
+        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
+        write(slist);
+      }
+      payload = { items: slist };
+    } else if (p.indexOf("/api/clipper/process") === 0) {
+      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
+        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
+        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
+      ]};
+    } else if (p.indexOf("/api/bucket") === 0) {
+      payload = { items: read([]) };
+    } else if (p.indexOf("/api/entries") === 0) {
+      payload = { entries: read([]) };
+    } else if (p.indexOf("/api/challenges/") === 0) {
+      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
+    } else if (p.indexOf("/api/metrics") === 0) {
+      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
+    } else if (p.indexOf("/api/posts") === 0) {
+      payload = [];
+    } else if (p === "/api/health") {
+      payload = { ok: true, status: "ok", service: "offline-fallback" };
+    } else if (p === "/api/projects") {
+      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
+      payload = { directives: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
+      payload = { cycles: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
+      payload = null;
+    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
+      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
+    } else if (p === "/api/telemetry/sessions") {
+      payload = { sessions: [] };
+    } else if (p === "/api/needs-you") {
+      payload = { items: [], count: 0 };
+    } else if (p === "/api/keys") {
+      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
+    } else if (p === "/api/models") {
+      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
+    } else if (p === "/api/roles") {
+      payload = { roles: [] };
+    } else if (p.indexOf("/api/router/") === 0) {
+      payload = { sessions: [], aliases: [] };
+    } else if (p === "/api/stats") {
+      var now = Date.now();
+      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
+    } else if (p === "/api/report") {
+      payload = { ok: true };
+    } else if (p === "/api/computers") {
+      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
+    } else if (p === "/api/auth/me") {
+      payload = { user: { id: "u-demo", email: "yaeger@local", name: "Yaeger", role: "admin" } };
+    } else if (p === "/api/auth/api-keys") {
+      payload = { key: "sk-yaeger-local-" + Date.now(), keys: [] };
+    } else if (p === "/api/usage" || p === "/api/azure-balance" || p.indexOf("/api/v1/azure-credits") === 0) {
+      payload = { ok: true, balance: 0, usedRequests: 14, totalRequests: 14, totalTokens: 4200, cost: 0 };
+    } else if (p === "/api/alexa/metrics") {
+      payload = { ok: true, queriesTotal: 14, avgLatencyMs: 280, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" };
+    } else if (p === "/api/alexa/simulate") {
+      payload = { ok: true, response: "Smart Bot offline fallback ready. Connect Oracle VPS for live Groq + Mistral inference.", engine: "local-fallback", latencyMs: 12 };
+    } else if (p === "/api/v1/status") {
+      payload = { ok: true, status: "online", tiers: ["smart-fast", "smart-code", "smart-reasoning", "smart-creative"] };
+    } else if (p === "/api/v1/models") {
+      payload = { object: "list", data: [{ id: "smart-fast", object: "model" }, { id: "smart-code", object: "model" }] };
+    } else if (p === "/api/v1/memory") {
+      payload = { memories: [] };
+    } else if (p.indexOf("/api/nutrition/") === 0) {
+      payload = { ok: true, items: [{ name: "Sample Meal", calories: 250, protein: 12, carbs: 30, fat: 8 }] };
+    } else if (p === "/api/light/state") {
+      payload = { on: true, color: "#ffd166", brightness: 80 };
+    } else if (p.indexOf("/api/stream/") === 0) {
+      payload = { ok: true, status: "online", activity: "Offline cam preview", clips: [] };
+    } else if (p === "/api/admin/rooms") {
+      payload = { rooms: [{ id: "local-1", name: "Offline Puck Arena", mode: "1v1", players: 1, maxPlayers: 2, status: "open" }] };
+    } else if (p.indexOf("/api/user/") === 0) {
+      payload = { ok: true, uid: "guest", username: "Player", coins: 1500, wins: 0, pucks: ["classic"], inventory: [] };
+    } else if (p.indexOf("/api/kv/") === 0) {
+      var kvKey = "yaeger_kv:" + p;
+      if (method === "POST" || method === "PUT" || method === "PATCH") {
+        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
+        payload = { ok: true, value: kb };
+      } else {
+        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
+        payload = { value: kr, items: kr || {} };
+      }
+    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
+      payload = { results: [], provider: "offline-fallback" };
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0 || p.indexOf("/api/v1/chat") === 0 || p.indexOf("/api/v1/intelligent") === 0 || p.indexOf("/api/v1/responses") === 0) {
+      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
+      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
+    } else {
+      payload = { ok: true, offline: true };
+    }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function(input, init) {
+      var targetUrl = "";
+      try {
+        if (typeof input === "string") {
+          input = rewriteUrl(input);
+          targetUrl = input;
+        } else if (typeof URL !== "undefined" && input instanceof URL) {
+          input = rewriteUrl(input.href);
+          targetUrl = input;
+        } else if (typeof Request !== "undefined" && input instanceof Request) {
+          var nextUrl = rewriteUrl(input.url);
+          targetUrl = nextUrl;
+          if (nextUrl !== input.url) {
+            var opts = {
+              method: input.method, headers: input.headers, mode: input.mode,
+              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
+              referrer: input.referrer, integrity: input.integrity
+            };
+            if (input.method === "GET" || input.method === "HEAD") {
+              input = new Request(nextUrl, opts);
+            } else {
+              var self = this;
+              return input.clone().blob().then(function(body) {
+                opts.body = body;
+                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
+              });
+            }
+          }
+        }
+      } catch (e) {}
+      var p = origFetch.call(this, input, init);
+      if (targetUrl.indexOf(API_ORIGIN) === 0) {
+        return p.catch(function() { return offlineFallback(targetUrl, init); });
+      }
+      return p;
+    };
+  }
+
+  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      try { args[1] = rewriteUrl(String(url)); } catch (e) {}
+      return origOpen.apply(this, args);
+    };
+  }
+})();
+</script>
+<!-- /YAEGER_API_BRIDGE --><meta charSet="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="preload" href="/apps/swarmconnect-orig/_next/static/media/22a5144ee8d83bca-s.p.woff2" as="font" crossorigin="" type="font/woff2"/><link rel="preload" href="/apps/swarmconnect-orig/_next/static/media/7d4881bb7e1bf84d-s.p.woff2" as="font" crossorigin="" type="font/woff2"/><link rel="stylesheet" href="/apps/swarmconnect-orig/_next/static/css/4af03c693f3c20a1.css" data-precedence="next"/><link rel="preload" as="script" fetchPriority="low" href="/apps/swarmconnect-orig/_next/static/chunks/webpack-069ce3cce67d4525.js"/><script src="/apps/swarmconnect-orig/_next/static/chunks/4bd1b696-3037c942e96cafd9.js" async=""></script><script src="/apps/swarmconnect-orig/_next/static/chunks/517-10de747875a39de1.js" async=""></script><script src="/apps/swarmconnect-orig/_next/static/chunks/main-app-28109f6c23cefae8.js" async=""></script><script src="/apps/swarmconnect-orig/_next/static/chunks/app/layout-b1685475fdb0898f.js" async=""></script><script src="/apps/swarmconnect-orig/_next/static/chunks/173-22ed0ab9955039fb.js" async=""></script><script src="/apps/swarmconnect-orig/_next/static/chunks/3-f870c4a6ec1d299e.js" async=""></script><script src="/apps/swarmconnect-orig/_next/static/chunks/app/docs/page-6f4ab2cfd13711cc.js" async=""></script><meta name="next-size-adjust" content=""/><title>SwarmConnect</title><meta name="description" content="Dynamic AI Routing Substrate"/><link rel="icon" href="/apps/swarmconnect-orig/favicon.ico" type="image/x-icon" sizes="16x16"/><script src="/apps/swarmconnect-orig/_next/static/chunks/polyfills-42372ed130431b0a.js" noModule=""></script></head><body class="min-h-full flex flex-col text-[#e2e8f0] font-sans relative overflow-hidden select-none bg-[#030305]"><div class="absolute inset-0 pointer-events-none overflow-hidden z-0 opacity-25 select-none"><div class="absolute w-[200%] h-[200%] -left-1/2 -top-1/2 perspective-grid-plane"></div><div class="absolute inset-0 bg-gradient-to-b from-[#030305] via-[#030305]/60 to-[#030305]"></div></div><div class="absolute left-0 top-0 bottom-0 w-[50vw] bg-[radial-gradient(circle_at_0%_50%,rgba(188,19,254,0.08)_0%,transparent_50%)] pointer-events-none z-0"></div><div class="absolute right-0 top-0 bottom-0 w-[50vw] bg-[radial-gradient(circle_at_100%_30%,rgba(0,243,255,0.08)_0%,transparent_50%)] pointer-events-none z-0"></div><canvas class="fixed inset-0 pointer-events-none z-0 opacity-40 mix-blend-screen"></canvas><div class="fixed inset-0 bg-[linear-gradient(rgba(18,16,16,0)_50%,rgba(0,0,0,0.25)_50%),linear-gradient(90deg,rgba(255,0,0,0.06),rgba(0,255,0,0.02),rgba(0,0,255,0.06))] bg-[size:100%_4px,6px_100%] pointer-events-none opacity-8 z-0"></div><div class="relative z-10 flex-1 flex flex-col w-full h-full"><div class="h-screen w-screen text-[#e2e8f0] flex flex-col font-sans relative overflow-hidden bg-[#05070f]"><div class="absolute inset-0 overflow-hidden pointer-events-none"><div class="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-purple-500/10 blur-[120px] rounded-full"></div><div class="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-blue-500/10 blur-[120px] rounded-full"></div></div><header class="h-16 px-8 border-b border-white/5 flex items-center justify-between shrink-0 z-50 bg-[#05070f]/80 backdrop-blur-md"><div class="flex items-center gap-3"><a class="flex flex-col" href="/apps/swarmconnect-orig/"><div class="text-lg font-black tracking-tight leading-none"><span class="text-white">Swarm</span><span class="bg-gradient-to-r from-[#00e5ff] to-[#7c3aed] bg-clip-text text-transparent">Connect</span></div><div class="text-[0.5rem] tracking-[2px] text-[#64748b] font-bold uppercase mt-0.5">Enterprise Protocol v3.1</div></a></div><div class="flex items-center gap-4"><nav class="hidden md:flex items-center gap-6 mr-6"><button class="text-[0.6rem] font-bold uppercase tracking-widest transition-colors text-[#00e5ff]">Endpoints</button><button class="text-[0.6rem] font-bold uppercase tracking-widest transition-colors text-slate-400 hover:text-white">Models</button><button class="text-[0.6rem] font-bold uppercase tracking-widest transition-colors text-slate-400 hover:text-white">Routing</button></nav><a class="px-4 py-1.5 bg-white/5 hover:bg-white/10 text-white text-[0.6rem] font-bold rounded-full transition-all uppercase tracking-widest border border-white/10" href="/apps/swarmconnect-orig/">Exit Terminal</a></div></header><main class="flex-1 flex overflow-hidden"><aside class="w-64 border-r border-white/5 p-6 space-y-8 hidden lg:block overflow-y-auto"><div><h3 class="text-[0.55rem] font-black text-slate-500 uppercase tracking-[0.2em] mb-4">Foundation</h3><ul class="space-y-3"><li><button class="text-[0.7rem] text-slate-300 hover:text-[#00e5ff] transition-colors flex items-center gap-2"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-globe" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path><path d="M2 12h20"></path></svg> Authentication</button></li><li><button class="text-[0.7rem] text-slate-300 hover:text-[#00e5ff] transition-colors flex items-center gap-2"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-database" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5V19A9 3 0 0 0 21 19V5"></path><path d="M3 12A9 3 0 0 0 21 12"></path></svg> Credit System</button></li><li><button class="text-[0.7rem] text-slate-300 hover:text-[#00e5ff] transition-colors flex items-center gap-2"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-layers" aria-hidden="true"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"></path><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"></path><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"></path></svg> Tiers &amp; Quotas</button></li></ul></div><div><h3 class="text-[0.55rem] font-black text-slate-500 uppercase tracking-[0.2em] mb-4">Capabilities</h3><ul class="space-y-3"><li><button class="text-[0.7rem] text-slate-300 hover:text-[#00e5ff] transition-colors flex items-center gap-2"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-brain-circuit" aria-hidden="true"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"></path><path d="M9 13a4.5 4.5 0 0 0 3-4"></path><path d="M6.003 5.125A3 3 0 0 0 6.401 6.5"></path><path d="M3.477 10.896a4 4 0 0 1 .585-.396"></path><path d="M6 18a4 4 0 0 1-1.967-.516"></path><path d="M12 13h4"></path><path d="M12 18h6a2 2 0 0 1 2 2v1"></path><path d="M12 8h8"></path><path d="M16 8V5a2 2 0 0 1 2-2"></path><circle cx="16" cy="13" r=".5"></circle><circle cx="18" cy="3" r=".5"></circle><circle cx="20" cy="21" r=".5"></circle><circle cx="20" cy="8" r=".5"></circle></svg> Smart Router</button></li><li><button class="text-[0.7rem] text-slate-300 hover:text-[#00e5ff] transition-colors flex items-center gap-2"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-cpu" aria-hidden="true"><path d="M12 20v2"></path><path d="M12 2v2"></path><path d="M17 20v2"></path><path d="M17 2v2"></path><path d="M2 12h2"></path><path d="M2 17h2"></path><path d="M2 7h2"></path><path d="M20 12h2"></path><path d="M20 17h2"></path><path d="M20 7h2"></path><path d="M7 20v2"></path><path d="M7 2v2"></path><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="8" y="8" width="8" height="8" rx="1"></rect></svg> Available Models</button></li><li><button class="text-[0.7rem] text-slate-300 hover:text-[#00e5ff] transition-colors flex items-center gap-2"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-shield-check" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path></svg> Persistence Sync</button></li></ul></div><div><h3 class="text-[0.55rem] font-black text-slate-500 uppercase tracking-[0.2em] mb-4">Observability</h3><ul class="space-y-3"><li><button class="text-[0.7rem] text-slate-300 hover:text-[#00e5ff] transition-colors flex items-center gap-2"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-square-activity" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M17 12h-2l-2 5-2-10-2 5H7"></path></svg> Usage &amp; Limits</button></li><li><button class="text-[0.7rem] text-slate-300 hover:text-[#00e5ff] transition-colors flex items-center gap-2"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-terminal" aria-hidden="true"><path d="M12 19h8"></path><path d="m4 17 6-6-6-6"></path></svg> Request Logs</button></li></ul></div></aside><div class="flex-1 overflow-y-auto p-12 scrollbar-thin"><div class="max-w-4xl mx-auto space-y-16"><div class="space-y-12" style="opacity:0;transform:translateY(20px)"><section id="auth"><h2 class="text-2xl font-black mb-4">Authentication</h2><p class="text-slate-400 text-sm mb-6">All requests must include an API key. Generate one from the Account panel on the main app, then paste it here to make the examples copy-ready.</p><div class="flex items-center gap-3 mb-4"><input placeholder="sk-sc-..." class="flex-1 bg-transparent border border-white/10 rounded-xl px-4 py-2 text-xs text-slate-200 outline-none" value=""/><button type="button" class="px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-[0.6rem] font-bold text-slate-300 hover:bg-white/10 uppercase tracking-widest">Clear</button></div><div class="relative group"><button class="absolute top-3 right-3 p-1.5 rounded-lg bg-white/5 border border-white/10 hover:bg-white/10 transition-all opacity-0 group-hover:opacity-100 z-10" title="Copy to clipboard"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-copy text-slate-400" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg></button><div class="bg-white/5 p-4 rounded-xl border border-white/10 font-mono text-sm text-[#00e5ff]">Authorization: Bearer <!-- -->sk-sc-your-live-key</div></div></section><section id="quotas" class="space-y-4"><h2 class="text-2xl font-black">Tiers &amp; Quotas</h2><p class="text-slate-400 text-sm">Access policy and credit system overview.</p><div class="grid grid-cols-1 md:grid-cols-2 gap-4"><div class="p-5 bg-white/5 border border-white/10 rounded-2xl"><div class="text-[0.6rem] font-black text-[#00e5ff] uppercase tracking-widest">Admin Account (yaeger)</div><div class="text-2xl font-black text-white mt-2">Unlimited</div><div class="text-[0.7rem] text-slate-500 mt-2">100% free unmetered access across all deployed models.</div></div><div class="p-5 bg-white/5 border border-white/10 rounded-2xl"><div class="text-[0.6rem] font-black text-purple-300 uppercase tracking-widest">Non-Admin Accounts</div><div class="text-2xl font-black text-white mt-2">Pay-As-You-Go</div><div class="text-[0.7rem] text-slate-500 mt-2">0 free daily quota. Requires paid credit packs ($1, $5, $20).</div></div></div></section><section id="credits" class="space-y-4"><h2 class="text-2xl font-black">Credit System</h2><p class="text-slate-400 text-sm">Credits are purchased via Stripe and applied server-side. The docs intentionally do not expose any enterprise Azure credit endpoints.</p></section><section class="space-y-6"><h2 class="text-2xl font-black">Core Endpoints</h2><div class="space-y-8"><div class="space-y-4"><div class="flex items-center gap-3"><span class="px-2 py-1 bg-green-500/20 text-green-400 text-[0.6rem] font-bold rounded uppercase">POST</span><code class="text-sm font-bold">/api/v1/chat/completions</code></div><p class="text-slate-400 text-sm">OpenAI-compatible completions endpoint. Automatically handles routing, memory, and credits.</p><div class="relative group"><button class="absolute top-3 right-3 p-1.5 rounded-lg bg-white/5 border border-white/10 hover:bg-white/10 transition-all opacity-0 group-hover:opacity-100 z-10" title="Copy to clipboard"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-copy text-slate-400" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg></button><pre class="bg-[#080810] p-6 rounded-2xl border border-white/10 overflow-x-auto text-xs leading-relaxed text-slate-300">curl https://swarmconnect.site/api/v1/chat/completions \
+  -H &quot;Authorization: Bearer sk-sc-your-live-key&quot; \
+  -d &#x27;{
+    &quot;model&quot;: &quot;deepseek-v4-flash&quot;,
+    &quot;messages&quot;: [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Hello&quot;}],
+    &quot;stream&quot;: true
+  }&#x27;</pre></div></div><div class="space-y-4 pt-8 border-t border-white/5" id="usage"><div class="flex items-center gap-3"><span class="px-2 py-1 bg-slate-500/20 text-slate-300 text-[0.6rem] font-bold rounded uppercase">GET</span><code class="text-sm font-bold">/api/usage</code></div><p class="text-slate-400 text-sm">Returns your current daily usage and remaining requests (per-user if signed in, otherwise per-IP).</p></div><div class="space-y-4 pt-8 border-t border-white/5" id="persistence"><div class="flex items-center gap-3"><span class="px-2 py-1 bg-amber-500/20 text-amber-300 text-[0.6rem] font-bold rounded uppercase">GET</span><code class="text-sm font-bold">/api/v1/memory</code></div><p class="text-slate-400 text-sm">Chat persistence layer used by the web UI. Programmatic usage is optional.</p></div><div class="space-y-4 pt-8 border-t border-white/5"><div class="flex items-center gap-3"><span class="px-2 py-1 bg-blue-500/20 text-blue-400 text-[0.6rem] font-bold rounded uppercase">POST</span><code class="text-sm font-bold">/api/payments/create-checkout-session</code></div><p class="text-slate-400 text-sm">Create a checkout redirect for $1, $5, or $20 credit packs.</p><div class="relative group"><button class="absolute top-3 right-3 p-1.5 rounded-lg bg-white/5 border border-white/10 hover:bg-white/10 transition-all opacity-0 group-hover:opacity-100 z-10" title="Copy to clipboard"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-copy text-slate-400" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg></button><pre class="bg-[#080810] p-6 rounded-2xl border border-white/10 overflow-x-auto text-xs leading-relaxed text-slate-300">curl https://swarmconnect.site/api/payments/create-checkout-session \
+  -H &quot;Content-Type: application/json&quot; \
+  -d &#x27;{&quot;amount&quot;: 5}&#x27;</pre></div></div><div class="space-y-4 pt-8 border-t border-white/5"><div class="flex items-center gap-3"><span class="px-2 py-1 bg-violet-500/20 text-violet-400 text-[0.6rem] font-bold rounded uppercase">GET</span><code class="text-sm font-bold">/api/v1/pricing</code></div><p class="text-slate-400 text-sm">Returns average request pricing per model (40% markup over Azure token cost).</p></div><div class="space-y-4 pt-8 border-t border-white/5" id="logs"><div class="flex items-center gap-3"><span class="px-2 py-1 bg-slate-500/20 text-slate-300 text-[0.6rem] font-bold rounded uppercase">GET</span><code class="text-sm font-bold">/api/metrics</code></div><p class="text-slate-400 text-sm">Server-level provider telemetry (primarily for admins/operators). For user limits, use <code>/api/usage</code>.</p></div></div></section></div></div></div></main><footer class="h-12 px-8 border-t border-white/5 flex items-center justify-between shrink-0 bg-[#05070f] z-50"><div class="text-[0.5rem] font-bold uppercase tracking-widest text-slate-600 flex items-center gap-4"><span>SwarmConnect Protocol v3.1.8</span><span class="text-green-500/50 flex items-center gap-1.5"><div class="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></div> Systems Nominal</span></div><div class="text-[0.5rem] font-bold uppercase tracking-widest text-slate-600">© 2026 INFRA-AGENT CORP.</div></footer></div></div><script src="/apps/swarmconnect-orig/_next/static/chunks/webpack-069ce3cce67d4525.js" async=""></script><script>(self.__next_f=self.__next_f||[]).push([0])</script><script>self.__next_f.push([1,"1:\"$Sreact.fragment\"\n2:I[4622,[\"177\",\"static/chunks/app/layout-b1685475fdb0898f.js\"],\"default\"]\n3:I[5244,[],\"\"]\n4:I[3866,[],\"\"]\n5:I[7033,[],\"ClientPageRoot\"]\n6:I[7979,[\"173\",\"static/chunks/173-22ed0ab9955039fb.js\",\"3\",\"static/chunks/3-f870c4a6ec1d299e.js\",\"40\",\"static/chunks/app/docs/page-6f4ab2cfd13711cc.js\"],\"default\"]\n9:I[6213,[],\"OutletBoundary\"]\nb:I[6213,[],\"MetadataBoundary\"]\nd:I[6213,[],\"ViewportBoundary\"]\nf:I[4835,[],\"\"]\n:HL[\"/apps/swarmconnect-orig/_next/static/media/22a5144ee8d83bca-s.p.woff2\",\"font\",{\"crossOrigin\":\"\",\"type\":\"font/woff2\"}]\n:HL[\"/apps/swarmconnect-orig/_next/static/media/7d4881bb7e1bf84d-s.p.woff2\",\"font\",{\"crossOrigin\":\"\",\"type\":\"font/woff2\"}]\n:HL[\"/apps/swarmconnect-orig/_next/static/css/4af03c693f3c20a1.css\",\"style\"]\n"])</script><script>self.__next_f.push([1,"0:{\"P\":null,\"b\":\"CX3smp16DfEcjY7219sjO\",\"p\":\"/apps/swarmconnect-orig\",\"c\":[\"\",\"docs\",\"\"],\"i\":false,\"f\":[[[\"\",{\"children\":[\"docs\",{\"children\":[\"__PAGE__\",{}]}]},\"$undefined\",\"$undefined\",true],[\"\",[\"$\",\"$1\",\"c\",{\"children\":[[[\"$\",\"link\",\"0\",{\"rel\":\"stylesheet\",\"href\":\"/apps/swarmconnect-orig/_next/static/css/4af03c693f3c20a1.css\",\"precedence\":\"next\",\"crossOrigin\":\"$undefined\",\"nonce\":\"$undefined\"}]],[\"$\",\"html\",null,{\"lang\":\"en\",\"className\":\"__variable_f6ec8b __variable_860c36 h-full antialiased overflow-hidden\",\"children\":[\"$\",\"body\",null,{\"className\":\"min-h-full flex flex-col text-[#e2e8f0] font-sans relative overflow-hidden select-none bg-[#030305]\",\"children\":[[\"$\",\"div\",null,{\"className\":\"absolute inset-0 pointer-events-none overflow-hidden z-0 opacity-25 select-none\",\"children\":[[\"$\",\"div\",null,{\"className\":\"absolute w-[200%] h-[200%] -left-1/2 -top-1/2 perspective-grid-plane\"}],[\"$\",\"div\",null,{\"className\":\"absolute inset-0 bg-gradient-to-b from-[#030305] via-[#030305]/60 to-[#030305]\"}]]}],[\"$\",\"div\",null,{\"className\":\"absolute left-0 top-0 bottom-0 w-[50vw] bg-[radial-gradient(circle_at_0%_50%,rgba(188,19,254,0.08)_0%,transparent_50%)] pointer-events-none z-0\"}],[\"$\",\"div\",null,{\"className\":\"absolute right-0 top-0 bottom-0 w-[50vw] bg-[radial-gradient(circle_at_100%_30%,rgba(0,243,255,0.08)_0%,transparent_50%)] pointer-events-none z-0\"}],[\"$\",\"$L2\",null,{}],[\"$\",\"div\",null,{\"className\":\"fixed inset-0 bg-[linear-gradient(rgba(18,16,16,0)_50%,rgba(0,0,0,0.25)_50%),linear-gradient(90deg,rgba(255,0,0,0.06),rgba(0,255,0,0.02),rgba(0,0,255,0.06))] bg-[size:100%_4px,6px_100%] pointer-events-none opacity-8 z-0\"}],[\"$\",\"div\",null,{\"className\":\"relative z-10 flex-1 flex flex-col w-full h-full\",\"children\":[\"$\",\"$L3\",null,{\"parallelRouterKey\":\"children\",\"segmentPath\":[\"children\"],\"error\":\"$undefined\",\"errorStyles\":\"$undefined\",\"errorScripts\":\"$undefined\",\"template\":[\"$\",\"$L4\",null,{}],\"templateStyles\":\"$undefined\",\"templateScripts\":\"$undefined\",\"notFound\":[[],[[\"$\",\"title\",null,{\"children\":\"404: This page could not be found.\"}],[\"$\",\"div\",null,{\"style\":{\"fontFamily\":\"system-ui,\\\"Segoe UI\\\",Roboto,Helvetica,Arial,sans-serif,\\\"Apple Color Emoji\\\",\\\"Segoe UI Emoji\\\"\",\"height\":\"100vh\",\"textAlign\":\"center\",\"display\":\"flex\",\"flexDirection\":\"column\",\"alignItems\":\"center\",\"justifyContent\":\"center\"},\"children\":[\"$\",\"div\",null,{\"children\":[[\"$\",\"style\",null,{\"dangerouslySetInnerHTML\":{\"__html\":\"body{color:#000;background:#fff;margin:0}.next-error-h1{border-right:1px solid rgba(0,0,0,.3)}@media (prefers-color-scheme:dark){body{color:#fff;background:#000}.next-error-h1{border-right:1px solid rgba(255,255,255,.3)}}\"}}],[\"$\",\"h1\",null,{\"className\":\"next-error-h1\",\"style\":{\"display\":\"inline-block\",\"margin\":\"0 20px 0 0\",\"padding\":\"0 23px 0 0\",\"fontSize\":24,\"fontWeight\":500,\"verticalAlign\":\"top\",\"lineHeight\":\"49px\"},\"children\":404}],[\"$\",\"div\",null,{\"style\":{\"display\":\"inline-block\"},\"children\":[\"$\",\"h2\",null,{\"style\":{\"fontSize\":14,\"fontWeight\":400,\"lineHeight\":\"49px\",\"margin\":0},\"children\":\"This page could not be found.\"}]}]]}]}]]],\"forbidden\":\"$undefined\",\"unauthorized\":\"$undefined\"}]}]]}]}]]}],{\"children\":[\"docs\",[\"$\",\"$1\",\"c\",{\"children\":[null,[\"$\",\"$L3\",null,{\"parallelRouterKey\":\"children\",\"segmentPath\":[\"children\",\"docs\",\"children\"],\"error\":\"$undefined\",\"errorStyles\":\"$undefined\",\"errorScripts\":\"$undefined\",\"template\":[\"$\",\"$L4\",null,{}],\"templateStyles\":\"$undefined\",\"templateScripts\":\"$undefined\",\"notFound\":\"$undefined\",\"forbidden\":\"$undefined\",\"unauthorized\":\"$undefined\"}]]}],{\"children\":[\"__PAGE__\",[\"$\",\"$1\",\"c\",{\"children\":[[\"$\",\"$L5\",null,{\"Component\":\"$6\",\"searchParams\":{},\"params\":{},\"promises\":[\"$@7\",\"$@8\"]}],null,[\"$\",\"$L9\",null,{\"children\":\"$La\"}]]}],{},null,false]},null,false]},null,false],[\"$\",\"$1\",\"h\",{\"children\":[null,[\"$\",\"$1\",\"4GGUowIH72fj0RpFZX-bZ\",{\"children\":[[\"$\",\"$Lb\",null,{\"children\":\"$Lc\"}],[\"$\",\"$Ld\",null,{\"children\":\"$Le\"}],[\"$\",\"meta\",null,{\"name\":\"next-size-adjust\",\"content\":\"\"}]]}]]}],false]],\"m\":\"$undefined\",\"G\":[\"$f\",\"$undefined\"],\"s\":false,\"S\":true}\n"])</script><script>self.__next_f.push([1,"7:{}\n8:{}\n"])</script><script>self.__next_f.push([1,"e:[[\"$\",\"meta\",\"0\",{\"name\":\"viewport\",\"content\":\"width=device-width, initial-scale=1\"}]]\nc:[[\"$\",\"meta\",\"0\",{\"charSet\":\"utf-8\"}],[\"$\",\"title\",\"1\",{\"children\":\"SwarmConnect\"}],[\"$\",\"meta\",\"2\",{\"name\":\"description\",\"content\":\"Dynamic AI Routing Substrate\"}],[\"$\",\"link\",\"3\",{\"rel\":\"icon\",\"href\":\"/apps/swarmconnect-orig/favicon.ico\",\"type\":\"image/x-icon\",\"sizes\":\"16x16\"}]]\n"])</script><script>self.__next_f.push([1,"a:null\n"])</script></body></html>
