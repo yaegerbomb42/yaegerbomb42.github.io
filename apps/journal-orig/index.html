@@ -283,6 +283,9 @@
 <!-- YAEGER_API_BRIDGE -->
 
 <!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
 
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -951,7 +954,7 @@ const btnRandom = $('btnRandom');
 function applySeed(seed){
   const clean = seed.trim() || 'monolith';
   seedInput.value = clean;
-  worldFrame.src = `./world/#seed=${encodeURIComponent(clean)}`;
+  worldFrame.src = `/apps/world/#seed=${encodeURIComponent(clean)}`;
 }
 
 if(btnGen){
