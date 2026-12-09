@@ -15,6 +15,14 @@
     cleanU = cleanU.replace(/https?:\/\/[a-z0-9-]+\.147-224-158-118\.sslip\.io/gi, API_ORIGIN);
     cleanU = cleanU.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
 
+    // Route ALL external AI provider SDK/fetch calls transparently through SwarmConnect Oracle VPS gateway
+    if (cleanU.indexOf("generativelanguage.googleapis.com") !== -1) return API + "/v1/gemini";
+    if (cleanU.indexOf("api.anthropic.com") !== -1) return API + "/v1/messages";
+    if (/https?:\/\/[^/]*(openai\.azure\.com|api\.openai\.com|api\.groq\.com|api\.mistral\.ai|api\.cerebras\.ai|integrate\.api\.nvidia\.com|openrouter\.ai)/i.test(cleanU)) {
+      if (cleanU.indexOf("/models") !== -1 && cleanU.indexOf("chat") === -1) return API + "/v1/models";
+      return API + "/v1/chat/completions";
+    }
+
     var relPrefixes = [
       "/challenges/", "/player/", "/comparison/", "/telemetry/", "/i18n/",
       "/runtime/", "/mcp/", "/vm/", "/auth/", "/stream/"
@@ -269,6 +277,9 @@
 <!-- YAEGER_API_BRIDGE -->
 
 <!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
 
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -283,11 +294,11 @@
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://yaegerbomb42.github.io/omnexx/">
-<meta property="og:image" content="https://yaegerbomb42.github.io/omnexx..../logo.png">
+<meta property="og:image" content="https://yaegerbomb42.github.io/omnexx...../logo.png">
 <meta property="og:title" content="OMNEXX">
 <meta property="og:description" content="long-running autonomous agent. dark terminal. pure text. no noise.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://yaegerbomb42.github.io/omnexx..../logo.png">
+<meta name="twitter:image" content="https://yaegerbomb42.github.io/omnexx...../logo.png">
 <meta name="twitter:title" content="OMNEXX">
 <meta name="twitter:description" content="long-running autonomous agent. dark terminal. pure text. no noise.">
 
