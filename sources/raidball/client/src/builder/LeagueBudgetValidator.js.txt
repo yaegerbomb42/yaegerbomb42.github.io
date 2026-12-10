@@ -1,0 +1,90 @@
+/**
+ * LeagueBudgetValidator.js
+ * Manages object budget and cost limits per league (Bronze, Gold, Diamond).
+ * Part of STRIKE LORDS: FACTION WARS Builder System (BUILD-010).
+ */
+
+export const LEAGUE_BUDGETS = {
+    Bronze: 30,
+    Gold: 60,
+    Diamond: 100
+};
+
+export const ITEM_COSTS = {
+    wall: 2,
+    bump: 3,
+    ramp: 5,
+    disco_lights: 6,
+    chocolate_cow: 8,
+    portal: 10,
+    hole: 0
+};
+
+export class LeagueBudgetValidator {
+    /**
+     * Get max allowed budget points for a league.
+     * @param {string} league - 'Bronze' | 'Gold' | 'Diamond'
+     * @returns {number}
+     */
+    static getLeagueBudget(league = 'Bronze') {
+        return LEAGUE_BUDGETS[league] !== undefined ? LEAGUE_BUDGETS[league] : LEAGUE_BUDGETS.Bronze;
+    }
+
+    /**
+     * Get budget cost for a specific prefab item type.
+     * @param {string} type
+     * @returns {number}
+     */
+    static getItemCost(type) {
+        return ITEM_COSTS[type] !== undefined ? ITEM_COSTS[type] : 0;
+    }
+
+    /**
+     * Calculate total budget cost for an array of items.
+     * @param {Array<{type: string}>} items
+     * @returns {number}
+     */
+    static calculateTotalCost(items = []) {
+        if (!Array.isArray(items)) return 0;
+        return items.reduce((total, item) => {
+            const itemType = typeof item === 'string' ? item : (item && item.type);
+            return total + LeagueBudgetValidator.getItemCost(itemType);
+        }, 0);
+    }
+
+    /**
+     * Validate an array of items against a league budget limit.
+     * @param {Array<{type: string}>} items
+     * @param {string} league
+     * @returns {{ valid: boolean, totalCost: number, maxBudget: number, remaining: number, breakdown: Object, errors: string[] }}
+     */
+    static validateLeagueBudget(items = [], league = 'Bronze') {
+        const maxBudget = LeagueBudgetValidator.getLeagueBudget(league);
+        const totalCost = LeagueBudgetValidator.calculateTotalCost(items);
+        const remaining = maxBudget - totalCost;
+        const errors = [];
+
+        const breakdown = {};
+        if (Array.isArray(items)) {
+            items.forEach((item) => {
+                const type = typeof item === 'string' ? item : (item && item.type);
+                if (type) {
+                    breakdown[type] = (breakdown[type] || 0) + 1;
+                }
+            });
+        }
+
+        if (totalCost > maxBudget) {
+            errors.push(`Budget exceeded for ${league} League: Total cost ${totalCost} exceeds maximum budget of ${maxBudget} points.`);
+        }
+
+        return {
+            valid: totalCost <= maxBudget,
+            totalCost,
+            maxBudget,
+            remaining,
+            breakdown,
+            errors
+        };
+    }
+}

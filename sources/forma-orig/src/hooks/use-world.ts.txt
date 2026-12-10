@@ -1,0 +1,180 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { DEFAULT_SETTINGS, starterWorld, type WorldData, type WorldObject } from '@/lib/world';
+
+type SaveStatus = 'loading' | 'saving' | 'saved' | 'offline';
+const CURRENT_KEY = 'forma-current-world-v1';
+const WORLDS_LIST_KEY = 'forma-worlds-list-v1';
+
+function initialWorld(): WorldData {
+  return {
+    id: 'starter-world-id',
+    name: 'Meadow retreat',
+    objects: starterWorld(),
+    settings: { ...DEFAULT_SETTINGS },
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function useWorld() {
+  const [world, setWorld] = useState<WorldData>(initialWorld);
+  const current = useRef(world);
+  const [worlds, setWorlds] = useState<WorldData[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [status, setStatus] = useState<SaveStatus>('loading');
+  const past = useRef<WorldData[]>([]);
+  const future = useRef<WorldData[]>([]);
+  const [history, setHistory] = useState({ undo: 0, redo: 0 });
+
+  const apply = useCallback((next: WorldData, record = true) => {
+    if (record) {
+      past.current = [...past.current.slice(-59), current.current];
+      future.current = [];
+    }
+    current.current = { ...next, updatedAt: new Date().toISOString() };
+    setWorld(current.current);
+    setHistory({ undo: past.current.length, redo: future.current.length });
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    try {
+      const listRaw = localStorage.getItem(WORLDS_LIST_KEY);
+      let list: WorldData[] = listRaw ? JSON.parse(listRaw) : [];
+
+      const currentRaw = localStorage.getItem(CURRENT_KEY);
+      let cur: WorldData | null = null;
+      if (currentRaw) {
+        try {
+          const parsed = JSON.parse(currentRaw);
+          if (Array.isArray(parsed.objects)) cur = parsed;
+        } catch {}
+      }
+
+      // Check URL parameters for shared code
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search);
+        const sharedWorldData = params.get('worldData');
+        if (sharedWorldData) {
+          try {
+            const decoded = JSON.parse(decodeURIComponent(escape(atob(sharedWorldData))));
+            if (decoded && Array.isArray(decoded.objects)) {
+              cur = { ...decoded, id: crypto.randomUUID(), name: `${decoded.name || 'Shared World'} (Remix)` };
+            }
+          } catch {}
+        }
+      }
+
+      if (!cur) {
+        cur = list[0] || initialWorld();
+      }
+
+      if (!list.some(w => w.id === cur?.id)) {
+        list = [cur, ...list];
+      }
+
+      if (alive) {
+        setWorlds(list);
+        current.current = cur;
+        setWorld(cur);
+        setStatus('saved');
+        setLoaded(true);
+      }
+    } catch {
+      if (alive) {
+        setStatus('offline');
+        setLoaded(true);
+      }
+    }
+
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const save = useCallback(async (): Promise<WorldData | null> => {
+    setStatus('saving');
+    const snap = current.current;
+    try {
+      if (!snap.id) snap.id = crypto.randomUUID();
+      localStorage.setItem(CURRENT_KEY, JSON.stringify(snap));
+      setWorlds(prev => {
+        const nextList = [snap, ...prev.filter(w => w.id !== snap.id)];
+        try {
+          localStorage.setItem(WORLDS_LIST_KEY, JSON.stringify(nextList));
+        } catch {}
+        return nextList;
+      });
+      setStatus('saved');
+      return snap;
+    } catch {
+      setStatus('offline');
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!loaded) return;
+    setStatus('saving');
+    const timer = setTimeout(() => {
+      void save();
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [world, loaded, save]);
+
+  const update = useCallback((patch: Partial<WorldData>) => {
+    apply({ ...current.current, ...patch });
+  }, [apply]);
+
+  const editObjects = useCallback((edit: (objects: WorldObject[]) => WorldObject[]) => {
+    apply({ ...current.current, objects: edit(current.current.objects) });
+  }, [apply]);
+
+  const undo = useCallback(() => {
+    const previous = past.current.pop();
+    if (!previous) return;
+    future.current.push(current.current);
+    apply(previous, false);
+  }, [apply]);
+
+  const redo = useCallback(() => {
+    const next = future.current.pop();
+    if (!next) return;
+    past.current.push(current.current);
+    apply(next, false);
+  }, [apply]);
+
+  const switchWorld = useCallback((next: WorldData) => {
+    past.current = [];
+    future.current = [];
+    apply(next, false);
+  }, [apply]);
+
+  const createWorld = useCallback((name: string, starter = false) => {
+    const newW: WorldData = {
+      id: crypto.randomUUID(),
+      name: name.trim() || 'Untitled world',
+      objects: starter ? starterWorld() : [],
+      settings: { ...DEFAULT_SETTINGS },
+      updatedAt: new Date().toISOString(),
+    };
+    switchWorld(newW);
+  }, [switchWorld]);
+
+  const deleteWorld = useCallback(async (id: string) => {
+    setWorlds(prev => {
+      const filtered = prev.filter(w => w.id !== id);
+      try {
+        localStorage.setItem(WORLDS_LIST_KEY, JSON.stringify(filtered));
+      } catch {}
+      return filtered;
+    });
+    if (current.current.id === id) {
+      createWorld('Untitled world');
+    }
+    return true;
+  }, [createWorld]);
+
+  return { world, worlds, status, loaded, history, update, editObjects, undo, redo, save, switchWorld, createWorld, deleteWorld };
+}

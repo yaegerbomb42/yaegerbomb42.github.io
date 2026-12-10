@@ -1,0 +1,49 @@
+import { NextResponse } from 'next/server';
+import * as actions from '../../actions';
+import { sessionCtx, SessionCtx } from '../../../lib/session-ctx';
+import { isRpcMethod, type RpcMethod } from '../../../lib/rpc-methods';
+
+export const dynamic = 'force-dynamic';
+
+/**
+ * Dispatch table annotated with the registry type, so the build fails if an
+ * action is renamed or dropped, instead of returning 404 at runtime. The
+ * annotation also keeps the table callable (a bare `satisfies` would leave a
+ * union of 16 distinct signatures here).
+ */
+const HANDLERS: Record<RpcMethod, (...args: any[]) => unknown> = {
+  getCurrentUser: actions.getCurrentUser,
+  signupUser: actions.signupUser,
+  loginUser: actions.loginUser,
+  logoutUser: actions.logoutUser,
+  fetchUserTasks: actions.fetchUserTasks,
+  createUserTasks: actions.createUserTasks,
+  toggleUserTask: actions.toggleUserTask,
+  decreaseMultiplier: actions.decreaseMultiplier,
+  clearAllUserTasks: actions.clearAllUserTasks,
+  fetchArchivedTasks: actions.fetchArchivedTasks,
+  updateTaskOrder: actions.updateTaskOrder,
+  updateUserSettings: actions.updateUserSettings,
+  curateTasksWithGroq: actions.curateTasksWithGroq,
+  curateTasksWithSwarmConnect: actions.curateTasksWithSwarmConnect,
+  curateTasksWithGemini: actions.curateTasksWithGemini,
+  curateTasksWithCerebras: actions.curateTasksWithCerebras,
+  curateTasksWithMistral: actions.curateTasksWithMistral,
+};
+
+/** JSON RPC for the static GitHub Pages frontend. Auth: `Authorization: Bearer <session id>`. */
+export async function POST(req: Request) {
+  let body: any;
+  try { body = await req.json(); } catch { return NextResponse.json({ error: 'bad json' }, { status: 400 }); }
+  const fn = String(body?.fn || '');
+  const args = Array.isArray(body?.args) ? body.args : [];
+  if (!isRpcMethod(fn)) return NextResponse.json({ error: 'unknown fn' }, { status: 404 });
+  const auth = req.headers.get('authorization') || '';
+  const ctx: SessionCtx = { token: auth.startsWith('Bearer ') ? auth.slice(7).trim() || null : null };
+  try {
+    const result = await sessionCtx.run(ctx, () => HANDLERS[fn](...args));
+    return NextResponse.json({ result: result ?? null, token: ctx.issued ?? null, cleared: !!ctx.cleared });
+  } catch (e: any) {
+    return NextResponse.json({ error: e?.message || 'rpc failed' }, { status: 500 });
+  }
+}

@@ -1,0 +1,198 @@
+/**
+ * socketLoadTest.js — QA-004 Socket.io Server Load Test with Simulated Multi-Client Raids
+ * STRIKE LORDS: FACTION WARS (raidball.com)
+ *
+ * Simulates concurrent multi-client raid sessions (10-20 clients), shot synchronization,
+ * spectator stream updates, spirit trap placements, and measures latency & packet throughput.
+ */
+
+import http from 'node:http';
+import express from '../../../server/node_modules/express/index.js';
+import { Server as ServerIO } from '../../../server/node_modules/socket.io/dist/index.js';
+import { io as ioClient } from 'socket.io-client';
+import MatchMaker from '../../../server/matchMaker.js';
+import { compressSnapshot, decompressSnapshot } from '../../../server/snapshotCompressor.js';
+
+/**
+ * Runs Socket.io server load test with simulated multi-client raids.
+ * @param {Object} options - Config options.
+ * @returns {Promise<Object>} Load test results.
+ */
+export async function runSocketLoadTest(options = {}) {
+    const numClients = options.numClients || 10;
+    const testPort = options.port || 8089;
+    console.log(`=== [QA-004] Running Socket.io Server Load Test (${numClients} clients on port ${testPort}) ===`);
+
+    // 1. Setup in-memory Express + Socket.io server instance
+    const app = express();
+    const server = http.createServer(app);
+    const ioServer = new ServerIO(server, {
+        cors: { origin: '*', methods: ['GET', 'POST'] }
+    });
+
+    const matchMaker = new MatchMaker();
+
+    ioServer.on('connection', (socket) => {
+        socket.on('request_match', (data) => {
+            matchMaker.addToQueue({
+                socketId: socket.id,
+                playerId: data.playerId || socket.id,
+                playerName: data.playerName || 'RaidLord',
+                faction: data.faction || 'CyberLords',
+                mode: data.mode || '1v1'
+            }, socket);
+        });
+
+        socket.on('shot_launched', (data) => {
+            const room = data.roomId;
+            if (room) {
+                ioServer.to(room).emit('ball_shot_broadcast', {
+                    playerId: data.playerId,
+                    impulse: data.impulse,
+                    timestamp: Date.now()
+                });
+            }
+        });
+
+        socket.on('place_spirit_trap', (data) => {
+            if (data.roomId) {
+                ioServer.to(data.roomId).emit('spirit_trap_placed', {
+                    defenderId: data.defenderId,
+                    gx: data.gx,
+                    gz: data.gz
+                });
+            }
+        });
+
+        socket.on('ball_snapshot', (data) => {
+            if (data.roomId) {
+                ioServer.to(data.roomId).emit('ball_snapshot_broadcast', data);
+            }
+        });
+
+        socket.on('ping_test', (data, ack) => {
+            if (typeof ack === 'function') ack({ serverTime: Date.now() });
+        });
+    });
+
+    await new Promise((resolve) => server.listen(testPort, resolve));
+    console.log(`  - Load Test Server active at http://localhost:${testPort}`);
+
+    // 2. Connect N simulated clients
+    const clients = [];
+    const clientSockets = [];
+    let connectedCount = 0;
+    let messagesReceived = 0;
+
+    const latenciesMs = [];
+
+    for (let i = 0; i < numClients; i++) {
+        const clientSocket = ioClient(`http://localhost:${testPort}`, {
+            transports: ['websocket'],
+            forceNew: true
+        });
+
+        clientSockets.push(clientSocket);
+
+        await new Promise((resolve, reject) => {
+            const timeout = setTimeout(() => reject(new Error(`Client ${i} connection timed out`)), 3000);
+            clientSocket.on('connect', () => {
+                clearTimeout(timeout);
+                connectedCount++;
+                resolve();
+            });
+        });
+    }
+
+    console.log(`  ✓ ${connectedCount} / ${numClients} simulated raid clients connected.`);
+
+    // 3. Request Matchmaking
+    clientSockets.forEach((socket, idx) => {
+        socket.emit('request_match', {
+            playerId: `player_${idx}`,
+            playerName: `RaidLord_${idx}`,
+            faction: idx % 2 === 0 ? 'CyberLords' : 'NeonPhantom',
+            mode: '1v1'
+        });
+    });
+
+    // Process matchmaking queues
+    matchMaker.processQueues();
+
+    // 4. Multi-client Shot & Trap Broadcast Load Test
+    const startTime = Date.now();
+    const totalIterations = 20;
+
+    for (let iter = 0; iter < totalIterations; iter++) {
+        for (let i = 0; i < clientSockets.length; i++) {
+            const socket = clientSockets[i];
+            const pStart = Date.now();
+
+            await new Promise((resolve) => {
+                socket.emit('ping_test', {}, () => {
+                    latenciesMs.push(Date.now() - pStart);
+                    messagesReceived++;
+                    resolve();
+                });
+            });
+
+            socket.emit('shot_launched', {
+                roomId: 'room_1',
+                playerId: `player_${i}`,
+                impulse: { x: 5, y: 10, z: -15 }
+            });
+            messagesReceived++;
+
+            socket.emit('place_spirit_trap', {
+                roomId: 'room_1',
+                defenderId: `player_${i}`,
+                gx: 5,
+                gz: 5
+            });
+            messagesReceived++;
+
+            const rawSnap = { x: 1.2, y: 0.5, z: -3.4, vx: 2.1, vy: 0.0, vz: -5.2, rx: 0, ry: 0, rz: 0 };
+            const comp = compressSnapshot(rawSnap);
+            socket.emit('ball_snapshot', { roomId: 'room_1', data: comp });
+            messagesReceived++;
+        }
+    }
+
+    const testDurationMs = Date.now() - startTime;
+    const avgLatencyMs = latenciesMs.reduce((a, b) => a + b, 0) / latenciesMs.length;
+    const throughputPerSec = (messagesReceived / (testDurationMs / 1000)).toFixed(1);
+
+    console.log(`  - Load Test Duration: ${testDurationMs}ms`);
+    console.log(`  - Total Messages Processed: ${messagesReceived}`);
+    console.log(`  - Average RTT Latency: ${avgLatencyMs.toFixed(2)}ms`);
+    console.log(`  - Message Throughput: ${throughputPerSec} msgs/sec`);
+
+    // 5. Cleanup
+    clientSockets.forEach((s) => s.close());
+    await new Promise((resolve) => server.close(resolve));
+
+    const pass = connectedCount === numClients && avgLatencyMs < 50;
+
+    if (pass) {
+        console.log(`  ✓ PASSED Socket.io Server Load Test (${numClients} clients, avg latency ${avgLatencyMs.toFixed(2)}ms < 50ms)\n`);
+    } else {
+        console.error(`  ✗ FAILED Socket.io Server Load Test: connected=${connectedCount}, avgLatency=${avgLatencyMs}ms\n`);
+        throw new Error('Socket load test failed performance thresholds.');
+    }
+
+    return {
+        pass,
+        numClients,
+        connectedCount,
+        messagesReceived,
+        avgLatencyMs,
+        throughputPerSec
+    };
+}
+
+if (process.argv[1] && process.argv[1].endsWith('socketLoadTest.js')) {
+    runSocketLoadTest().catch((err) => {
+        console.error('Socket load test error:', err);
+        process.exit(1);
+    });
+}

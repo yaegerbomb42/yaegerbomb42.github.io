@@ -1,0 +1,222 @@
+import * as THREE from 'three';
+
+/**
+ * Hole Sink Fireworks & Confetti Explosion FX for STRIKE LORDS: FACTION WARS (FX-007)
+ * Triggered upon successfully sinking the target hole.
+ */
+
+const shockwaveVertexShader = /* glsl */`
+varying vec2 vUv;
+void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const shockwaveFragmentShader = /* glsl */`
+uniform float uProgress; // 0.0 to 1.0
+uniform vec3 uColor;
+varying vec2 vUv;
+
+void main() {
+    vec2 center = vUv - vec2(0.5);
+    float dist = length(center) * 2.0; // 0 to 1
+    
+    // Expanding ring pattern
+    float ringRadius = uProgress;
+    float ringWidth = 0.15 * (1.0 - uProgress);
+    float ring = smoothstep(ringRadius - ringWidth, ringRadius, dist) - smoothstep(ringRadius, ringRadius + ringWidth, dist);
+    
+    float alpha = ring * (1.0 - uProgress);
+    gl_FragColor = vec4(uColor * 1.5, alpha);
+}
+`;
+
+export class ConfettiFX {
+    /**
+     * @param {THREE.Scene} scene 
+     * @param {number} maxConfetti 
+     */
+    constructor(scene, maxConfetti = 200) {
+        this.scene = scene;
+        this.maxConfetti = maxConfetti;
+
+        // Instanced Mesh for paper ribbons
+        const geometry = new THREE.PlaneGeometry(0.15, 0.25);
+        const material = new THREE.MeshStandardMaterial({
+            side: THREE.DoubleSide,
+            metalness: 0.3,
+            roughness: 0.4
+        });
+
+        this.instancedMesh = new THREE.InstancedMesh(geometry, material, maxConfetti);
+        this.instancedMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        this.instancedMesh.count = 0;
+        this.scene.add(this.instancedMesh);
+
+        // Physics attributes
+        this.positions = [];
+        this.velocities = [];
+        this.rotations = [];
+        this.rotSpeeds = [];
+        this.lifespan = [];
+        this.maxLifespan = [];
+        this.colors = [];
+
+        // Pre-defined vibrant neon palette
+        this.palette = [
+            new THREE.Color(0xffd700), // Gold
+            new THREE.Color(0x00e5ff), // Cyan
+            new THREE.Color(0xff007f), // Magenta
+            new THREE.Color(0x00ff66), // Emerald
+            new THREE.Color(0xff3300)  // Flame Red
+        ];
+
+        // Active shockwaves
+        this.shockwaves = [];
+    }
+
+    /**
+     * Trigger confetti fireworks burst at target hole location.
+     * @param {THREE.Vector3} position 
+     */
+    triggerWinConfetti(position) {
+        const dummy = new THREE.Object3D();
+        const burstCount = Math.min(150, this.maxConfetti);
+
+        for (let i = 0; i < burstCount; i++) {
+            const angle = Math.random() * Math.PI * 2;
+            const elevation = Math.PI * 0.15 + Math.random() * Math.PI * 0.35;
+            const speed = 6.0 + Math.random() * 8.0;
+
+            const vx = Math.cos(angle) * Math.cos(elevation) * speed;
+            const vy = Math.sin(elevation) * speed + 3.0; // strong upward pop
+            const vz = Math.sin(angle) * Math.cos(elevation) * speed;
+
+            const pos = position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0.2, (Math.random() - 0.5) * 0.4));
+            const color = this.palette[Math.floor(Math.random() * this.palette.length)];
+
+            this.positions.push(pos);
+            this.velocities.push(new THREE.Vector3(vx, vy, vz));
+            this.rotations.push(new THREE.Euler(Math.random() * Math.PI, Math.random() * Math.PI, 0));
+            this.rotSpeeds.push(new THREE.Vector3((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10));
+            
+            const life = 2.5 + Math.random() * 1.5;
+            this.lifespan.push(life);
+            this.maxLifespan.push(life);
+            this.colors.push(color);
+
+            this.instancedMesh.setColorAt(i, color);
+        }
+
+        this.instancedMesh.count = burstCount;
+        this.instancedMesh.instanceColor.needsUpdate = true;
+
+        // Spawn expanding shockwave ring
+        this.spawnShockwave(position);
+    }
+
+    spawnShockwave(position) {
+        const ringGeo = new THREE.PlaneGeometry(6.0, 6.0);
+        ringGeo.rotateX(-Math.PI / 2); // align horizontal
+
+        const mat = new THREE.ShaderMaterial({
+            vertexShader: shockwaveVertexShader,
+            fragmentShader: shockwaveFragmentShader,
+            uniforms: {
+                uProgress: { value: 0.0 },
+                uColor: { value: new THREE.Color(0x00e5ff) }
+            },
+            transparent: true,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending
+        });
+
+        const mesh = new THREE.Mesh(ringGeo, mat);
+        mesh.position.copy(position).add(new THREE.Vector3(0, 0.05, 0));
+        this.scene.add(mesh);
+
+        this.shockwaves.push({ mesh, mat, progress: 0.0, speed: 1.5 });
+    }
+
+    /**
+     * Update physics, air drag, and rotations.
+     * @param {number} dt 
+     */
+    update(dt) {
+        const dummy = new THREE.Object3D();
+        let active = 0;
+
+        for (let i = 0; i < this.positions.length; i++) {
+            this.lifespan[i] -= dt;
+
+            if (this.lifespan[i] <= 0) continue;
+
+            const pos = this.positions[i];
+            const vel = this.velocities[i];
+            const rot = this.rotations[i];
+            const rotSpeed = this.rotSpeeds[i];
+
+            // Air drag & gravity
+            vel.x *= (1.0 - dt * 0.8);
+            vel.z *= (1.0 - dt * 0.8);
+            vel.y -= 9.81 * dt * 0.6; // soft floating gravity
+
+            // Position & rotation integration
+            pos.addScaledVector(vel, dt);
+            rot.x += rotSpeed.x * dt;
+            rot.y += rotSpeed.y * dt;
+            rot.z += rotSpeed.z * dt;
+
+            dummy.position.copy(pos);
+            dummy.rotation.copy(rot);
+            dummy.scale.setScalar(Math.min(1.0, this.lifespan[i]));
+            dummy.updateMatrix();
+
+            this.instancedMesh.setMatrixAt(active, dummy.matrix);
+            this.instancedMesh.setColorAt(active, this.colors[i]);
+            active++;
+        }
+
+        if (active > 0) {
+            this.instancedMesh.count = active;
+            this.instancedMesh.instanceMatrix.needsUpdate = true;
+            this.instancedMesh.instanceColor.needsUpdate = true;
+        } else {
+            this.instancedMesh.count = 0;
+            this.positions = [];
+            this.velocities = [];
+            this.rotations = [];
+            this.rotSpeeds = [];
+            this.lifespan = [];
+            this.colors = [];
+        }
+
+        // Update shockwave expansion
+        for (let s = this.shockwaves.length - 1; s >= 0; s--) {
+            const sw = this.shockwaves[s];
+            sw.progress += sw.speed * dt;
+            sw.mat.uniforms.uProgress.value = Math.min(1.0, sw.progress);
+
+            if (sw.progress >= 1.0) {
+                this.scene.remove(sw.mesh);
+                sw.mesh.geometry.dispose();
+                sw.mat.dispose();
+                this.shockwaves.splice(s, 1);
+            }
+        }
+    }
+
+    dispose() {
+        if (this.instancedMesh) {
+            this.scene.remove(this.instancedMesh);
+            this.instancedMesh.geometry.dispose();
+            this.instancedMesh.material.dispose();
+        }
+        this.shockwaves.forEach(sw => {
+            this.scene.remove(sw.mesh);
+            sw.mesh.geometry.dispose();
+            sw.mat.dispose();
+        });
+    }
+}

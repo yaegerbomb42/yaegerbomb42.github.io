@@ -1,0 +1,151 @@
+/**
+ * HERCULES - Cool Agent Name Generator
+ * 
+ * Generates memorable, fun agent names inspired by Matrix, memes, and tech culture.
+ */
+
+// Primary legendary names requested by user
+const LEGENDARY_NAMES = [
+    { name: 'Neo', avatar: '/src/ui/assets/avatars/matrix1.jpg' },
+    { name: 'Morpheus', avatar: '/src/ui/assets/avatars/matrix1.jpg' }, // Using same or similar matrix image
+    { name: 'Agent Smith', avatar: '/src/ui/assets/avatars/matrix2.jpg' },
+    { name: 'Trinity', avatar: '/src/ui/assets/avatars/matrix1.jpg' },
+    { name: 'Oracle', avatar: '/src/ui/assets/avatars/matrix2.jpg' },
+];
+
+const RABBIT_AVATARS = [
+    '/src/ui/assets/avatars/rabbit1.png',
+    '/src/ui/assets/avatars/rabbit2.png',
+    '/src/ui/assets/avatars/rabbit3.png',
+];
+
+const TECH_NAMES = [
+    'Quantum', 'Nexus', 'Cipher', 'Vector', 'Proxy',
+    'Socket', 'Kernel', 'Daemon', 'Router', 'Tensor',
+];
+
+const COOL_NAMES = [
+    'Alpha', 'Omega', 'Sigma', 'Delta', 'Epsilon',
+    'Phoenix', 'Spectre', 'Phantom', 'Shadow', 'Vortex',
+];
+
+const MEME_NAMES = [
+    'Doge', 'Pepe', 'Stonks', 'Hodl', 'Yeet',
+    'Poggers', 'BigBrain', 'Galaxy', 'Turbo', 'Ultra',
+];
+
+const FUN_NAMES = [
+    'BobsBugsBegone', 'iFIxIt', 'Sentient', 'BadLuckBrian',
+    'Wired', 'Quicky', 'SubZero', 'Glitch', 'Botson',
+    'Sparky', 'Zippy', 'Flashy', 'Speedy', 'Snappy',
+];
+
+const ROLE_PREFIXES = {
+    'Project Manager': ['Chief', 'Master', 'Lead', 'Prime'],
+    'Frontend Developer': ['Pixel', 'Style', 'View', 'Render'],
+    'Backend Developer': ['Data', 'API', 'Server', 'Logic'],
+    'Full Stack Developer': ['Stack', 'Omni', 'Full', 'Complete'],
+    'DevOps Engineer': ['Deploy', 'Infra', 'Cloud', 'Scale'],
+    'QA Engineer': ['Test', 'Bug', 'Check', 'Verify'],
+    'Researcher': ['Search', 'Know', 'Learn', 'Find'],
+    'Debugger': ['Fix', 'Patch', 'Debug', 'Solve'],
+    'UI Designer': ['Art', 'Design', 'Visual', 'Pretty'],
+};
+
+const ROLE_SUFFIXES = {
+    'Project Manager': ['Commander', 'Boss', 'Captain', 'Admiral'],
+    'Frontend Developer': ['Wizard', 'Artist', 'Crafter', 'Builder'],
+    'Backend Developer': ['Master', 'Sage', 'Architect', 'Engine'],
+    'Full Stack Developer': ['Titan', 'Giant', 'Colossus', 'Beast'],
+    'DevOps Engineer': ['Guardian', 'Keeper', 'Warden', 'Shepherd'],
+    'QA Engineer': ['Hunter', 'Slayer', 'Crusher', 'Terminator'],
+    'Researcher': ['Scholar', 'Oracle', 'Sage', 'Prophet'],
+    'Debugger': ['Fixer', 'Healer', 'Doctor', 'Surgeon'],
+    'UI Designer': ['Visionary', 'Creator', 'Maestro', 'Genius'],
+};
+
+// Track used names to avoid duplicates
+const usedNames = new Set();
+
+/**
+ * Get a random item from an array
+ */
+function randomPick(arr) {
+    return arr[Math.floor(Math.random() * arr.length)];
+}
+
+/**
+ * Generate a unique cool name for an agent
+ */
+export function generateAgentName(role = 'General') {
+    const nameStyle = Math.random();
+    let name;
+    let avatar = randomPick(RABBIT_AVATARS); // Default to cool rabbits
+
+    // Try different name generation strategies
+    for (let attempt = 0; attempt < 10; attempt++) {
+        if (nameStyle < 0.2) {
+            // Legendary name (Matrix/Meme inspired)
+            const legend = randomPick(LEGENDARY_NAMES);
+            name = legend.name;
+            if(legend.avatar) avatar = legend.avatar;
+        } else if (nameStyle < 0.3) {
+             name = randomPick(MEME_NAMES);
+        } else if (nameStyle < 0.5) {
+            // Role-based compound name
+            const prefixes = ROLE_PREFIXES[role] || ['Agent'];
+            const suffixes = ROLE_SUFFIXES[role] || ['Prime'];
+            name = randomPick(prefixes) + randomPick(suffixes);
+        } else if (nameStyle < 0.7) {
+            // Tech name with number
+            name = randomPick(TECH_NAMES) + '-' + Math.floor(Math.random() * 100);
+        } else if (nameStyle < 0.85) {
+            // Cool Greek letter name
+            name = randomPick(COOL_NAMES) + '-' + randomPick(['X', 'Z', 'Q', 'V', 'K']);
+        } else {
+            // Fun creative name
+            name = randomPick(FUN_NAMES);
+        }
+
+        // Check if unique
+        if (!usedNames.has(name.toLowerCase())) {
+            usedNames.add(name.toLowerCase());
+            return { name, avatar };
+        }
+    }
+
+    // Fallback with UUID suffix
+    const fallback = randomPick(COOL_NAMES) + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+    usedNames.add(fallback.toLowerCase());
+    return { name: fallback, avatar };
+}
+
+/**
+ * Get a name appropriate for a specific role
+ */
+export function generateRoleBasedName(role) {
+    // Check for specific role mappings first
+    if (role === 'Project Manager' && !usedNames.has('morpheus')) {
+        usedNames.add('morpheus');
+        return { name: 'Morpheus', avatar: '/src/ui/assets/avatars/matrix1.jpg' };
+    }
+    if (role === 'Backend Developer' && !usedNames.has('neo')) {
+        usedNames.add('neo');
+        return { name: 'Neo', avatar: '/src/ui/assets/avatars/matrix1.jpg' };
+    }
+    if (role === 'QA Engineer' && !usedNames.has('agent smith')) {
+        usedNames.add('agent smith');
+        return { name: 'Agent Smith', avatar: '/src/ui/assets/avatars/matrix2.jpg' };
+    }
+
+    return generateAgentName(role);
+}
+
+/**
+ * Reset the used names (for testing or new sessions)
+ */
+export function resetUsedNames() {
+    usedNames.clear();
+}
+
+export default generateAgentName;

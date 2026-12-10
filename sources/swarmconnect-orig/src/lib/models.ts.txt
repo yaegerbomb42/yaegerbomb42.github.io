@@ -1,0 +1,175 @@
+// SwarmConnect model library with estimated average request pricing.
+
+export interface ModelEntry {
+  id: string;
+  name: string;
+  provider: string;
+  providerLabel: string;
+  category: 'chat' | 'code' | 'reasoning' | 'image' | 'audio' | 'speech';
+  paramCount: string;
+  paramCountNum: number;
+  speedTokSec: number;
+  speedLabel: 'Instant' | 'Fast' | 'Standard' | 'Reasoning';
+  context: string;
+  location: 'cloud' | 'local';
+  capabilities: string[];
+  description: string;
+  costPer1M: number;
+  inputCostPer1M?: number;
+  outputCostPer1M?: number;
+  /** Estimated average input tokens per request */
+  avgInputTokens?: number;
+  /** Estimated average output tokens per request */
+  avgOutputTokens?: number;
+  /** Live on Azure Foundry right now */
+  deployed?: boolean;
+  /** Restricted to Admin user only */
+  adminOnly?: boolean;
+}
+
+const AZURE_OPENAI_PRICING = 'https://azure.microsoft.com/en-us/pricing/details/azure-openai/';
+const AZURE_AI_FOUNDRY_MODEL_CATALOG = 'https://ai.azure.com/explore/models';
+const AZURE_SPEECH_PRICING = 'https://azure.microsoft.com/en-us/pricing/details/cognitive-services/speech-services/';
+
+export const MODEL_PRICING_SOURCES: Record<string, string> = {
+  'deepseek-v4-flash': AZURE_OPENAI_PRICING,
+  'deepseek-r1': AZURE_OPENAI_PRICING,
+  'deepseek-v4-pro': AZURE_OPENAI_PRICING,
+  'grok-4.3': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'grok-4-20-reasoning': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'grok-4-20-non-reasoning': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'gpt-5.4-nano': AZURE_OPENAI_PRICING,
+  'gpt-5.4-mini': AZURE_OPENAI_PRICING,
+  'gpt-5.4-pro': AZURE_OPENAI_PRICING,
+  'gpt-5.4': AZURE_OPENAI_PRICING,
+  'o4-mini': AZURE_OPENAI_PRICING,
+  'o3-mini': AZURE_OPENAI_PRICING,
+  'gpt-4.1-nano': AZURE_OPENAI_PRICING,
+  'gpt-chat-latest': AZURE_OPENAI_PRICING,
+  'gpt-5.3-codex': AZURE_OPENAI_PRICING,
+  'swarm-sol-56': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'gpt-image-2': AZURE_OPENAI_PRICING,
+  'claude-opus-4-8': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'claude-opus-4-7': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'claude-opus-4-6': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'claude-sonnet-5': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'claude-sonnet-4-6': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'claude-fable-5': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'kimi-k2.6': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'fw-glm-5': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'fw-gpt-oss-120b': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'swarm-oss-120b': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'fw-minimax-m2.5': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'cohere-command-a-plus-05-2026': AZURE_AI_FOUNDRY_MODEL_CATALOG,
+  'mai-voice-2': AZURE_SPEECH_PRICING,
+  'mai-voice-1': AZURE_SPEECH_PRICING,
+  'mai-transcribe-1.5': AZURE_SPEECH_PRICING,
+  'mai-transcribe-1': AZURE_SPEECH_PRICING,
+};
+
+/** Shared shape for a single-provider LiteLLM pool entry. */
+function litellmPool(
+  id: string,
+  name: string,
+  provider: string,
+  providerLabel: string,
+  category: ModelEntry['category'],
+  paramCount: string,
+  paramCountNum: number,
+  speedTokSec: number,
+  speedLabel: ModelEntry['speedLabel'],
+  context: string,
+  capabilities: string[],
+  description: string,
+  adminOnly = true,
+): ModelEntry {
+  return {
+    id, name, provider, providerLabel, category, paramCount, paramCountNum,
+    speedTokSec, speedLabel, context, location: 'cloud', capabilities, description,
+    costPer1M: 0, inputCostPer1M: 0, outputCostPer1M: 0,
+    avgInputTokens: 700, avgOutputTokens: 300, deployed: true, adminOnly,
+  };
+}
+
+export const MODEL_CATALOG: ModelEntry[] = [
+  // Direct Azure AI Foundry deployments (adultarcher-2702 / 5532, no APIM)
+  { id: 'model-router', name: 'Model-Router', provider: 'swarm', providerLabel: 'SwarmConnect', category: 'chat', paramCount: '120B MoE', paramCountNum: 120, speedTokSec: 400, speedLabel: 'Instant', context: '128K', location: 'cloud', capabilities: ['chat','code','reasoning','agentic'], description: 'High-throughput 13M TPM OSS 120B agentic router.', costPer1M: 0.14, inputCostPer1M: 0.10, outputCostPer1M: 0.18, avgInputTokens: 700, avgOutputTokens: 300, deployed: true },
+  { id: 'deepseek-v4-flash', name: 'DeepSeek-V4-Flash-batch', provider: 'deepseek', providerLabel: 'DeepSeek', category: 'chat', paramCount: '284B MoE', paramCountNum: 284, speedTokSec: 350, speedLabel: 'Instant', context: '1M', location: 'cloud', capabilities: ['chat','code','reasoning','function-calling'], description: 'Efficiency optimized DeepSeek V4 Flash batch deployment.', costPer1M: 0.21, inputCostPer1M: 0.14, outputCostPer1M: 0.28, avgInputTokens: 700, avgOutputTokens: 300, deployed: true },
+  { id: 'fw-deepseek-v4-pro', name: 'FW-DeepSeek-V4-Pro', provider: 'deepseek', providerLabel: 'DeepSeek', category: 'chat', paramCount: '671B MoE', paramCountNum: 671, speedTokSec: 75, speedLabel: 'Fast', context: '128K', location: 'cloud', capabilities: ['chat','code','reasoning'], description: 'Fireworks-backed DeepSeek V4 Pro deployment.', costPer1M: 2.61, inputCostPer1M: 1.74, outputCostPer1M: 3.48, avgInputTokens: 900, avgOutputTokens: 650, deployed: true },
+  { id: 'fw-kimi-k2.7-code', name: 'FW-Kimi-K2.7-Code', provider: 'moonshot', providerLabel: 'Moonshot AI', category: 'code', paramCount: 'Unknown', paramCountNum: 0, speedTokSec: 160, speedLabel: 'Fast', context: '200K', location: 'cloud', capabilities: ['code','chat','reasoning'], description: 'Code-specialized Kimi K2.7 Fireworks deployment.', costPer1M: 2.47, inputCostPer1M: 0.95, outputCostPer1M: 4.0, avgInputTokens: 850, avgOutputTokens: 500, deployed: true },
+
+  // ── LiteLLM multi-provider pools (VPS proxy) ──
+  litellmPool('all-keys-pool', 'LiteLLM-All-Keys-Pool', 'litellm', 'LiteLLM Pool', 'chat', 'Multi-Model Pool', 70, 300, 'Fast', '128K', ['chat','code','reasoning'], 'Unified multi-provider key pool (Mistral, Groq, NIM, Cerebras, Cloudflare, GitHub).', false),
+  litellmPool('fast-pool', 'LiteLLM-Fast-Pool', 'litellm', 'LiteLLM Pool', 'chat', 'Low Latency Fleet', 70, 600, 'Instant', '128K', ['chat','code','fast'], 'Ultra-low latency inference pool (<500ms) with Groq, Cerebras, NVIDIA NIM, and Azure Flash.', false),
+  litellmPool('azure-pool', 'LiteLLM-Azure-Pool', 'litellm', 'LiteLLM Pool', 'chat', 'Azure DeepSeek', 284, 350, 'Instant', '1M', ['chat','code','reasoning'], 'Dedicated Azure DeepSeek V4 Flash key pool.', false),
+  litellmPool('strong-pool', 'LiteLLM-Strong-Pool', 'litellm', 'LiteLLM Pool', 'reasoning', 'High Cognition', 671, 150, 'Fast', '256K', ['chat','code','reasoning'], 'High-cognition Azure pool (DeepSeek Pro, Kimi Code).', false),
+  litellmPool('aws-pool', 'LiteLLM-AWS-Pool', 'litellm', 'AWS / OpenRouter Pool', 'chat', 'High Context Fleet', 70, 320, 'Fast', '128K', ['chat','code','reasoning','vision','agentic'], 'Load-balanced high-context pool (OpenRouter LLaMA 3.3 70B multi-key rotation).', false),
+  litellmPool('pro-pool', 'LiteLLM-Pro-Pool', 'litellm', 'OpenRouter Pool', 'chat', 'Free High Context', 70, 600, 'Instant', '128K', ['chat','code','reasoning'], 'Free OpenRouter gpt‑4o‑mini (128k) pool.', false),
+  litellmPool('flash-pool', 'LiteLLM-Flash-Pool', 'litellm', 'OpenRouter Pool', 'chat', 'Free High Context', 70, 600, 'Instant', '128K', ['chat','code','reasoning'], 'Free OpenRouter gpt‑4o‑mini (128k) pool.', false),
+  litellmPool('kimi-pool', 'LiteLLM-Kimi-Pool', 'litellm', 'Modal Kimi-K3 Pool', 'reasoning', 'Kimi-K3 Reasoning', 500, 180, 'Fast', '256K', ['chat','code','reasoning','function-calling','agentic'], 'Modal endpoint Kimi-K3 pool (proxy auth, 1 concurrency cap, tool calls enabled, Cursor agent ready).', false),
+  litellmPool('kimi-pool2', 'LiteLLM-Kimi-Pool2', 'litellm', 'Modal Kimi-K3 Pool 2', 'reasoning', 'Kimi-K3 Reasoning', 500, 180, 'Fast', '256K', ['chat','code','reasoning','function-calling','agentic'], 'Second Modal endpoint Kimi-K3 pool (yaeger-james42 ep-kimi-k3-server, proxy auth).', false),
+
+  // ── Single-provider LiteLLM pools (one combo each) ──
+  litellmPool('mistral-pool', 'Mistral Large (LiteLLM)', 'mistral', 'Mistral AI', 'reasoning', 'Large 2', 123, 120, 'Fast', '128K', ['chat','code','reasoning'], 'mistral/mistral-large-latest via LiteLLM key pool.'),
+  litellmPool('groq-pool', 'Groq Compound (LiteLLM)', 'groq', 'Groq', 'chat', 'Compound', 70, 800, 'Instant', '131K', ['chat','code'], 'groq/compound — high context 131,072 token inference pool with ~70k input capacity across 12 keys.'),
+  litellmPool('nim-pool', 'NVIDIA NIM LLaMA 3.3 70B (LiteLLM)', 'nvidia', 'NVIDIA NIM', 'chat', '70B', 70, 500, 'Instant', '128K', ['chat','code','reasoning'], 'nvidia_nim/meta/llama-3.3-70b-instruct NIM pool.'),
+  litellmPool('cerebras-pool', 'Cerebras GPT-OSS 120B (LiteLLM)', 'cerebras', 'Cerebras', 'chat', '120B', 120, 2000, 'Instant', '128K', ['chat','code'], 'cerebras/gpt-oss-120b wafer-scale inference pool.'),
+];
+
+export function getDeployedModels(isAdmin = false): ModelEntry[] {
+  return MODEL_CATALOG.filter((m) => m.deployed && (!m.adminOnly || isAdmin));
+}
+
+export function getProviderForModel(modelId: string): string {
+  return MODEL_CATALOG.find((m) => m.id === modelId)?.provider || 'unknown';
+}
+
+export type SortOption = 'params' | 'name' | 'speed' | 'cost' | 'request_price' | 'output_cost';
+
+export function sortModels(models: ModelEntry[], sortBy: SortOption): ModelEntry[] {
+  const sorted = [...models];
+  switch (sortBy) {
+    case 'params': return sorted.sort((a, b) => b.paramCountNum - a.paramCountNum);
+    case 'name': return sorted.sort((a, b) => a.name.localeCompare(b.name));
+    case 'speed': return sorted.sort((a, b) => b.speedTokSec - a.speedTokSec);
+    case 'cost': return sorted.sort((a, b) => (a.costPer1M || 0) - (b.costPer1M || 0));
+    case 'request_price': return sorted.sort((a, b) => getAverageRequestPrice(a) - getAverageRequestPrice(b));
+    case 'output_cost': return sorted.sort((a, b) => (a.outputCostPer1M || a.costPer1M || 0) - (b.outputCostPer1M || b.costPer1M || 0));
+    default: return sorted;
+  }
+}
+
+export type CategoryFilter = 'all' | 'chat' | 'reasoning' | 'code' | 'image' | 'audio' | 'speech';
+
+export function filterModels(models: ModelEntry[], category: CategoryFilter, search: string): ModelEntry[] {
+  let filtered = models;
+  if (category !== 'all') {
+    filtered = filtered.filter(m => m.category === category);
+  }
+
+  if (search.trim()) {
+    const q = search.toLowerCase();
+    filtered = filtered.filter(m =>
+      m.name.toLowerCase().includes(q) ||
+      m.description.toLowerCase().includes(q)
+    );
+  }
+  return filtered;
+}
+
+export const COST_MARKUP_MULTIPLIER = 1.4;
+export const DEFAULT_AVG_INPUT_TOKENS = 700;
+export const DEFAULT_AVG_OUTPUT_TOKENS = 300;
+
+export function getAverageRequestPrice(model: ModelEntry): number {
+  const input = model.avgInputTokens ?? DEFAULT_AVG_INPUT_TOKENS;
+  const output = model.avgOutputTokens ?? DEFAULT_AVG_OUTPUT_TOKENS;
+  const inputCost = model.inputCostPer1M ?? model.costPer1M;
+  const outputCost = model.outputCostPer1M ?? model.costPer1M;
+  const base = (input / 1_000_000) * inputCost + (output / 1_000_000) * outputCost;
+  return base * COST_MARKUP_MULTIPLIER;
+}
+
+export function getPricingSource(modelId: string): string {
+  return MODEL_PRICING_SOURCES[modelId] || 'https://developers.openai.com/api/docs/pricing';
+}

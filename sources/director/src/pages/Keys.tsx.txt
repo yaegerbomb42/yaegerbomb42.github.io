@@ -1,0 +1,899 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { KNOWN_PROVIDERS } from '@director/providers/registry';
+import {
+  Button,
+  Card,
+  EmptyState,
+  ProgressBar,
+  Select,
+  Skeleton,
+  StatusPill,
+  Tabs,
+  Textarea,
+  Toggle,
+  useToast,
+  type Status,
+} from '@director/ui';
+import {
+  autoPickRoles,
+  deleteKey,
+  formatCost,
+  formatCostPer1M,
+  listKeys,
+  listModels,
+  listRoles,
+  parseKeys,
+  retestKey,
+  roleLabel,
+  saveKeyRef,
+  setKeyEnabled,
+  setRole,
+  testKeyRef,
+  ROLE_NAMES,
+  type CatalogModel,
+  type KeyTestResult,
+  type ModelSort,
+  type ParseResponse,
+  type RoleAssignment,
+  type RoleName,
+  type SavedKey,
+} from '../lib/api.js';
+
+function providerLabel(id: string): string {
+  return KNOWN_PROVIDERS.find((p) => p.id === id)?.label ?? id;
+}
+
+function keyStatusPill(status: SavedKey['status']): { status: Status; label: string } {
+  switch (status) {
+    case 'ok':
+      return { status: 'ok', label: 'Working' };
+    case 'failed':
+      return { status: 'failed', label: 'Failed' };
+    case 'rate-limited':
+      return { status: 'waiting', label: 'Rate limited' };
+    case 'untested':
+      return { status: 'waiting', label: 'Untested' };
+  }
+}
+
+function testSummary(test: KeyTestResult): string {
+  const okModels = test.models.filter((m) => m.chatOk).length;
+  return `${okModels}/${test.models.length} models answered`;
+}
+
+/**
+ * Provider errors are not user errors (§5): map the common ones to
+ * plain language. The raw error stays in a <details> expander for
+ * debugging — it is never the only thing the user sees.
+ */
+function friendlyKeyError(raw: string | null | undefined): string {
+  if (raw === null || raw === undefined || raw.length === 0) return 'The test failed.';
+  if (/401|unauthori[sz]ed|invalid.{0,20}key/i.test(raw)) {
+    return 'That key was rejected — check it and try again.';
+  }
+  if (/429|rate.?limit/i.test(raw)) {
+    return "The provider is rate-limiting this key — it'll be retried automatically.";
+  }
+  return raw;
+}
+
+function KeyErrorDetail({ raw }: { raw: string | null | undefined }): React.ReactNode {
+  if (raw === null || raw === undefined || raw.length === 0) return null;
+  if (friendlyKeyError(raw) === raw) return null;
+  return (
+    <details className="mt-1 text-xs text-text-muted">
+      <summary className="cursor-pointer">Details</summary>
+      <p className="mt-1 break-words font-mono">{raw}</p>
+    </details>
+  );
+}
+
+export function Keys(): React.ReactNode {
+  const { push } = useToast();
+  const [tab, setTab] = useState('keys');
+  const [paste, setPaste] = useState('');
+  const [parsing, setParsing] = useState(false);
+  const [parseResult, setParseResult] = useState<ParseResponse | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, KeyTestResult>>({});
+  const [busyEntries, setBusyEntries] = useState<Record<string, string>>({});
+  const [keys, setKeys] = useState<SavedKey[]>([]);
+  const [models, setModels] = useState<CatalogModel[]>([]);
+  const [roles, setRoles] = useState<RoleAssignment[]>([]);
+  const [sort, setSort] = useState<ModelSort>('speed');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [dragged, setDragged] = useState<{ provider: string; model: string } | null>(null);
+  const [fallbackPick, setFallbackPick] = useState<Record<string, string>>({});
+  /** Key tests are the slowest call in the app (per-model probes, 15 s
+   * provider timeout each): track start time per entry for the elapsed
+   * display, and an AbortController per entry for cancel. */
+  const [testStartedAt, setTestStartedAt] = useState<Record<string, number>>({});
+  const [nowMs, setNowMs] = useState(Date.now());
+  const testControllers = useRef<Record<string, AbortController>>({});
+
+  const refresh = useCallback(async () => {
+    try {
+      const [keysRes, modelsRes, rolesRes] = await Promise.all([
+        listKeys(),
+        listModels(sort, sortOrder),
+        listRoles(),
+      ]);
+      setKeys(keysRes.keys);
+      setModels(modelsRes.models);
+      setRoles(rolesRes.roles);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load keys.');
+    } finally {
+      setLoading(false);
+    }
+  }, [sort, sortOrder]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const anyTestRunning = Object.values(busyEntries).some(
+    (busy) => busy === 'Testing…' || busy === 'Re-testing…',
+  );
+  useEffect(() => {
+    if (!anyTestRunning) return undefined;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [anyTestRunning]);
+
+  const rolesByName = useMemo(() => {
+    const map = new Map<RoleName, RoleAssignment>();
+    for (const role of roles) map.set(role.role, role);
+    return map;
+  }, [roles]);
+
+  const modelOptions = useMemo(
+    () =>
+      models.map((m) => ({
+        value: `${m.provider}|||${m.model}`,
+        label: `${m.provider}: ${m.model}`,
+      })),
+    [models],
+  );
+
+  async function handleParse(): Promise<void> {
+    if (paste.trim().length === 0) {
+      setError('Paste a key first.');
+      return;
+    }
+    setParsing(true);
+    setError(null);
+    try {
+      const result = await parseKeys(paste);
+      setParseResult(result);
+      setTestResults({});
+      if (result.entries.length === 0) {
+        setError('No keys found in that text — check the paste and try again.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Parsing failed.');
+    } finally {
+      setParsing(false);
+    }
+  }
+
+  async function handleTest(entryId: string): Promise<void> {
+    if (parseResult === null) return;
+    const controller = new AbortController();
+    testControllers.current[entryId] = controller;
+    setTestStartedAt((prev) => ({ ...prev, [entryId]: Date.now() }));
+    setBusyEntries((prev) => ({ ...prev, [entryId]: 'Testing…' }));
+    try {
+      const result = await testKeyRef(parseResult.parseId, entryId, controller.signal);
+      setTestResults((prev) => ({ ...prev, [entryId]: result }));
+      if (result.status === 'failed') {
+        push({
+          title: 'Key test failed',
+          description: friendlyKeyError(result.error),
+          tone: 'failed',
+        });
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        push({ title: 'Test cancelled', tone: 'info' });
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Test failed.');
+    } finally {
+      delete testControllers.current[entryId];
+      setTestStartedAt((prev) => {
+        const next = { ...prev };
+        delete next[entryId];
+        return next;
+      });
+      setBusyEntries((prev) => {
+        const next = { ...prev };
+        delete next[entryId];
+        return next;
+      });
+    }
+  }
+
+  async function handleSave(entryId: string): Promise<void> {
+    if (parseResult === null) return;
+    setBusyEntries((prev) => ({ ...prev, [entryId]: 'Saving…' }));
+    try {
+      const { key } = await saveKeyRef(parseResult.parseId, entryId);
+      push({
+        title: 'Key saved',
+        description: `${providerLabel(key.provider)} ${key.display} is ready.`,
+        tone: 'ok',
+      });
+      setParseResult((prev) =>
+        prev === null ? prev : { ...prev, entries: prev.entries.filter((e) => e.id !== entryId) },
+      );
+      setPaste('');
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Save failed.');
+    } finally {
+      setBusyEntries((prev) => {
+        const next = { ...prev };
+        delete next[entryId];
+        return next;
+      });
+    }
+  }
+
+  async function handleRetest(key: SavedKey): Promise<void> {
+    const controller = new AbortController();
+    testControllers.current[key.id] = controller;
+    setTestStartedAt((prev) => ({ ...prev, [key.id]: Date.now() }));
+    setBusyEntries((prev) => ({ ...prev, [key.id]: 'Re-testing…' }));
+    try {
+      const result = await retestKey(key.id, controller.signal);
+      push({
+        title: result.status === 'ok' ? 'Key re-tested' : 'Re-test finished',
+        description:
+          result.status === 'ok' ? testSummary(result) : friendlyKeyError(result.error),
+        tone: result.status === 'ok' ? 'ok' : 'failed',
+      });
+      await refresh();
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        push({ title: 'Test cancelled', tone: 'info' });
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Re-test failed.');
+    } finally {
+      delete testControllers.current[key.id];
+      setTestStartedAt((prev) => {
+        const next = { ...prev };
+        delete next[key.id];
+        return next;
+      });
+      setBusyEntries((prev) => {
+        const next = { ...prev };
+        delete next[key.id];
+        return next;
+      });
+    }
+  }
+
+  async function handleDelete(key: SavedKey): Promise<void> {
+    try {
+      await deleteKey(key.id);
+      push({
+        title: 'Key deleted',
+        description: `${providerLabel(key.provider)} ${key.display} was removed.`,
+        tone: 'info',
+      });
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Delete failed.');
+    }
+  }
+
+  async function handleToggle(key: SavedKey, enabled: boolean): Promise<void> {
+    try {
+      await setKeyEnabled(key.id, enabled);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not change the key.');
+    }
+  }
+
+  async function handleAssignRole(
+    role: RoleName,
+    provider: string,
+    model: string,
+    fallbacks?: { provider: string; model: string }[],
+  ): Promise<void> {
+    try {
+      const keep = fallbacks ?? rolesByName.get(role)?.fallbacks ?? [];
+      await setRole(role, provider, model, keep);
+      push({
+        title: 'Role assigned',
+        description: `${roleLabel(role)} is now ${provider}: ${model}.`,
+        tone: 'ok',
+      });
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not assign the role.');
+    }
+  }
+
+  async function handleFallbacks(role: RoleName, next: { provider: string; model: string }[]): Promise<void> {
+    const assigned = rolesByName.get(role);
+    if (assigned === undefined) return;
+    try {
+      await setRole(role, assigned.provider, assigned.model, next);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update fallbacks.');
+    }
+  }
+
+  async function handleAutoPick(): Promise<void> {
+    try {
+      const { roles: picked } = await autoPickRoles();
+      setRoles(picked);
+      push({
+        title: 'Roles auto-picked',
+        description: 'Director, Worker and Grunt were filled from the fastest tested models.',
+        tone: 'ok',
+      });
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Auto-pick failed.');
+    }
+  }
+
+  const keysPanel = (
+    <div className="mt-6 space-y-6">
+      <Card
+        title="Paste any API key"
+        description="One key or a whole messy paste — Director sorts it out."
+      >
+        <Textarea
+          label="Paste any API key"
+          value={paste}
+          onChange={(event) => setPaste(event.target.value)}
+          rows={4}
+          placeholder={'nvidia nvapi-xxx, nvapi-yyy\ngroq gsk_... use qwen\nopenrouter sk-or-...'}
+        />
+        <div className="mt-3">
+          <Button variant="primary" loading={parsing} onClick={() => void handleParse()}>
+            Review keys
+          </Button>
+        </div>
+      </Card>
+
+      {parseResult !== null && parseResult.entries.length > 0 && (
+        <Card
+          title="Review before saving"
+          description={
+            parseResult.llmUsed
+              ? `A model helped parse this paste (${parseResult.llmModel ?? 'parser model'}). Keys were masked before it saw them.`
+              : 'Detected by prefix rules — no model was involved.'
+          }
+        >
+          <ul className="divide-y divide-border">
+            {parseResult.entries.map((entry) => {
+              const test = testResults[entry.id];
+              const busy = busyEntries[entry.id];
+              const canSave = test !== undefined && test.status !== 'failed';
+              return (
+                <li key={entry.id} className="py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-medium">
+                        {entry.provider === 'unknown'
+                          ? 'Unknown provider'
+                          : providerLabel(entry.provider)}
+                        {entry.ambiguousProviders.length > 0 && (
+                          <span className="text-text-muted">
+                            {' '}
+                            (could be {entry.ambiguousProviders.map(providerLabel).join(' or ')})
+                          </span>
+                        )}
+                      </p>
+                      <p className="font-mono text-sm text-text-muted">{entry.display}</p>
+                      <p className="text-xs text-text-muted">
+                        Confidence: {entry.confidence}
+                        {entry.hintedModels.length > 0 &&
+                          ` · models mentioned: ${entry.hintedModels.join(', ')}`}
+                      </p>
+                    </div>
+                    <div className="flex gap-2">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        loading={busy === 'Testing…'}
+                        onClick={() => void handleTest(entry.id)}
+                      >
+                        Test
+                      </Button>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={!canSave}
+                        loading={busy === 'Saving…'}
+                        onClick={() => void handleSave(entry.id)}
+                      >
+                        Save
+                      </Button>
+                    </div>
+                  </div>
+                  {busy === 'Testing…' && testStartedAt[entry.id] !== undefined && (
+                    <div role="status" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-text-muted">
+                      <span>
+                        Testing… {Math.floor((nowMs - (testStartedAt[entry.id] as number)) / 1000)} s — this
+                        can take a minute.
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => testControllers.current[entry.id]?.abort()}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  )}
+                  {test !== undefined && (
+                    <div role="status" className="mt-2 text-sm text-text-muted">
+                      <p>
+                        {test.status === 'ok' && `Passed — ${testSummary(test)}.`}
+                        {test.status === 'rate-limited' &&
+                          `Rate limited — ${test.backoffGuidance ?? 'wait, then re-test.'}`}
+                        {test.status === 'failed' && `Failed — ${friendlyKeyError(test.error)}`}
+                      </p>
+                      {test.status === 'failed' && <KeyErrorDetail raw={test.error} />}
+                      {test.models.length > 0 && (
+                        <span className="block font-mono text-xs">
+                          {test.models
+                            .map(
+                              (m) =>
+                                `${m.id} (${m.chatOk ? 'chat ok' : 'chat failed'}, ${m.supportsTools === true ? 'tools ok' : 'no tool call'}, ${m.latencyMs}ms)`,
+                            )
+                            .join(' · ')}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      )}
+
+      <Card
+        title="Saved keys"
+        description="Masked, tested, and stored in ~/.director/secrets.env (chmod 600)."
+      >
+        {keys.length === 0 ? (
+          <EmptyState
+            title="No keys saved yet"
+            description="Paste a key above, test it, and save it to get started."
+          />
+        ) : (
+          <ul className="divide-y divide-border">
+            {keys.map((key) => {
+              const pill = keyStatusPill(key.status);
+              const busy = busyEntries[key.id];
+              const successRate =
+                key.quota.requests > 0
+                  ? Math.round(((key.quota.requests - key.quota.errors) / key.quota.requests) * 100)
+                  : 100;
+              return (
+                <li key={key.id} className="py-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-medium">{providerLabel(key.provider)}</p>
+                      <p className="font-mono text-sm text-text-muted">{key.display}</p>
+                      <div className="mt-2">
+                        <StatusPill status={pill.status} label={pill.label} />
+                      </div>
+                      {key.lastError !== null && (
+                        <>
+                          <p className="mt-1 text-xs text-failed">{friendlyKeyError(key.lastError)}</p>
+                          <KeyErrorDetail raw={key.lastError} />
+                        </>
+                      )}
+                      {busy === 'Re-testing…' && testStartedAt[key.id] !== undefined && (
+                        <div role="status" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                          <span>
+                            Re-testing…{' '}
+                            {Math.floor((nowMs - (testStartedAt[key.id] as number)) / 1000)} s — this
+                            can take a minute.
+                          </span>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => testControllers.current[key.id]?.abort()}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      )}
+                      {key.lastModels.length > 0 && (
+                        <p className="mt-2 text-xs text-text-muted">
+                          Last test:{' '}
+                          {key.lastModels
+                            .map(
+                              (m) =>
+                                `${m.id} (${m.chatOk ? 'chat ok' : 'failed'}, ${m.supportsTools === true ? 'tools' : 'no tools'}, ${m.latencyMs}ms)`,
+                            )
+                            .join(' · ')}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex flex-col items-end gap-3">
+                      <Toggle
+                        checked={key.enabled}
+                        onCheckedChange={(checked) => void handleToggle(key, checked)}
+                        label={key.enabled ? 'Enabled' : 'Disabled'}
+                      />
+                      <div className="flex gap-2">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          loading={busy === 'Re-testing…'}
+                          onClick={() => void handleRetest(key)}
+                        >
+                          Re-test
+                        </Button>
+                        <Button variant="danger" size="sm" onClick={() => void handleDelete(key)}>
+                          Delete
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-3 max-w-md">
+                    <ProgressBar
+                      value={successRate}
+                      label={`Success rate · ${key.quota.requests} requests, ${key.quota.tokensIn} tokens in, ${key.quota.tokensOut} out, spend ${formatCost(key.quota.costUsdMicro, key.quota.costKnown)}${key.quota.rateLimited > 0 ? `, ${key.quota.rateLimited} rate-limited` : ''}`}
+                      tone="ok"
+                      showValue
+                    />
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Card>
+    </div>
+  );
+
+  const modelsPanel = (
+    <div className="mt-6">
+      <Card title="Model catalog" description="Every reachable model from your tested keys.">
+        <div className="mb-4 flex flex-wrap items-end gap-3">
+          <Select
+            label="Sort by"
+            value={sort}
+            onChange={(event) => setSort(event.target.value as ModelSort)}
+            options={[
+              { value: 'speed', label: 'Speed (fastest first)' },
+              { value: 'tools', label: 'Tool support' },
+              { value: 'context', label: 'Context length' },
+              { value: 'cost', label: 'Cost (cheapest first)' },
+            ]}
+          />
+          <Button
+            variant="secondary"
+            onClick={() => setSortOrder((o) => (o === 'asc' ? 'desc' : 'asc'))}
+          >
+            {sortOrder === 'asc' ? 'Ascending' : 'Descending'}
+          </Button>
+        </div>
+        {models.length === 0 ? (
+          <EmptyState
+            title="No models yet"
+            description="Save a tested key and its models will appear here."
+          />
+        ) : (
+          <>
+            <div className="hidden overflow-x-auto md:block">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-border text-text-muted">
+                    <th className="py-2 pr-3 font-medium">Model</th>
+                    <th className="py-2 pr-3 font-medium">Provider</th>
+                    <th className="py-2 pr-3 font-medium">Latency</th>
+                    <th className="py-2 pr-3 font-medium">Tools</th>
+                    <th className="py-2 pr-3 font-medium">Context</th>
+                    <th className="py-2 font-medium">Cost / 1M in</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {models.map((model) => (
+                    <tr
+                      key={`${model.provider}:${model.model}`}
+                      className="border-b border-border last:border-0"
+                    >
+                      <td className="py-2 pr-3 font-mono text-xs">{model.model}</td>
+                      <td className="py-2 pr-3">{providerLabel(model.provider)}</td>
+                      <td className="py-2 pr-3">{model.latencyMs}ms</td>
+                      <td className="py-2 pr-3">
+                        {model.supportsTools === true
+                          ? 'Yes'
+                          : model.supportsTools === false
+                            ? 'No'
+                            : '—'}
+                      </td>
+                      <td className="py-2 pr-3">
+                        {model.contextLength === null ? '—' : model.contextLength.toLocaleString()}
+                      </td>
+                      <td className="py-2">{formatCostPer1M(model.costPer1MInUsd)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <ul className="space-y-2 md:hidden">
+              {models.map((model) => (
+                <li
+                  key={`${model.provider}:${model.model}`}
+                  className="rounded-lg border border-border bg-surface-raised px-3 py-3"
+                >
+                  <p className="break-words font-mono text-xs">{model.model}</p>
+                  <p className="mt-1 text-sm text-text-muted">
+                    {providerLabel(model.provider)} · {model.latencyMs}ms ·{' '}
+                    {model.supportsTools === true ? 'tools' : model.supportsTools === false ? 'no tools' : 'tools unknown'} ·{' '}
+                    {model.contextLength === null ? 'context —' : `${model.contextLength.toLocaleString()} context`} ·{' '}
+                    {formatCostPer1M(model.costPer1MInUsd)}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </Card>
+    </div>
+  );
+
+  const rolesPanel = (
+    <div className="mt-6 space-y-6">
+      <Card
+        title="Role assignment"
+        description="Drag a model onto a role slot, or pick from the dropdown. Fallback order is tried top to bottom."
+        actions={
+          <Button variant="secondary" onClick={() => void handleAutoPick()}>
+            Auto-pick roles
+          </Button>
+        }
+      >
+        {models.length === 0 ? (
+          <EmptyState
+            title="No models yet"
+            description="Save a tested key first — roles need tested models."
+          />
+        ) : (
+          <div className="grid gap-6 md:grid-cols-2">
+            <div>
+              <h3 className="mb-2 text-sm font-medium">Tested models (drag onto a role)</h3>
+              <ul className="space-y-2">
+                {models.map((model) => (
+                  <li
+                    key={`${model.provider}:${model.model}`}
+                    draggable
+                    onDragStart={(event) => {
+                      setDragged({ provider: model.provider, model: model.model });
+                      event.dataTransfer.setData(
+                        'text/plain',
+                        JSON.stringify({ provider: model.provider, model: model.model }),
+                      );
+                    }}
+                    onDragEnd={() => setDragged(null)}
+                    className="cursor-grab rounded-lg border border-border bg-surface-raised p-3 text-sm"
+                  >
+                    <span className="font-mono text-xs">{model.model}</span>
+                    <span className="block text-xs text-text-muted">
+                      {providerLabel(model.provider)} · {model.latencyMs}ms ·{' '}
+                      {model.supportsTools === true ? 'tools' : 'no tools'}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="space-y-4">
+              {ROLE_NAMES.map((role) => {
+                const assigned = rolesByName.get(role);
+                return (
+                  <section
+                    key={role}
+                    aria-label={`${roleLabel(role)} slot`}
+                    onDragOver={(event) => event.preventDefault()}
+                    onDrop={(event) => {
+                      event.preventDefault();
+                      try {
+                        const data = JSON.parse(event.dataTransfer.getData('text/plain')) as {
+                          provider: string;
+                          model: string;
+                        };
+                        void handleAssignRole(role, data.provider, data.model);
+                      } catch {
+                        if (dragged !== null)
+                          void handleAssignRole(role, dragged.provider, dragged.model);
+                      }
+                      setDragged(null);
+                    }}
+                    className="rounded-lg border border-border p-4"
+                  >
+                    <h3 className="text-sm font-medium">{roleLabel(role)}</h3>
+                    <p className="mt-1 text-xs text-text-muted">
+                      {assigned === undefined
+                        ? 'No model assigned yet.'
+                        : `${assigned.provider}: ${assigned.model}`}
+                    </p>
+                    <div className="mt-3">
+                      <Select
+                        label={`Assign ${roleLabel(role)}`}
+                        value={
+                          assigned === undefined ? '' : `${assigned.provider}|||${assigned.model}`
+                        }
+                        placeholder="Choose a model"
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          if (value.length === 0) return;
+                          const [provider, model] = value.split('|||');
+                          if (provider !== undefined && model !== undefined) {
+                            void handleAssignRole(role, provider, model);
+                          }
+                        }}
+                        options={modelOptions}
+                      />
+                    </div>
+                    {assigned !== undefined && (
+                      <div className="mt-3">
+                        <p className="text-xs font-medium text-text-muted">Fallback order</p>
+                        {assigned.fallbacks.length === 0 ? (
+                          <p className="mt-1 text-xs text-text-muted">
+                            No fallbacks yet — add one below.
+                          </p>
+                        ) : (
+                          <ol className="mt-1 space-y-1">
+                            {assigned.fallbacks.map((fallback, index) => (
+                              <li
+                                key={`${fallback.provider}:${fallback.model}`}
+                                className="flex items-center justify-between gap-2 text-xs text-text-muted"
+                              >
+                                <span>
+                                  {index + 1}. {fallback.provider}: {fallback.model}
+                                </span>
+                                <span className="flex gap-1">
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    aria-label={`Move fallback ${fallback.model} up`}
+                                    disabled={index === 0}
+                                    onClick={() => {
+                                      const next = [...assigned.fallbacks];
+                                      const [moved] = next.splice(index, 1);
+                                      if (moved !== undefined) {
+                                        next.splice(index - 1, 0, moved);
+                                        void handleFallbacks(role, next);
+                                      }
+                                    }}
+                                  >
+                                    ↑
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    aria-label={`Move fallback ${fallback.model} down`}
+                                    disabled={index === assigned.fallbacks.length - 1}
+                                    onClick={() => {
+                                      const next = [...assigned.fallbacks];
+                                      const [moved] = next.splice(index, 1);
+                                      if (moved !== undefined) {
+                                        next.splice(index + 1, 0, moved);
+                                        void handleFallbacks(role, next);
+                                      }
+                                    }}
+                                  >
+                                    ↓
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    aria-label={`Remove fallback ${fallback.model}`}
+                                    onClick={() =>
+                                      void handleFallbacks(
+                                        role,
+                                        assigned.fallbacks.filter((_, i) => i !== index),
+                                      )
+                                    }
+                                  >
+                                    ✕
+                                  </Button>
+                                </span>
+                              </li>
+                            ))}
+                          </ol>
+                        )}
+                        <div className="mt-2 flex items-end gap-2">
+                          <Select
+                            label={`Add fallback for ${roleLabel(role)}`}
+                            value={fallbackPick[role] ?? ''}
+                            placeholder="Choose a model"
+                            onChange={(event) =>
+                              setFallbackPick((prev) => ({ ...prev, [role]: event.target.value }))
+                            }
+                            options={modelOptions.filter(
+                              (o) =>
+                                o.value !== `${assigned.provider}|||${assigned.model}` &&
+                                !assigned.fallbacks.some(
+                                  (f) => `${f.provider}|||${f.model}` === o.value,
+                                ),
+                            )}
+                          />
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={(fallbackPick[role] ?? '').length === 0}
+                            onClick={() => {
+                              const value = fallbackPick[role] ?? '';
+                              const [provider, model] = value.split('|||');
+                              if (provider === undefined || model === undefined) return;
+                              void handleFallbacks(role, [
+                                ...assigned.fallbacks,
+                                { provider, model },
+                              ]);
+                              setFallbackPick((prev) => ({ ...prev, [role]: '' }));
+                            }}
+                          >
+                            Add fallback
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+
+  return (
+    <div className="mx-auto w-full max-w-5xl p-6">
+      <h1 className="text-2xl font-semibold">Providers &amp; Keys</h1>
+      <p className="mt-1 text-sm text-text-muted">
+        Paste keys any way you like — Director detects the provider, tests the key and stores it
+        masked. Keys never leave this machine except to their own provider.
+      </p>
+
+      {error !== null && (
+        <p
+          role="alert"
+          className="mt-4 rounded-lg border border-failed bg-surface p-3 text-sm text-failed"
+        >
+          {error}
+        </p>
+      )}
+
+      <div className="mt-6">
+        <Tabs
+          aria-label="Keys sections"
+          value={tab}
+          onChange={setTab}
+          tabs={[
+            { id: 'keys', label: 'Keys', panel: keysPanel },
+            { id: 'models', label: 'Browse models', panel: modelsPanel },
+            { id: 'roles', label: 'Roles', panel: rolesPanel },
+          ]}
+        />
+      </div>
+
+      {loading && (
+        <div className="mt-6 space-y-3" aria-busy="true" aria-label="Loading keys">
+          <Skeleton variant="rect" height={120} />
+          <Skeleton variant="rect" height={120} />
+        </div>
+      )}
+    </div>
+  );
+}

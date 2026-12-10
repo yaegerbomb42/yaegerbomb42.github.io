@@ -1,0 +1,240 @@
+"use client";
+
+import { motion } from "framer-motion";
+import { Users, Layout, MessageSquare, Eye, ShieldCheck, Zap } from "lucide-react";
+import { useEffect, useState } from "react";
+import { db } from "@/lib/firebase/client";
+import { collection, getDocs, doc, getDoc } from "firebase/firestore";
+import { cn } from "@/lib/utils";
+
+type UserStat = {
+  email: string;
+  roadmaps: number;
+  entries: number;
+};
+
+export function AdminDashboard({ onClose }: { onClose: () => void }) {
+  const [stats, setStats] = useState<{
+    views: number;
+    users: UserStat[];
+    totalRoadmaps: number;
+    totalEntries: number;
+  } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [firebaseAvailable, setFirebaseAvailable] = useState(false);
+
+  useEffect(() => {
+    if (!db) {
+      setFirebaseAvailable(false);
+      setLoading(false);
+      return;
+    }
+    setFirebaseAvailable(true);
+
+    async function fetchStats() {
+      try {
+        // Fetch global view count
+        const metaRef = doc(db, "metadata", "site_stats");
+        const metaSnap = await getDoc(metaRef);
+        const views = metaSnap.exists() ? metaSnap.data().views || 0 : 0;
+
+        // Fetch users and their data
+        const usersRef = collection(db, "users");
+        const usersSnap = await getDocs(usersRef);
+        
+        const userStats: UserStat[] = [];
+        let totalRoadmaps = 0;
+        let totalEntries = 0;
+
+        for (const userDoc of usersSnap.docs) {
+          const userData = userDoc.data();
+          const email = userData.email || userDoc.id;
+          
+          // Count roadmaps
+          const roadmapRef = collection(db, "users", userDoc.id, "roadmap_goals");
+          const roadmapSnap = await getDocs(roadmapRef);
+          const roadmapCount = roadmapSnap.docs.length;
+          totalRoadmaps += roadmapCount;
+
+          // Count entries across all roadmaps (approximate by searching first 5 collections)
+          // For a real production app we'd maintain counters, but for this overhaul we'll scan
+          let entryCount = 0;
+          for (const rm of roadmapSnap.docs) {
+            const entriesRef = collection(db, "users", userDoc.id, "roadmap_goals", rm.id, "chats");
+            const entriesSnap = await getDocs(entriesRef);
+            entryCount += entriesSnap.docs.length;
+          }
+          totalEntries += entryCount;
+
+          userStats.push({ email, roadmaps: roadmapCount, entries: entryCount });
+        }
+
+        setStats({ views, users: userStats, totalRoadmaps, totalEntries });
+      } catch (err) {
+        console.error("Failed to fetch admin stats:", err);
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    void fetchStats();
+  }, []);
+
+  if (!firebaseAvailable) {
+    return (
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-xl px-4 py-10"
+        onClick={onClose}
+      >
+        <motion.div
+          initial={{ opacity: 0, scale: 0.9, y: 40 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.9, y: 40 }}
+          className="w-full max-w-md rounded-[2.5rem] border border-[var(--line)] bg-[var(--bg-deep)]/90 p-8 text-center shadow-[0_40px_100px_rgba(0,0,0,0.8)]"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <ShieldCheck className="h-12 w-12 mx-auto mb-4 text-[var(--neon-pink)]" />
+          <h3 className="text-xl font-bold text-[var(--text-primary)] mb-2">Firebase Not Configured</h3>
+          <p className="text-sm text-[var(--text-secondary)] mb-6">
+            Admin dashboard requires Firebase to be configured. Please set up Firebase credentials in your environment.
+          </p>
+          <motion.button
+            whileHover={{ scale: 1.05 }}
+            whileTap={{ scale: 0.95 }}
+            onClick={onClose}
+            className="rounded-2xl px-6 py-3 font-sans text-sm font-bold text-[var(--bg-deep)] bg-gradient-to-r from-[var(--neon-cyan)] to-[var(--neon-purple)]"
+          >
+            Close
+          </motion.button>
+        </motion.div>
+      </motion.div>
+    );
+  }
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-xl px-4 py-10"
+      onClick={onClose}
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.9, y: 40 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.9, y: 40 }}
+        className="w-full max-w-5xl max-h-[90vh] overflow-hidden rounded-[2.5rem] border border-[var(--line)] bg-[var(--bg-deep)]/90 flex flex-col shadow-[0_40px_100px_rgba(0,0,0,0.8)]"
+        onClick={(e) => e.stopPropagation()}
+        style={{
+           boxShadow: "0 40px 100px rgba(0,0,0,0.8), 0 0 80px rgba(131,56,236,0.1) inset"
+        }}
+      >
+        <div className="px-10 py-8 border-b border-[var(--line)] flex items-center justify-between bg-gradient-to-r from-[var(--neon-purple)]/5 to-transparent">
+          <div className="flex items-center gap-4">
+            <div className="h-12 w-12 rounded-2xl bg-[var(--neon-purple)]/20 flex items-center justify-center border border-[var(--neon-purple)]/30">
+              <ShieldCheck className="h-6 w-6 text-[var(--neon-purple)]" />
+            </div>
+            <div>
+              <h2 className="text-2xl font-book font-bold text-white tracking-tight">Mission Control</h2>
+              <p className="text-sm text-[var(--text-secondary)]">Platform-wide telemetry & user analytics</p>
+            </div>
+          </div>
+          <button 
+            onClick={onClose}
+            className="text-[var(--text-secondary)] hover:text-white transition-colors text-sm font-medium uppercase tracking-widest"
+          >
+            Close
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-10 space-y-10 custom-scrollbar">
+          {loading ? (
+            <div className="h-64 flex items-center justify-center">
+              <motion.div
+                animate={{ rotate: 360 }}
+                transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
+                className="text-[var(--neon-cyan)]"
+              >
+                <Zap className="h-8 w-8" />
+              </motion.div>
+            </div>
+          ) : stats ? (
+            <>
+              {/* Summary Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+                <MetricCard icon={<Eye />} label="Site Views" value={stats.views} color="cyan" />
+                <MetricCard icon={<Users />} label="Total Users" value={stats.users.length} color="purple" />
+                <MetricCard icon={<Layout />} label="Roadmaps" value={stats.totalRoadmaps} color="pink" />
+                <MetricCard icon={<MessageSquare />} label="Total Entries" value={stats.totalEntries} color="cyan" />
+              </div>
+
+              {/* Users Table */}
+              <div className="space-y-4">
+                <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                  <Users className="h-5 w-5 text-[var(--neon-purple)]" />
+                  User Registry
+                </h3>
+                <div className="rounded-2xl border border-[var(--line)] bg-[var(--bg-elevated)]/30 overflow-hidden">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-[var(--line)] bg-white/5">
+                        <th className="px-6 py-4 font-bold text-[var(--text-secondary)]">User Email</th>
+                        <th className="px-6 py-4 font-bold text-[var(--text-secondary)]">Roadmaps</th>
+                        <th className="px-6 py-4 font-bold text-[var(--text-secondary)] text-right">Activity Level</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--line)]">
+                      {stats.users.map((u, i) => (
+                        <tr key={i} className="hover:bg-white/5 transition-colors">
+                          <td className="px-6 py-4 font-mono text-[var(--neon-cyan)]">{u.email}</td>
+                          <td className="px-6 py-4 text-white font-medium">{u.roadmaps} categories</td>
+                          <td className="px-6 py-4 text-right">
+                            <span className={cn(
+                              "px-3 py-1 rounded-full text-[10px] font-bold uppercase",
+                              u.entries > 50 ? "bg-emerald-500/10 text-emerald-400" :
+                              u.entries > 10 ? "bg-amber-500/10 text-amber-400" :
+                              "bg-slate-500/10 text-slate-400"
+                            )}>
+                              {u.entries} entries
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="text-center py-10 text-[var(--text-secondary)]">
+              No telemetry data available.
+            </div>
+          )}
+        </div>
+      </motion.div>
+    </motion.div>
+  );
+}
+
+function MetricCard({ icon, label, value, color }: { icon: React.ReactNode; label: string; value: number; color: 'cyan' | 'purple' | 'pink' }) {
+  const colors = {
+    cyan: "text-[var(--neon-cyan)] border-[var(--neon-cyan)]/20 bg-[var(--neon-cyan)]/5",
+    purple: "text-[var(--neon-purple)] border-[var(--neon-purple)]/20 bg-[var(--neon-purple)]/5",
+    pink: "text-[var(--neon-pink)] border-[var(--neon-pink)]/20 bg-[var(--neon-pink)]/5",
+  };
+
+  return (
+    <div className={cn("rounded-3xl border p-6 flex flex-col gap-4", colors[color])}>
+      <div className="h-10 w-10 rounded-xl bg-white/5 flex items-center justify-center opacity-80">
+        {icon}
+      </div>
+      <div>
+        <div className="text-xs uppercase tracking-widest opacity-60 font-medium mb-1">{label}</div>
+        <div className="text-3xl font-book font-bold text-white leading-tight">{value.toLocaleString()}</div>
+      </div>
+    </div>
+  );
+}

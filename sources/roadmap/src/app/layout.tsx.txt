@@ -1,0 +1,99 @@
+import type { Metadata } from "next";
+import { IBM_Plex_Mono, Inter, Outfit } from "next/font/google";
+import "./globals.css";
+import { Providers } from "./providers";
+
+const fontUi = Inter({
+  variable: "--font-ui",
+  subsets: ["latin"],
+  display: "swap",
+});
+
+const fontBook = Outfit({
+  variable: "--font-book",
+  subsets: ["latin"],
+  display: "swap",
+});
+
+const fontCode = IBM_Plex_Mono({
+  variable: "--font-code",
+  subsets: ["latin"],
+  weight: ["400", "500"],
+  display: "swap",
+});
+
+export const metadata: Metadata = {
+  title: "Roadmap.info | Accomplish Your Goals",
+  description: "The ultimate AI-powered roadmap tracker to visualize and achieve your custom objectives. Transform entries into progress with adaptive AI scoring.",
+  keywords: ["AI roadmap", "goal tracking", "productivity AI", "roadmap visualization", "task analysis", "trajectory tracking", "roadmap.info"],
+  authors: [{ name: "Roadmap.info Team" }],
+  openGraph: {
+    title: "Roadmap.info | Accomplish Your Goals",
+    description: "The ultimate AI-powered roadmap tracker to visualize and achieve your custom objectives.",
+    url: "https://roadmap.info",
+    siteName: "Roadmap.info",
+    images: [
+      {
+        url: "/og-image.png",
+        width: 1200,
+        height: 630,
+        alt: "Roadmap.info Dashboard",
+      },
+    ],
+    locale: "en_US",
+    type: "website",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Roadmap.info | Accomplish Your Goals",
+    description: "The ultimate AI-powered roadmap tracker to visualize and achieve your custom objectives.",
+    images: ["/og-image.png"],
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-video-preview": -1,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+    },
+  },
+};
+
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Roadmap.info",
+    "operatingSystem": "Web",
+    "applicationCategory": "ProductivityApplication",
+    "description": "AI-powered roadmap tracker and goal visualization tool.",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  };
+
+  return (
+    <html lang="en" className="h-full">
+      <head>
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+        />
+      </head>
+      <body
+        className={`${fontUi.variable} ${fontBook.variable} ${fontCode.variable} min-h-full antialiased`}
+      >
+        <Providers>{children}</Providers>
+      </body>
+    </html>
+  );
+}

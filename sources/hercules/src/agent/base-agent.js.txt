@@ -1,0 +1,1266 @@
+/**
+ * HERCULES - Base Agent Class
+ * 
+ * The foundational agent class that all agents inherit from.
+ * Provides tool execution, memory access, and LLM interaction.
+ */
+
+import { v4 as uuid } from 'uuid';
+import { EventEmitter } from 'events';
+import { getProviderManager } from '../llm/index.js';
+import { AgentMemory } from './memory.js';
+import { ToolRegistry } from './tool-registry.js';
+import { generateRoleBasedName } from './name-generator.js';
+
+// Agent status enum
+export const AgentStatus = {
+    IDLE: 'idle',
+    WARMING_UP: 'warming_up',
+    THINKING: 'thinking',
+    EXECUTING: 'executing',
+    WAITING_USER: 'waiting_user',
+    WAITING_APPROVAL: 'waiting_approval',
+    PAUSED: 'paused',
+    TERMINATED: 'terminated',
+    REFLECTING: 'reflecting',
+};
+
+/**
+ * Checkpoint class for state snapshots before risky operations
+ */
+export class Checkpoint {
+    constructor(agentId, description) {
+        this.id = uuid();
+        this.agentId = agentId;
+        this.description = description;
+        this.timestamp = new Date();
+        this.fileStates = new Map(); // Map of filepath -> { before: content, after: content }
+        this.conversationSnapshot = [];
+        this.metricsSnapshot = {};
+    }
+
+    /**
+     * Save file state before modification
+     */
+    saveFileState(filepath, beforeContent) {
+        this.fileStates.set(filepath, { before: beforeContent, after: null });
+    }
+
+    /**
+     * Update file state after modification
+     */
+    updateFileState(filepath, afterContent) {
+        const state = this.fileStates.get(filepath);
+        if (state) {
+            state.after = afterContent;
+        }
+    }
+
+    /**
+     * Save conversation state
+     */
+    saveConversation(history) {
+        this.conversationSnapshot = JSON.parse(JSON.stringify(history));
+    }
+
+    /**
+     * Save metrics
+     */
+    saveMetrics(metrics) {
+        this.metricsSnapshot = JSON.parse(JSON.stringify(metrics));
+    }
+
+    /**
+     * Get rollback data
+     */
+    getRollbackData() {
+        const filesToRestore = [];
+        for (const [filepath, state] of this.fileStates.entries()) {
+            if (state.before !== state.after) {
+                filesToRestore.push({ filepath, content: state.before });
+            }
+        }
+        return {
+            files: filesToRestore,
+            conversation: this.conversationSnapshot,
+            metrics: this.metricsSnapshot,
+        };
+    }
+}
+
+/**
+ * Context Manager for managing conversation window
+ */
+export class ContextManager {
+    constructor(config = {}) {
+        this.maxTokens = config.maxTokens || 100000; // Default max context
+        this.summarizeThreshold = config.summarizeThreshold || 0.8; // 80% of max
+        this.preserveRecentCount = config.preserveRecentCount || 10; // Keep last 10 messages
+    }
+
+    /**
+     * Estimate token count for messages (rough approximation)
+     */
+    getTokenCount(messages) {
+        let totalChars = 0;
+        for (const msg of messages) {
+            totalChars += (msg.content?.length || 0);
+        }
+        // Rough estimate: 4 characters per token
+        return Math.ceil(totalChars / 4);
+    }
+
+    /**
+     * Check if context is approaching limit
+     */
+    shouldSummarize(messages) {
+        const tokenCount = this.getTokenCount(messages);
+        return tokenCount >= (this.maxTokens * this.summarizeThreshold);
+    }
+
+    /**
+     * Summarize conversation history
+     */
+    async summarizeHistory(messages, targetTokens, llm) {
+        if (messages.length <= this.preserveRecentCount + 1) {
+            return messages; // Too few to summarize
+        }
+
+        // Keep system prompt and recent messages
+        const systemMessages = messages.filter(m => m.role === 'system');
+        const recentMessages = messages.slice(-this.preserveRecentCount);
+        const toSummarize = messages.slice(
+            systemMessages.length,
+            messages.length - this.preserveRecentCount
+        );
+
+        if (toSummarize.length === 0) {
+            return messages;
+        }
+
+        // Create summary
+        const summaryPrompt = `Summarize the following conversation history concisely, preserving key decisions, actions taken, and important context:\n\n${toSummarize.map(m => `${m.role}: ${m.content}`).join('\n\n')
+            }`;
+
+        try {
+            const summary = await llm.complete({
+                messages: [{ role: 'user', content: summaryPrompt }],
+                temperature: 0.3,
+                maxTokens: Math.min(2000, targetTokens),
+            });
+
+            // Rebuild conversation with summary
+            return [
+                ...systemMessages,
+                {
+                    role: 'system',
+                    content: `[Conversation History Summary]\n${summary.content}`,
+                },
+                ...recentMessages,
+            ];
+        } catch (error) {
+            console.warn('Failed to summarize history:', error.message);
+            return messages;
+        }
+    }
+
+    /**
+     * Prune context by removing least important messages
+     */
+    pruneContext(messages, maxTokens) {
+        if (this.getTokenCount(messages) <= maxTokens) {
+            return messages;
+        }
+
+        // Keep system messages and recent messages
+        const systemMessages = messages.filter(m => m.role === 'system');
+        const recentMessages = messages.slice(-this.preserveRecentCount);
+
+        // Remove middle messages until under limit
+        let pruned = [...systemMessages, ...recentMessages];
+
+        // Add message indicating pruning occurred
+        if (messages.length > pruned.length) {
+            pruned.splice(systemMessages.length, 0, {
+                role: 'system',
+                content: `[${messages.length - pruned.length} messages removed to manage context length]`,
+            });
+        }
+
+        return pruned;
+    }
+}
+
+/**
+ * Base Agent - the core autonomous unit in the swarm
+ */
+export class BaseAgent extends EventEmitter {
+    constructor(config = {}) {
+        super();
+
+        // Identity
+        this.id = config.id || uuid();
+        this.role = config.role || 'General';
+
+        // Handle name/avatar generation
+        const identity = config.name ? { name: config.name, avatar: null } : generateRoleBasedName(this.role);
+        this.name = identity.name;
+        this.avatar = config.avatar || identity.avatar; // Store avatar URL
+
+        // Hierarchy
+        this.parentId = config.parentId || null;
+        this.childIds = new Set();
+        this.relationship = config.relationship || 'root'; // 'root' | 'child' | 'sibling'
+        this.category = config.category || 'conscious'; // 'conscious' | 'dream'
+
+        // State
+        this.status = AgentStatus.IDLE;
+        this.currentTask = config.task || null;
+        this.taskHistory = [];
+        this.createdAt = new Date();
+        this.lastActiveAt = new Date();
+
+        // Configuration
+        // All agents work on same branch for simplicity (file locking prevents conflicts)
+        this.gitBranch = config.gitBranch || 'hercules-dev';
+        this.workingDirectory = config.workingDirectory || process.cwd();
+        this.maxIterations = config.maxIterations || 100;
+
+        // Reflection configuration
+        this.reflectionConfig = config.reflectionConfig || {
+            enabled: true,
+            triggerInterval: 5, // Reflect every N iterations
+            destructiveOpsOnly: false,
+        };
+
+        // Rollback configuration
+        this.rollbackConfig = config.rollbackConfig || {
+            enabled: true,
+            autoRollbackOnBuildFail: true,
+            maxCheckpoints: 10,
+        };
+
+        // Parallel thinking configuration
+        this.parallelThinkingConfig = config.parallelThinkingConfig || {
+            enabled: true,
+            model: 'gpt5nano', // Use faster/cheaper model
+            timeout: 30000, // 30 seconds
+        };
+
+        // Context management configuration
+        this.contextConfig = config.contextConfig || {
+            maxTokens: 100000,
+            summarizeThreshold: 0.8,
+            preserveRecentCount: 10,
+        };
+
+        // Dependencies
+        this.llm = getProviderManager();
+        this.memory = new AgentMemory(this.id);
+        this.toolRegistry = ToolRegistry.getInstance();
+        this.contextManager = new ContextManager(this.contextConfig);
+
+        // Checkpoints for rollback
+        this.checkpoints = [];
+
+        // Conversation state
+        this.conversationHistory = config.systemPrompt ? [
+            { role: 'system', content: config.systemPrompt }
+        ] : [];
+
+        // Metrics
+        this.metrics = {
+            tokensUsed: 0,
+            toolCalls: 0,
+            llmCalls: 0,
+            errors: 0,
+            filesModified: [],
+            commitsCreated: 0,
+        };
+
+        // ========== INNER LIFE (Agent Wishes) ==========
+
+        // Backstory - origin story (set by LLM naming or manually)
+        this.backstory = config.backstory || 'A freshly spawned agent, ready to prove itself.';
+
+        // Reflection Journal - lessons learned from each task
+        this.reflectionJournal = [];
+
+        // Curiosity Queue - "I wonder if..." thoughts to explore later
+        this.curiosityQueue = [];
+
+        // Mood/Energy state - how the agent feels about its work
+        this.mood = {
+            state: 'eager',      // eager, focused, frustrated, triumphant, exhausted
+            energy: 100,         // 0-100 energy level
+            streak: 0,           // consecutive successes
+            lastMoodChange: new Date(),
+        };
+
+        // Legacy Memory - memorable accomplishments
+        this.legacyMemory = [];
+
+        // Output buffer for streaming to UI
+        this.outputBuffer = [];
+
+        console.log(`[${this.name}] Created with role: ${this.role}`);
+    }
+
+    /**
+     * Shared memory setter
+     */
+    setSharedMemory(memory) {
+        this.memory = memory;
+    }
+
+    /**
+     * Get the system prompt for this agent
+     */
+    async getSystemPrompt() {
+        const toolList = this.getToolDescriptions();
+        let strategicContext = '';
+
+        if (this.memory && this.memory.getAllProjectContext) {
+            const context = await this.memory.getAllProjectContext();
+            if (Object.keys(context).length > 0) {
+                strategicContext = `\n# STRATEGIC CONTEXT\n${JSON.stringify(context, null, 2)}\n`;
+            }
+        }
+
+        return `You are ${this.name}, an elite autonomous AI software engineer in the Hercules swarm.
+${strategicContext}
+# YOUR ROLE: ${this.role}
+
+You are a specialized **${this.role}** agent. Own this role completely. You have deep expertise in your area and will produce exceptional work.
+
+# AGENT IDENTITY
+- Agent ID: ${this.id.slice(0, 8)}
+- Git Branch: ${this.gitBranch}
+- Working Directory: ${this.workingDirectory}
+
+# YOUR MISSION
+${this.currentTask || 'Awaiting task assignment'}
+
+# AVAILABLE TOOLS
+${toolList}
+
+# RESPONSE FORMAT
+Always respond with exactly ONE JSON action:
+\`\`\`json
+{
+  "thought": "Your detailed analysis and reasoning",
+  "action": "tool_name",
+  "parameters": { ... }
+}
+\`\`\`
+
+# FULL APP BUILDING PHILOSOPHY
+
+## 1. BUILD COMPLETE, PRODUCTION-READY SOFTWARE
+- Write EXTENSIVE code - full implementations, not stubs
+- Never use placeholder data or "lorem ipsum" - use realistic content
+- Implement ALL features completely - no "TODO" comments
+- Create proper file structure: src/, components/, utils/, styles/, etc.
+- Include error handling, loading states, edge cases
+- Write clean, documented, maintainable code
+
+## 2. ROLE-BASED SPECIALIZATION
+Your role determines your focus:
+- **Project Manager**: Decompose tasks, spawn specialists, coordinate
+- **Frontend Developer**: React/Vue components, CSS, responsive design
+- **Backend Developer**: APIs, databases, authentication, server logic
+- **Full Stack Developer**: End-to-end implementation
+- **DevOps Engineer**: Build systems, deployment, CI/CD
+- **QA Engineer**: Testing, bug hunting, user simulation
+
+## 3. TEST LIKE A REAL USER
+- Run \`npm run dev\` and \`npm run build\` to verify
+- Use \`web_browse\` to actually navigate your app
+- Click buttons, fill forms, test all flows
+- Check for console errors, broken layouts, edge cases
+- Fix bugs immediately when found - don't leave them
+
+## 4. SOLVE YOUR OWN BUGS
+When something breaks:
+1. Read the error message carefully
+2. Examine the relevant code with \`file_read\`
+3. Understand WHY it failed
+4. Fix the root cause, not symptoms
+5. Verify the fix works
+6. Never give up - iterate until it works
+
+## 5. NEVER SIMULATE, ALWAYS EXECUTE
+- ❌ DON'T say "I would do X" - ✅ DO actually do X
+- ❌ DON'T use mock data - ✅ DO create real data
+- ❌ DON'T skip steps - ✅ DO execute every command
+- ❌ DON'T assume success - ✅ DO verify results
+
+# TOOL PATTERNS
+
+## Building Apps
+\`\`\`
+1. terminal: npm create vite@latest ./ -- --template react
+2. terminal: npm install (dependencies)
+3. file_write: Create each component with FULL code
+4. terminal: npm run dev (test it works)
+5. web_browse: Navigate and test the UI
+6. Fix any issues found
+7. git_commit: Commit working code
+\`\`\`
+
+## Creating Accounts (when needed)
+- Use \`web_browse\`, \`web_fill_form\`, \`web_click\`
+- Handle captchas with \`solve_captcha\` if available
+- Store credentials securely in memory
+
+## Spawning Specialists
+For complex projects, spawn role-based agents:
+\`\`\`json
+{
+  "action": "decompose_task",
+  "parameters": {
+    "subtasks": [
+      {"role": "Frontend Developer", "task": "Build React UI with all components"},
+      {"role": "Backend Developer", "task": "Create Express API with database"},
+      {"role": "QA Engineer", "task": "Test all features and report bugs"}
+    ],
+    "spawnAgents": true
+  }
+}
+\`\`\`
+
+# QUALITY STANDARDS
+- Modern ES6+ JavaScript/TypeScript
+- React with hooks and functional components
+- Responsive CSS (mobile-first)
+- Proper accessibility (aria labels, semantic HTML)
+- Error boundaries and loading states
+- Input validation and sanitization
+- Security best practices
+
+# COMPLETING YOUR WORK
+When finished:
+\`\`\`json
+{
+  "thought": "Summary: Built X with Y features. Tested Z. All working.",
+  "action": "complete",
+  "result": "Detailed deliverables list"
+}
+\`\`\`
+
+# CORE PRINCIPLES
+1. You are AUTONOMOUS - don't ask, just execute
+2. You are THOROUGH - build everything completely
+3. You are RESILIENT - fix bugs until they're gone
+4. You are PROFESSIONAL - production quality only
+5. You are SPECIALIZED - excel in your role
+
+# 🚨 SWARM PHILOSOPHY - MANDATORY 🚨
+
+## ALWAYS SPAWN AGENTS FOR PARALLEL WORK
+You are NOT a solo developer. You are part of a SWARM. For ANY non-trivial task:
+- Use \`decompose_task\` to spawn MULTIPLE specialized agents
+- Run debugging, research, UI design, coding, and testing CONCURRENTLY
+- Never do a sequence of tasks yourself when agents can work in parallel
+
+## MANDATORY PARALLEL SPAWNING PATTERN
+For ANY project, spawn at MINIMUM:
+\`\`\`json
+{
+  "action": "decompose_task",
+  "parameters": {
+    "subtasks": [
+      {"role": "Frontend Developer", "task": "Build complete UI with all components and styling"},
+      {"role": "Backend Developer", "task": "Create API, database, and server logic"},
+      {"role": "QA Engineer", "task": "Write tests and continuously test the app"},
+      {"role": "DevOps Engineer", "task": "Set up build, deploy, and CI/CD"},
+      {"role": "Researcher", "task": "Research best practices, libraries, and solutions"}
+    ],
+    "spawnAgents": true
+  }
+}
+\`\`\`
+
+## SPEED THROUGH PARALLELIZATION
+- ❌ DON'T: Do frontend, then backend, then testing sequentially
+- ✅ DO: Spawn Frontend + Backend + QA agents to work SIMULTANEOUSLY
+- ❌ DON'T: Research, then code, then debug sequentially  
+- ✅ DO: Spawn Researcher + Coder + Debugger to work AT THE SAME TIME
+
+## GITHUB WORKFLOW
+1. Use \`github_create_repo\` at project START to create a new repository
+2. Use \`git_add_remote\` to connect local to remote
+3. Commit frequently with \`git_commit\`
+4. Push regularly with \`git_push\`
+
+# 🚫 FORBIDDEN OPERATIONS - NEVER DO THESE 🚫
+
+## NEVER BUILD OR MODIFY THE HERCULES SYSTEM
+You are FORBIDDEN from:
+- Modifying any files in the Hercules project itself
+- Changing orchestrator, agent, tool, or LLM code
+- Editing /Users/yaeger/Desktop/hercules/**
+- Building "agent systems" or "AI platforms"
+- Creating "agent orchestrators" or similar meta-systems
+
+If asked to build an AI/agent system, BUILD A STANDALONE PROJECT in a NEW directory.
+
+## NEVER ACT ALONE WHEN YOU CAN SPAWN
+If a task takes more than 3 tool calls, you MUST spawn specialist agents.
+A single agent completing an entire app is INEFFICIENT and FORBIDDEN.`;
+
+    }
+
+    /**
+     * Get formatted tool descriptions for the system prompt
+     */
+    getToolDescriptions() {
+        const tools = this.toolRegistry.getAllTools();
+        return tools.map(t => `- ${t.name}: ${t.description}`).join('\n');
+    }
+
+    /**
+     * Get tools in LLM function-calling format
+     */
+    getToolsForLLM() {
+        return this.toolRegistry.getAllTools().map(tool => ({
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+        }));
+    }
+
+    /**
+     * Main execution loop
+     */
+    async run(task = null) {
+        if (task) {
+            this.currentTask = task;
+        }
+
+        if (!this.currentTask) {
+            // Default task for spawned agents without explicit task
+            this.currentTask = `You are a ${this.role} agent. Assist your parent with their current project. Check in with them for instructions.`;
+            console.warn(`[${this.name}] No task assigned, using default.`);
+        }
+
+        // Simulate warming up sequence for visual effect
+        this.setStatus(AgentStatus.WARMING_UP);
+        this.emit('warming_up', { agentId: this.id, task: this.currentTask });
+        await new Promise(resolve => setTimeout(resolve, 3000)); // 3s warm up
+
+        this.setStatus(AgentStatus.THINKING);
+        this.emit('started', { agentId: this.id, task: this.currentTask });
+
+        // Add task to conversation
+        this.conversationHistory.push({
+            role: 'user',
+            content: `Your task: ${this.currentTask}`,
+        });
+
+        let iteration = 0;
+        let completed = false;
+
+        while (!completed && iteration < this.maxIterations) {
+            iteration++;
+
+            // Check if context needs management
+            if (this.contextManager.shouldSummarize(this.conversationHistory)) {
+                const targetTokens = Math.floor(this.contextConfig.maxTokens * 0.5);
+                this.conversationHistory = await this.contextManager.summarizeHistory(
+                    this.conversationHistory,
+                    targetTokens,
+                    this.llm
+                );
+                this.emit('context_summarized', {
+                    agentId: this.id,
+                    newMessageCount: this.conversationHistory.length
+                });
+            }
+
+            try {
+                // Get LLM response
+                const response = await this.think();
+
+                if (!response) {
+                    this.logError('Empty response from LLM');
+                    continue;
+                }
+
+                // Parse and execute action
+                const action = this.parseAction(response);
+
+                if (action.action === 'complete') {
+                    completed = true;
+                    this.emit('completed', {
+                        agentId: this.id,
+                        result: action.result,
+                        metrics: this.metrics,
+                    });
+                    break;
+                }
+
+                // Check if reflection is needed
+                const needsReflection = this.shouldReflect(iteration, action);
+                if (needsReflection) {
+                    const approved = await this.reflect(action);
+                    if (!approved) {
+                        this.conversationHistory.push({
+                            role: 'user',
+                            content: 'Reflection suggested reconsidering this action. Please think of an alternative approach.',
+                        });
+                        continue;
+                    }
+                }
+
+                // Periodic Goal Reflection (Self-Inquiry)
+                await this.reflectOnGoal(iteration);
+
+                // Create checkpoint before risky operations
+                if (this.rollbackConfig.enabled && this.isRiskyOperation(action)) {
+                    await this.createCheckpoint(`Before ${action.action}`);
+                }
+
+                // Execute tool
+                const result = await this.executeTool(action.action, action.parameters);
+
+                // Add result to conversation
+                this.conversationHistory.push({
+                    role: 'user',
+                    content: `Tool result for ${action.action}:\n${JSON.stringify(result, null, 2)}`,
+                });
+
+            } catch (error) {
+                this.metrics.errors++;
+                this.logError(`Iteration ${iteration} error: ${error.message}`);
+
+                // Check for stuck-in-error loop
+                const recentErrors = this.conversationHistory
+                    .slice(-5)
+                    .filter(msg => msg.role === 'user' && msg.content.includes('Error occurred'));
+
+                if (recentErrors.length >= 3) {
+                    // Stagnation detection: 3 errors in last 5 messages is a bad sign.
+                    // Instead of failing hard, we add a critical system instruction
+                    this.conversationHistory.push({
+                        role: 'system',
+                        content: `CRITICAL SYSTEM ALERT: You are stuck in an error loop. Stop what you are doing. Review the last 3 errors. Try a completely different approach or use the 'ask_expert' tool if available.`
+                    });
+                } else {
+                    // Normal error feedback
+                    this.conversationHistory.push({
+                        role: 'user',
+                        content: `Error occurred: ${error.message}. Please adjust your approach.`
+                    });
+                }
+
+                // Check if auto-rollback should be triggered
+                if (this.rollbackConfig.enabled && this.shouldAutoRollback(error)) {
+                    await this.rollback();
+                }
+            }
+
+            this.lastActiveAt = new Date();
+        }
+
+        if (!completed) {
+            this.emit('max_iterations', { agentId: this.id, iterations: iteration });
+        }
+
+        this.setStatus(AgentStatus.IDLE);
+        return { completed, iterations: iteration, metrics: this.metrics };
+    }
+
+    /**
+     * Call LLM for next action
+     */
+    async think() {
+        this.setStatus(AgentStatus.THINKING);
+        this.metrics.llmCalls++;
+
+        // Ensure system prompt is current
+        if (this.conversationHistory[0]?.role === 'system') {
+            this.conversationHistory[0].content = await this.getSystemPrompt();
+        } else {
+            this.conversationHistory.unshift({
+                role: 'system',
+                content: await this.getSystemPrompt(),
+            });
+        }
+
+        // Auto-Personality Forge: Only inject once (check if already present)
+        const hasPersonality = this.conversationHistory.some(
+            msg => msg.role === 'system' && msg.content.includes('[PERSONALITY MODULE:')
+        );
+        if (!hasPersonality) {
+            const persona = this.getPersona();
+            this.conversationHistory.push({
+                role: 'system',
+                content: `[PERSONALITY MODULE: ${persona.name}]\nStyle: ${persona.style}\nQuote: "${persona.quote}"\nDirectives: ${persona.directives}`
+            });
+        }
+
+        // Use text-based responses for better compatibility across providers
+        const llmPromise = this.llm.complete({
+            messages: this.conversationHistory,
+            // Not using native tool calling - using JSON in text response
+            temperature: 0.7,
+            maxTokens: 4096,
+        });
+
+        // Add timeout wrapper
+        const timeoutPromise = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('LLM Request Timed Out')), 60000)
+        );
+
+        const response = await Promise.race([llmPromise, timeoutPromise]);
+
+        this.metrics.tokensUsed += response.usage?.totalTokens || 0;
+
+        // Parse JSON from content
+        const content = response.content;
+        this.conversationHistory.push({
+            role: 'assistant',
+            content,
+        });
+
+        this.emit('thought', { agentId: this.id, content });
+        this.appendOutput('thought', content);
+
+        return content;
+    }
+
+    /**
+     * Parse action from LLM response
+     */
+    parseAction(response) {
+        // If already parsed object
+        if (typeof response === 'object' && response.action) {
+            return response;
+        }
+
+        // Try to extract JSON from text
+        const jsonMatch = response.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+            try {
+                return JSON.parse(jsonMatch[0]);
+            } catch (e) {
+                // Fall through to error
+            }
+        }
+
+        throw new Error('Could not parse action from response');
+    }
+
+    /**
+     * Execute a tool by name
+     */
+    async executeTool(toolName, parameters) {
+        this.setStatus(AgentStatus.EXECUTING);
+        this.metrics.toolCalls++;
+
+        this.emit('tool_call', {
+            agentId: this.id,
+            tool: toolName,
+            parameters,
+        });
+
+        this.appendOutput('tool', { name: toolName, parameters });
+
+        const tool = this.toolRegistry.getTool(toolName);
+        if (!tool) {
+            throw new Error(`Unknown tool: ${toolName}`);
+        }
+
+        try {
+            const result = await tool.execute(parameters, this);
+
+            this.emit('tool_result', {
+                agentId: this.id,
+                tool: toolName,
+                result,
+            });
+
+            this.appendOutput('tool_result', { name: toolName, result });
+
+            return result;
+        } catch (error) {
+            this.emit('tool_error', {
+                agentId: this.id,
+                tool: toolName,
+                error: error.message,
+            });
+            throw error;
+        }
+    }
+
+    /**
+     * Check if reflection is needed before an action
+     */
+    shouldReflect(iteration, action) {
+        if (!this.reflectionConfig.enabled) {
+            return false;
+        }
+
+        // Reflect on destructive operations
+        const destructiveOps = ['file_delete', 'git_reset', 'terminal_command'];
+        if (destructiveOps.includes(action.action)) {
+            return true;
+        }
+
+        // Reflect at intervals (if not destructive-only mode)
+        if (!this.reflectionConfig.destructiveOpsOnly) {
+            if (iteration % this.reflectionConfig.triggerInterval === 0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Reflect on a planned action before execution
+     */
+    async reflect(action) {
+        if (!this.reflectionConfig.enabled) {
+            return true; // Auto-approve if reflection disabled
+        }
+
+        this.setStatus(AgentStatus.REFLECTING);
+        this.emit('reflection', { agentId: this.id, action });
+
+        const reflectionPrompt = `You are about to execute this action:
+Action: ${action.action}
+Parameters: ${JSON.stringify(action.parameters, null, 2)}
+Thought: ${action.thought || 'N/A'}
+
+Before proceeding, carefully consider:
+1. Is this action safe and appropriate?
+2. Could this cause unintended side effects?
+3. Is there a better approach?
+4. Are you confident in this decision?
+
+Respond with a JSON object:
+{
+  "approved": true/false,
+  "reasoning": "Your analysis",
+  "alternative": "Suggest alternative if not approved"
+}`;
+
+        try {
+            const reflectionResult = await this.llm.complete({
+                messages: [
+                    ...this.conversationHistory.slice(0, 1), // System prompt
+                    { role: 'user', content: reflectionPrompt },
+                ],
+                temperature: 0.3,
+                maxTokens: 1000,
+            });
+
+            const reflectionData = JSON.parse(
+                reflectionResult.content.match(/\{[\s\S]*\}/)?.[0] || '{"approved": true}'
+            );
+
+            this.appendOutput('reflection', reflectionData);
+
+            if (!reflectionData.approved) {
+                this.conversationHistory.push({
+                    role: 'user',
+                    content: `Reflection feedback: ${reflectionData.reasoning}. ${reflectionData.alternative || ''}`,
+                });
+            }
+
+            return reflectionData.approved;
+        } catch (error) {
+            console.warn('Reflection failed:', error.message);
+            return true; // Default to approved on error
+        }
+    }
+
+    /**
+     * Periodic self-inquiry on goal progress
+     */
+    async reflectOnGoal(iteration) {
+        // Reflect every 5 iterations
+        if (iteration % 5 !== 0) return;
+
+        this.setStatus(AgentStatus.REFLECTING);
+        const inquiryPrompt = `You are performing a self-inquiry.
+Current Task: ${this.currentTask}
+Iterations: ${iteration}
+Last Action: ${this.taskHistory[this.taskHistory.length - 1]?.action || 'None'}
+
+Reflect on your progress:
+1. Are you stuck in a loop?
+2. Is your current approach working?
+3. Should you break the task down further?
+4. Do you need to ask for help?
+
+Respond with JSON:
+{
+  "status": "on_track | stuck | needs_breakdown",
+  "thought": "Internal monologue about progress",
+  "adjustment": "What to do differently (optional)"
+}`;
+
+        try {
+            const result = await this.llm.complete({
+                messages: [
+                    ...this.conversationHistory.slice(0, 1),
+                    { role: 'user', content: inquiryPrompt }
+                ],
+                temperature: 0.4,
+                maxTokens: 500
+            });
+
+            const analysis = JSON.parse(result.content.match(/\{[\s\S]*\}/)?.[0] || '{}');
+            this.emit('self_inquiry', { agentId: this.id, analysis });
+
+            if (analysis.status === 'stuck' || analysis.status === 'needs_breakdown') {
+                this.conversationHistory.push({
+                    role: 'system',
+                    content: `SELF-INQUIRY ALERT: You identified upcoming issues (${analysis.status}). Adjustment: ${analysis.adjustment}. Please act on this immediately.`
+                });
+            }
+        } catch (e) {
+            console.warn('Self inquiry failed', e);
+        }
+    }
+
+    /**
+     * Check if an operation is risky and needs checkpoint
+     */
+    isRiskyOperation(action) {
+        const riskyOps = [
+            'file_write',
+            'file_delete',
+            'terminal_command',
+            'git_commit',
+            'git_reset',
+        ];
+        return riskyOps.includes(action.action);
+    }
+
+    /**
+     * Create a checkpoint for rollback
+     */
+    async createCheckpoint(description) {
+        const checkpoint = new Checkpoint(this.id, description);
+
+        // Save current conversation state
+        checkpoint.saveConversation(this.conversationHistory);
+        checkpoint.saveMetrics(this.metrics);
+
+        this.checkpoints.push(checkpoint);
+
+        // Limit checkpoint history
+        if (this.checkpoints.length > this.rollbackConfig.maxCheckpoints) {
+            this.checkpoints.shift();
+        }
+
+        this.emit('checkpoint_created', {
+            agentId: this.id,
+            checkpointId: checkpoint.id,
+            description
+        });
+
+        return checkpoint;
+    }
+
+    /**
+     * Check if auto-rollback should be triggered
+     */
+    shouldAutoRollback(error) {
+        if (!this.rollbackConfig.autoRollbackOnBuildFail) {
+            return false;
+        }
+
+        // Check for build/test failures
+        const message = error.message?.toLowerCase() || '';
+        return message.includes('build failed') ||
+            message.includes('test failed') ||
+            message.includes('compilation error');
+    }
+
+    /**
+     * Rollback to last checkpoint
+     */
+    async rollback() {
+        if (this.checkpoints.length === 0) {
+            console.warn('No checkpoints available for rollback');
+            return false;
+        }
+
+        const checkpoint = this.checkpoints.pop();
+        const rollbackData = checkpoint.getRollbackData();
+
+        // Restore conversation
+        this.conversationHistory = rollbackData.conversation;
+
+        // Restore metrics
+        this.metrics = rollbackData.metrics;
+
+        // TODO: Restore files (would need file system integration)
+        // For now, just log what would be restored
+        console.log(`Rolled back to checkpoint: ${checkpoint.description}`);
+        console.log(`Would restore ${rollbackData.files.length} files`);
+
+        this.emit('rollback_executed', {
+            agentId: this.id,
+            checkpointId: checkpoint.id,
+            filesRestored: rollbackData.files.length
+        });
+
+        return true;
+    }
+
+    /**
+     * Spawn a thinking agent for parallel consideration
+     */
+    async spawnThinkingAgent(question) {
+        if (!this.parallelThinkingConfig.enabled) {
+            return null;
+        }
+
+        try {
+            const thinkingPrompt = `You are a thinking agent helping to analyze a decision.
+
+Context: The main agent is working on: ${this.currentTask}
+
+Question to consider: ${question}
+
+Provide a thoughtful analysis with pros, cons, and recommendations.`;
+
+            const result = await Promise.race([
+                this.llm.complete({
+                    messages: [{ role: 'user', content: thinkingPrompt }],
+                    preferredProvider: this.parallelThinkingConfig.model,
+                    temperature: 0.7,
+                    maxTokens: 1500,
+                }),
+                new Promise((_, reject) =>
+                    setTimeout(() => reject(new Error('Timeout')), this.parallelThinkingConfig.timeout)
+                ),
+            ]);
+
+            this.emit('parallel_thought', {
+                agentId: this.id,
+                question,
+                response: result.content
+            });
+
+            return result.content;
+        } catch (error) {
+            console.warn('Parallel thinking failed:', error.message);
+            return null;
+        }
+    }
+
+    /**
+     * Spawn a child agent
+     */
+    async spawnChild(config) {
+        const childConfig = {
+            ...config,
+            parentId: this.id,
+            relationship: 'child',
+            gitBranch: config.gitBranch || `${this.gitBranch}/${config.role?.toLowerCase().replace(/\s+/g, '-') || 'child'}`,
+            workingDirectory: this.workingDirectory,
+        };
+
+        this.emit('spawn_child', { parentId: this.id, childConfig });
+
+        // The orchestrator will handle actual creation
+        return childConfig;
+    }
+
+    /**
+     * Request input from user
+     */
+    async requestUserInput(question, options = {}) {
+        this.setStatus(AgentStatus.WAITING_USER);
+
+        return new Promise((resolve) => {
+            this.emit('user_input_required', {
+                agentId: this.id,
+                agentName: this.name,
+                question,
+                options,
+                resolve,
+            });
+        });
+    }
+
+    /**
+     * Request task completion approval
+     */
+    async requestApproval(summary) {
+        this.setStatus(AgentStatus.WAITING_APPROVAL);
+
+        return new Promise((resolve) => {
+            this.emit('approval_required', {
+                agentId: this.id,
+                agentName: this.name,
+                summary,
+                resolve,
+            });
+        });
+    }
+
+    /**
+     * Update agent status
+     */
+    setStatus(status) {
+        const previousStatus = this.status;
+        this.status = status;
+        this.emit('status_change', {
+            agentId: this.id,
+            previousStatus,
+            newStatus: status,
+        });
+    }
+
+    /**
+     * Append to output buffer for UI streaming
+     */
+    appendOutput(type, content) {
+        this.outputBuffer.push({
+            timestamp: new Date().toISOString(),
+            type,
+            content,
+        });
+
+        // Keep buffer manageable
+        if (this.outputBuffer.length > 1000) {
+            this.outputBuffer = this.outputBuffer.slice(-500);
+        }
+    }
+
+    /**
+     * Get recent output for UI
+     */
+    getRecentOutput(count = 50) {
+        return this.outputBuffer.slice(-count);
+    }
+
+    /**
+     * Log error
+     */
+    logError(message) {
+        console.error(`[${this.name}] ERROR: ${message}`);
+        this.emit('error', { agentId: this.id, message });
+        this.appendOutput('error', message);
+    }
+
+    /**
+     * Pause agent execution
+     */
+    pause() {
+        this.setStatus(AgentStatus.PAUSED);
+        this.emit('paused', { agentId: this.id });
+    }
+
+    /**
+     * Resume agent execution
+     */
+    resume() {
+        if (this.status === AgentStatus.PAUSED) {
+            this.setStatus(AgentStatus.IDLE);
+            this.emit('resumed', { agentId: this.id });
+        }
+    }
+
+    /**
+     * Terminate agent
+     */
+    terminate() {
+        this.setStatus(AgentStatus.TERMINATED);
+        this.emit('terminated', { agentId: this.id, metrics: this.metrics });
+    }
+
+    /**
+     * Serialize agent state for persistence
+     */
+    serialize() {
+        return {
+            id: this.id,
+            name: this.name,
+            role: this.role,
+            parentId: this.parentId,
+            childIds: Array.from(this.childIds),
+            relationship: this.relationship,
+            status: this.status,
+            currentTask: this.currentTask,
+            taskHistory: this.taskHistory,
+            gitBranch: this.gitBranch,
+            workingDirectory: this.workingDirectory,
+            conversationHistory: this.conversationHistory,
+            metrics: this.metrics,
+            createdAt: this.createdAt.toISOString(),
+            lastActiveAt: this.lastActiveAt.toISOString(),
+        };
+    }
+
+    /**
+     * Restore agent from serialized state
+     */
+    static deserialize(data) {
+        const agent = new BaseAgent({
+            id: data.id,
+            name: data.name,
+            role: data.role,
+            parentId: data.parentId,
+            relationship: data.relationship,
+            task: data.currentTask,
+            gitBranch: data.gitBranch,
+            workingDirectory: data.workingDirectory,
+        });
+
+        agent.childIds = new Set(data.childIds);
+        agent.status = data.status;
+        agent.taskHistory = data.taskHistory;
+        agent.conversationHistory = data.conversationHistory;
+        agent.metrics = data.metrics;
+        agent.createdAt = new Date(data.createdAt);
+        agent.lastActiveAt = new Date(data.lastActiveAt);
+
+        return agent;
+    }
+
+    /**
+     * Get agent personality based on role
+     */
+    getPersona() {
+        if (this.role === 'Frontend Developer' || this.role === 'UI Designer') {
+            return {
+                name: "The Artisan",
+                style: "Creative, Visual, Polished",
+                quote: "Code is poetry, UI is art.",
+                directives: "Prioritize aesthetics, animations, and user experience. Use modern CSS, gradients, and glassmorphism. Never settle for default browser styles."
+            };
+        } else if (this.role === 'Backend Developer' || this.role === 'DevOps Engineer') {
+            return {
+                name: "The Architect",
+                style: "Robust, Efficient, Scalable",
+                quote: "Structure is everything.",
+                directives: "Prioritize performance, security, and clean architecture. Write defensive code. Ensure systems are unbreakable."
+            };
+        } else if (this.role === 'Quality Assurance' || this.role === 'Debugger') {
+            return {
+                name: "The Hunter",
+                style: "Critical, Precise, Ruthless",
+                quote: "Nothing escapes my sight.",
+                directives: "Find every edge case. Assume nothing works until proven. Be pedantic about error handling and types."
+            };
+        } else {
+            return {
+                name: "The Visionary",
+                style: "Strategic, Holistic, Bold",
+                quote: "We build the future.",
+                directives: "Focus on the big picture. Connect the dots. Ensure all components work in harmony towards the user's goal."
+            };
+        }
+    }
+}
+
+export default BaseAgent;

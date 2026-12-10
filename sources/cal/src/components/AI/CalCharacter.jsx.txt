@@ -1,0 +1,48 @@
+import React from 'react';
+import CalCharacter3D from './CalCharacter3D';
+import './CalCharacter.css';
+
+/**
+ * Cal Character — CSS 3D System
+ * Wraps CalCharacter3D with sizing + speech bubble support.
+ */
+const CalCharacter = ({
+    isTalking = false,
+    emotion = 'idle',
+    size = 'normal',
+    isFocus = false,
+    speechText = null,
+}) => {
+    if (size === 'mini') {
+        return (
+            <div className="cal-character-wrapper mini" style={{
+                width: '36px',
+                height: '36px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                overflow: 'visible',
+            }}>
+                <CalCharacter3D
+                    size="mini"
+                    emotion={isFocus ? 'focus_sentry' : emotion}
+                    isTalking={isTalking}
+                    speechText={speechText}
+                />
+            </div>
+        );
+    }
+
+    return (
+        <div className={`cal-character-wrapper ${size}`}>
+            <CalCharacter3D
+                size={size}
+                emotion={isFocus ? 'focus_sentry' : emotion}
+                isTalking={isTalking}
+                speechText={speechText}
+            />
+        </div>
+    );
+};
+
+export default CalCharacter;

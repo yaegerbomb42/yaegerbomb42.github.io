@@ -1,0 +1,22 @@
+# EVERGROVE Architecture & Design Decisions (ADR)
+
+## DECISION-001: Technology Stack Selection (Web-First Vertical Slice)
+- **Context**: §14 specifies default stack for browser or desktop via web.
+- **Options**:
+  1. TypeScript + Three.js + Rapier3D (WASM) + Vite + Vitest.
+  2. Godot 4 / C# native engine.
+  3. Unity URP.
+- **Decision**: **Option 1 (TypeScript + Three.js + Rapier3D + Vite)**.
+- **Rationale**:
+  - Seamlessly integrates with the existing monorepo build pipeline and GitHub Pages Hub (`yaegerbomb42.github.io`).
+  - Zero-install instant playability in any browser.
+  - Rapier3D WASM provides deterministic 60Hz physics, and Vitest runs headless bot simulations in milliseconds.
+
+## DECISION-002: Deterministic Noise and PRNG Engine
+- **Context**: §14.3 requires integer hashing and avoidance of `Math.random()` to ensure cross-browser determinism.
+- **Decision**: Implement a pure TypeScript **PCG32** PRNG and simplex gradient table with quantized lookup tables.
+- **Consequences**: Guaranteed golden CRC32 reproducibility for seeds `1`, `42`, and `0xDEADBEEF`.
+
+## DECISION-003: Terrain Model (Hybrid Heightfield & Cave Masking)
+- **Context**: Reconciling the `dig` verb with 3D caves (§4).
+- **Decision**: Primary 64m chunks generate 65×65 heightfield vertices. Player edits are recorded as an `int8` delta grid (5cm precision). Caves generate via modular kit/SDF with collar entrance meshes.

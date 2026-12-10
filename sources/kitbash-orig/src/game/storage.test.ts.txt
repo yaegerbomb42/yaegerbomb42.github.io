@@ -1,0 +1,300 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  AUTOSAVE_BACKOFF_MS, LEGACY_WORLDS_KEY, MAX_WORLDS, THUMB_KEY_PREFIX, WORLDS_INDEX_KEY, WORLD_KEY_PREFIX,
+  buildExport, classifyStorageError, createWorld, deleteWorld, ensureStorage, importWorlds,
+  isQuotaExceededError, listWorlds, loadWorld, measureUsage, parseExport, readLegacyWorlds, rebuildIndex,
+  retryDecision, saveWorld, updateWorldCamera,
+  type StorageLike, type StoredWorld,
+} from "./storage";
+
+const THUMB = "data:image/jpeg;base64,AAAA";
+
+function quotaError(): Error {
+  const err = new Error("The quota has been exceeded.");
+  err.name = "QuotaExceededError";
+  return err;
+}
+
+class FakeStorage implements StorageLike {
+  private map = new Map<string, string>();
+  quota = Number.POSITIVE_INFINITY;
+  failWrite: ((key: string) => boolean) | null = null;
+
+  get length(): number {
+    return this.map.size;
+  }
+
+  key(index: number): string | null {
+    return Array.from(this.map.keys())[index] ?? null;
+  }
+
+  getItem(key: string): string | null {
+    return this.map.get(key) ?? null;
+  }
+
+  setItem(key: string, value: string): void {
+    if (this.failWrite?.(key)) throw quotaError();
+    const previous = this.map.get(key) ?? "";
+    const next = this.bytes() - (key.length + previous.length) * 2 + (key.length + value.length) * 2;
+    if (next > this.quota) throw quotaError();
+    this.map.set(key, value);
+  }
+
+  removeItem(key: string): void {
+    this.map.delete(key);
+  }
+
+  bytes(): number {
+    let used = 0;
+    for (const [key, value] of this.map) used += (key.length + value.length) * 2;
+    return used;
+  }
+}
+
+function makeWorld(overrides: Partial<StoredWorld> = {}): StoredWorld {
+  return {
+    id: "w1",
+    name: "Test plot",
+    env: "meadow",
+    objects: [
+      { id: "o1", prefab: "block", p: [0, 0, 0], q: [0, 0, 0, 1], s: [1, 1, 1] },
+      { id: "o2", prefab: "pine", p: [2, 0, 1], q: [0, 0, 0, 1], s: [1, 1, 1], c: "#3d7dca", seed: 4 },
+    ],
+    camera: { t: [0, 1, 0], yaw: 0.6, pitch: 0.45, dist: 30 },
+    updatedAt: "2026-01-02T03:04:05.000Z",
+    thumb: null,
+    ...overrides,
+  };
+}
+
+test("classifies quota and storage failures explicitly", () => {
+  assert.equal(isQuotaExceededError(quotaError()), true);
+  assert.equal(isQuotaExceededError({ name: "QuotaExceededError" }), true);
+  assert.equal(isQuotaExceededError({ code: 22 }), true);
+  assert.equal(isQuotaExceededError(new Error("quota hit")), true);
+  assert.equal(isQuotaExceededError(new Error("other")), false);
+  assert.equal(classifyStorageError(quotaError()), "quota");
+  assert.equal(classifyStorageError({ name: "SecurityError" }), "unavailable");
+  assert.equal(classifyStorageError(new Error("boom")), "unknown");
+});
+
+test("quota halts autosave at once and other failures back off a bounded number of times", () => {
+  const quota = retryDecision("quota", 0);
+  assert.deepEqual(quota, { halt: true, delayMs: null, state: "full" });
+
+  // Simulate the editor's retry loop: it must terminate rather than reschedule forever.
+  let attempts = 0;
+  let hops = 0;
+  for (;;) {
+    const decision = retryDecision("unknown", attempts);
+    hops += 1;
+    if (decision.halt) {
+      assert.equal(decision.delayMs, null);
+      assert.equal(decision.state, "error");
+      break;
+    }
+    assert.equal(decision.delayMs, AUTOSAVE_BACKOFF_MS[attempts]);
+    attempts += 1;
+    assert.ok(hops < 20, "retry loop must be bounded");
+  }
+  assert.equal(hops, AUTOSAVE_BACKOFF_MS.length + 1);
+});
+
+test("a simulated quota throw surfaces as storage-full instead of a rescheduled save", () => {
+  const storage = new FakeStorage();
+  assert.equal(ensureStorage(storage).ok, true);
+  storage.quota = 500; // smaller than one world body
+
+  const result = saveWorld(makeWorld(), {}, storage);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.code, "quota");
+    assert.match(result.message, /storage is full/i);
+    const decision = retryDecision(result.code, 0);
+    assert.equal(decision.halt, true);
+    assert.equal(decision.state, "full");
+    assert.equal(decision.delayMs, null);
+  }
+});
+
+test("saving drops the thumbnail first when only the thumbnail no longer fits", () => {
+  const storage = new FakeStorage();
+  ensureStorage(storage);
+  const first = saveWorld(makeWorld({ thumb: THUMB }), { thumb: THUMB }, storage);
+  assert.equal(first.ok, true);
+  assert.equal(loadWorld("w1", storage)?.thumb, THUMB);
+
+  // Tight quota: the old thumbnail must give way to the new world body.
+  storage.quota = storage.bytes() - 80;
+  const second = saveWorld(makeWorld({ name: "Still saveable" }), { thumb: undefined }, storage);
+  assert.equal(second.ok, true);
+  if (second.ok) assert.equal(second.thumbStored, false);
+  assert.equal(loadWorld("w1", storage)?.name, "Still saveable");
+});
+
+test("migrates kitbash.worlds.v1 into per-world keys with no data loss", () => {
+  const storage = new FakeStorage();
+  const first = makeWorld();
+  const second = makeWorld({
+    id: "w2",
+    name: "Second plot",
+    env: "night",
+    objects: [{ id: "a1", prefab: "rock", p: [1, 2, 3], q: [0, 0, 0, 1], s: [2, 2, 2] }],
+    camera: { t: [4, 5, 6], yaw: 1.1, pitch: 0.7, dist: 44 },
+    thumb: THUMB,
+    updatedAt: "2025-12-31T00:00:00.000Z",
+  });
+  storage.setItem(LEGACY_WORLDS_KEY, JSON.stringify([first, second]));
+
+  const result = ensureStorage(storage);
+  assert.equal(result.ok, true);
+  assert.equal(result.migrated, 2);
+  assert.equal(storage.getItem(LEGACY_WORLDS_KEY), null);
+  assert.ok(storage.getItem(`${WORLD_KEY_PREFIX}w1`));
+  assert.ok(storage.getItem(`${WORLD_KEY_PREFIX}w2`));
+  assert.equal(storage.getItem(`${THUMB_KEY_PREFIX}w2`), THUMB);
+
+  const listed = listWorlds(storage);
+  assert.equal(listed.ok, true);
+  if (listed.ok) {
+    assert.equal(listed.worlds.length, 2);
+    assert.deepEqual(listed.worlds.map((w) => w.id), ["w1", "w2"]);
+    assert.equal(listed.usage.worldCount, 2);
+  }
+
+  assert.deepEqual(loadWorld("w1", storage), first);
+  assert.deepEqual(loadWorld("w2", storage), second);
+});
+
+test("failed migration leaves the original v1 blob untouched", () => {
+  const storage = new FakeStorage();
+  const original = JSON.stringify([makeWorld(), makeWorld({ id: "w2", name: "Keep me" })]);
+  storage.setItem(LEGACY_WORLDS_KEY, original);
+  storage.failWrite = (key) => key.startsWith(WORLD_KEY_PREFIX);
+
+  const result = ensureStorage(storage);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "quota");
+  assert.equal(storage.getItem(LEGACY_WORLDS_KEY), original);
+  assert.deepEqual(readLegacyWorlds(storage).map((w) => w.id), ["w1", "w2"]);
+  assert.equal(listWorlds(storage).ok, true);
+});
+
+test("export then import round-trips worlds and thumbnails", () => {
+  const source = new FakeStorage();
+  ensureStorage(source);
+  const world = makeWorld({ thumb: THUMB });
+  assert.equal(saveWorld(world, { thumb: THUMB, updatedAt: world.updatedAt }, source).ok, true);
+
+  const exported = buildExport(["w1"], source);
+  assert.equal(exported.ok, true);
+  if (!exported.ok) return;
+  assert.equal(exported.count, 1);
+
+  const parsed = parseExport(exported.json);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) assert.deepEqual(parsed.worlds[0], world);
+
+  const destination = new FakeStorage();
+  ensureStorage(destination);
+  const imported = importWorlds(exported.json, destination);
+  assert.equal(imported.ok, true);
+  if (imported.ok) {
+    assert.equal(imported.imported, 1);
+    assert.equal(imported.skipped, 0);
+  }
+  assert.deepEqual(loadWorld("w1", destination), world);
+});
+
+test("import accepts a bare array and gives colliding ids fresh copies", () => {
+  const storage = new FakeStorage();
+  ensureStorage(storage);
+  saveWorld(makeWorld({ name: "Existing" }), {}, storage);
+
+  const incoming = JSON.stringify([makeWorld({ name: "Imported copy", objects: [] })]);
+  const result = importWorlds(incoming, storage);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.imported, 1);
+  assert.notEqual(result.ids[0], "w1");
+  assert.equal(loadWorld("w1", storage)?.name, "Existing");
+
+  const listed = listWorlds(storage);
+  assert.equal(listed.ok, true);
+  if (listed.ok) assert.equal(listed.worlds.length, 2);
+});
+
+test("import rejects files that are not Kitbash worlds", () => {
+  const result = parseExport("{\"hello\":1}");
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.code, "corrupt");
+  assert.equal(parseExport("not json").ok, false);
+  assert.equal(importWorlds("{}", new FakeStorage()).ok, false);
+});
+
+test("deleting a world removes its body, thumbnail and index entry", () => {
+  const storage = new FakeStorage();
+  ensureStorage(storage);
+  saveWorld(makeWorld({ thumb: THUMB }), { thumb: THUMB }, storage);
+  saveWorld(makeWorld({ id: "w2", name: "Other" }), {}, storage);
+
+  assert.equal(deleteWorld("w1", storage).ok, true);
+  assert.equal(storage.getItem(`${WORLD_KEY_PREFIX}w1`), null);
+  assert.equal(storage.getItem(`${THUMB_KEY_PREFIX}w1`), null);
+  assert.equal(loadWorld("w1", storage), null);
+  const listed = listWorlds(storage);
+  assert.equal(listed.ok, true);
+  if (listed.ok) assert.deepEqual(listed.worlds.map((w) => w.id), ["w2"]);
+});
+
+test("the world-count cap is enforced with a clear failure", () => {
+  const storage = new FakeStorage();
+  const metas = Array.from({ length: MAX_WORLDS }, (_, i) => ({
+    id: `w${i}`, name: `World ${i}`, env: "meadow", count: 0, updatedAt: "2026-01-01T00:00:00.000Z", hasThumb: false,
+  }));
+  storage.setItem(WORLDS_INDEX_KEY, JSON.stringify(metas));
+
+  const created = createWorld({ name: "One too many" }, storage);
+  assert.equal(created.ok, false);
+  if (!created.ok) {
+    assert.equal(created.code, "world_limit");
+    assert.match(created.message, /limit/i);
+  }
+});
+
+test("usage meter reports pressure and world count", () => {
+  const storage = new FakeStorage();
+  ensureStorage(storage);
+  // ~8.2 MB used against a 10 MB quota leaves room above the 64 KB full guard.
+  storage.setItem("filler", "a".repeat(4_100_000));
+  const warned = measureUsage(storage, 10_000_000);
+  assert.equal(warned.level, "warning");
+  assert.ok(warned.usedBytes > 8_000_000);
+
+  const full = measureUsage(storage, 100);
+  assert.equal(full.level, "full");
+  assert.ok(full.ratio > 1);
+});
+
+test("camera updates persist without touching the world data", () => {
+  const storage = new FakeStorage();
+  ensureStorage(storage);
+  saveWorld(makeWorld(), {}, storage);
+  const camera = { t: [9, 8, 7] as [number, number, number], yaw: 2, pitch: 0.9, dist: 55 };
+  assert.equal(updateWorldCamera("w1", camera, storage).ok, true);
+  const loaded = loadWorld("w1", storage);
+  assert.deepEqual(loaded?.camera, camera);
+  assert.equal(loaded?.objects.length, 2);
+});
+
+test("the index can be rebuilt from per-world keys", () => {
+  const storage = new FakeStorage();
+  ensureStorage(storage);
+  saveWorld(makeWorld(), {}, storage);
+  storage.removeItem(WORLDS_INDEX_KEY);
+
+  const rebuilt = rebuildIndex(storage);
+  assert.equal(rebuilt?.length, 1);
+  assert.equal(listWorlds(storage).ok, true);
+});

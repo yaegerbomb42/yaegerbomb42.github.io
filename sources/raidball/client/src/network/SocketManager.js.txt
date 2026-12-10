@@ -1,0 +1,72 @@
+import { io } from 'socket.io-client';
+
+export class SocketManager {
+    constructor(url = null) {
+        this.url = url || (import.meta.env?.VITE_SOCKET_URL || (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' ? window.location.origin : 'https://147-224-158-118.sslip.io'));
+        this.socket = null;
+        this.handlers = new Map();
+        this.roomId = null;
+        this.connected = false;
+    }
+
+    connect() {
+        if (this.socket) return this;
+        this.socket = io(this.url, { transports: ['websocket', 'polling'], reconnectionAttempts: 8 });
+        this.socket.on('connect', () => {
+            this.connected = true;
+            if (this.roomId) this.joinRoom(this.roomId, this.faction);
+            this._emitLocal('connected');
+        });
+        this.socket.on('disconnect', () => {
+            this.connected = false;
+            this._emitLocal('disconnected');
+        });
+        for (const [event, fns] of this.handlers) {
+            for (const fn of fns) this.socket.on(event, fn);
+        }
+        return this;
+    }
+
+    on(event, fn) {
+        if (!this.handlers.has(event)) this.handlers.set(event, []);
+        this.handlers.get(event).push(fn);
+        if (this.socket) this.socket.on(event, fn);
+        return this;
+    }
+
+    _emitLocal(event, data) {
+        const fns = this.handlers.get(event) || [];
+        for (const fn of fns) fn(data);
+    }
+
+    joinRoom(roomId, faction = 'Attacker') {
+        this.roomId = roomId;
+        this.faction = faction;
+        if (this.socket && this.connected) {
+            this.socket.emit('join_match', { roomId, faction });
+        }
+    }
+
+    launchBall(impulse, position) {
+        if (!this.socket) return;
+        this.socket.emit('launch_ball', { roomId: this.roomId, impulse, position });
+    }
+
+    placeSpiritTrap(trapId, position) {
+        if (!this.socket) return;
+        this.socket.emit('place_spirit_trap', { roomId: this.roomId, trapId, position });
+    }
+
+    sendEmote(emoteKey) {
+        if (!this.socket) return;
+        this.socket.emit('emote', { roomId: this.roomId, emote: emoteKey });
+    }
+
+    disconnect() {
+        if (this.socket) this.socket.disconnect();
+        this.socket = null;
+        this.connected = false;
+    }
+}
+
+export const socketManager = new SocketManager();

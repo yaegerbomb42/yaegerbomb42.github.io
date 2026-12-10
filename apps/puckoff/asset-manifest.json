@@ -1,13 +1,13 @@
 {
   "files": {
-    "main.css": "/apps/puckoff/static/css/main.f0f670cd.css",
-    "main.js": "/apps/puckoff/static/js/main.e556a36c.js",
-    "index.html": "/apps/puckoff/index.html",
-    "main.f0f670cd.css.map": "/apps/puckoff/static/css/main.f0f670cd.css.map",
-    "main.e556a36c.js.map": "/apps/puckoff/static/js/main.e556a36c.js.map"
+    "main.css": "./static/css/main.f0f670cd.css",
+    "main.js": "./static/js/main.34875941.js",
+    "index.html": "./index.html",
+    "main.f0f670cd.css.map": "./static/css/main.f0f670cd.css.map",
+    "main.34875941.js.map": "./static/js/main.34875941.js.map"
   },
   "entrypoints": [
     "static/css/main.f0f670cd.css",
-    "static/js/main.e556a36c.js"
+    "static/js/main.34875941.js"
   ]
 }

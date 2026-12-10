@@ -1,0 +1,96 @@
+import { NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+import { getServerSession } from "next-auth";
+
+export async function POST(req: Request) {
+  try {
+    const body = await req.json();
+    const { videoId, category, source, watchTimeSec, skipped, title, thumb } = body;
+
+    // Get Auth and Anon Identifiers
+    const session = await getServerSession();
+    const cookieHeader = req.headers.get('cookie') || '';
+    const cookies = new Map(cookieHeader.split(';').map(c => {
+      const parts = c.trim().split('=');
+      return [parts[0], parts[1]];
+    }));
+
+    const anonSessionId = cookies.get('loop_session_id') || 'unknown';
+    const userId = session?.user?.email ? await prisma.user.findUnique({ where: { email: session.user.email } }).then(u => u?.id) : null;
+
+    // Extract Headers passed by middleware
+    const ipAddress = req.headers.get('x-loop-ip') || '127.0.0.1';
+    const country = req.headers.get('x-loop-country') || 'Unknown';
+    const city = req.headers.get('x-loop-city') || 'Unknown';
+    const userAgent = req.headers.get('user-agent') || 'Unknown';
+    const referrer = req.headers.get('referer') || 'Direct';
+
+    // Simple device detection
+    let deviceType = 'Desktop';
+    if (/Mobi|Android/i.test(userAgent)) deviceType = 'Mobile';
+    if (/Tablet|iPad/i.test(userAgent)) deviceType = 'Tablet';
+
+    // 1. Maintain AppSession
+    const appSession = await prisma.appSession.upsert({
+      where: { id: anonSessionId },
+      update: {
+        lastActive: new Date(),
+        userId: userId || undefined, // Attach User if they logged in mid-session
+      },
+      create: {
+        id: anonSessionId,
+        userId: userId || undefined,
+        ipAddress,
+        country,
+        city,
+        deviceType,
+        userAgent: userAgent.substring(0, 190),
+        referrer: referrer.substring(0, 190),
+      }
+    });
+
+    // 2. Maintain Global VideoNode for Virality Graph
+    if (videoId) {
+      // Find what the last video was for the graph edge tracking
+      const lastInteraction = await prisma.interaction.findFirst({
+        where: { appSessionId: appSession.id },
+        orderBy: { timestamp: 'desc' },
+      });
+
+      await prisma.videoNode.upsert({
+        where: { id: videoId },
+        update: {
+          totalViews: { increment: 1 },
+          totalWatchT: { increment: watchTimeSec || 0 },
+          lastReferrerId: lastInteraction ? lastInteraction.videoId : undefined
+        },
+        create: {
+          id: videoId,
+          title: title ? title.substring(0, 190) : "Unknown",
+          thumbnail: thumb || null,
+          category: category || "Unknown",
+          source: source || "Unknown",
+          totalViews: 1,
+          totalWatchT: watchTimeSec || 0,
+          lastReferrerId: lastInteraction ? lastInteraction.videoId : null
+        }
+      });
+
+      // 3. Log Interaction
+      await prisma.interaction.create({
+        data: {
+          appSessionId: appSession.id,
+          videoId,
+          videoCategory: category || "Unknown",
+          watchTimeSec: watchTimeSec || 0,
+          skipped: skipped || false,
+        }
+      });
+    }
+
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    console.error("Tracking Error:", error);
+    return NextResponse.json({ error: "Failed to track interaction" }, { status: 500 });
+  }
+}

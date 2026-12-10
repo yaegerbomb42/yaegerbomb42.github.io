@@ -1,0 +1,58 @@
+import { useEffect } from 'react'
+import { useMyAIStore } from './store/useMyAIStore'
+import { NeuralBackground } from './components/NeuralBackground'
+import { HeaderBar } from './components/HeaderBar'
+import { ChatPanel } from './components/ChatPanel'
+import { SidePanel } from './components/SidePanel'
+import { ContributePanel } from './components/ContributePanel'
+import { Toasts } from './components/Toasts'
+
+export default function App() {
+  const theme = useMyAIStore((s) => s.theme)
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', theme === 'dark')
+    }
+  }, [theme])
+  const connect = useMyAIStore((s) => s.connect)
+  const disconnect = useMyAIStore((s) => s.disconnect)
+  const mobilePanel = useMyAIStore((s) => s.mobilePanel)
+  const setMobilePanel = useMyAIStore((s) => s.setMobilePanel)
+
+  useEffect(() => {
+    connect()
+    return () => disconnect()
+  }, [connect, disconnect])
+
+  return (
+    <div className="relative flex h-full min-h-0 flex-col gap-3 p-3 sm:p-4">
+      <NeuralBackground />
+      <HeaderBar />
+
+      <div className="relative z-10 flex gap-2 sm:hidden">
+        {(['chat', 'side'] as const).map((p) => (
+          <button
+            key={p}
+            type="button"
+            className={`flex-1 rounded-xl py-2 text-xs ${mobilePanel === p ? 'btn-neon' : 'btn-ghost'}`}
+            onClick={() => setMobilePanel(p)}
+          >
+            {p === 'chat' ? 'Chat' : 'Mind'}
+          </button>
+        ))}
+      </div>
+
+      <main className="relative z-10 grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <div className={`min-h-0 h-full ${mobilePanel === 'side' ? 'hidden sm:block' : 'block'}`}>
+          <ChatPanel />
+        </div>
+        <div className={`min-h-0 h-full ${mobilePanel === 'side' ? 'block' : 'hidden sm:block'}`}>
+          <SidePanel />
+        </div>
+      </main>
+
+      <ContributePanel />
+      <Toasts />
+    </div>
+  )
+}

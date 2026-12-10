@@ -1,0 +1,253 @@
+'use client';
+
+import dynamic from 'next/dynamic';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Box, Camera, Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, CloudCheck, CloudOff, Copy, Download, Eye, EyeOff, FolderOpen, Focus, Grid2X2, Hand, Heart, House, Keyboard, Layers3, Link2, LoaderCircle, LockKeyhole, Magnet, Maximize, Minus, Moon, MoreHorizontal, MousePointer2, Move3D, PanelLeft, Play, Plus, Redo2, RefreshCw, Rotate3D, Scaling, Search, Share2, Shapes, SlidersHorizontal, Sparkles, Sprout, Sun, Sunset, Trash2, Trees, Undo2, UnlockKeyhole, Upload, X } from 'lucide-react';
+import { useWorld } from '@/hooks/use-world';
+import { DEFAULT_SETTINGS, PALETTE, PREFABS, makeObject, starterWorld, type AssetPreset, type Category, type PrefabKind, type Vec3, type WorldObject } from '@/lib/world';
+import { PrefabThumbnail } from './prefab-thumbnail';
+import { CustomAssetCard, PrefabCreator } from './custom-prefabs';
+import type { CameraCommand, EditorTool } from './world-scene';
+
+const WorldScene = dynamic(() => import('./world-scene'), { ssr: false, loading: () => <div className="scene-loading"><div className="loading-cube"><Box size={34} /></div><span>Making room for imagination…</span></div> });
+const CATEGORIES: { name: Category; label: string; icon: typeof Box }[] = [
+  { name: 'All assets', label: 'All', icon: Grid2X2 }, { name: 'Nature', label: 'Nature', icon: Trees }, { name: 'Structures', label: 'Build', icon: House }, { name: 'Props', label: 'Props', icon: Box }, { name: 'Shapes', label: 'Shapes', icon: Shapes },
+];
+const TOOLS: { id: EditorTool; label: string; key: string; icon: typeof Box }[] = [
+  { id: 'select', label: 'Select', key: 'V', icon: MousePointer2 }, { id: 'translate', label: 'Move', key: 'G', icon: Move3D }, { id: 'rotate', label: 'Rotate', key: 'R', icon: Rotate3D }, { id: 'scale', label: 'Scale', key: 'S', icon: Scaling }, { id: 'pan', label: 'Pan', key: 'H', icon: Hand }, { id: 'brush', label: 'Scatter', key: 'B', icon: Sprout },
+];
+function IconButton({ children, label, onClick, active = false, disabled = false, className = '' }: { children: ReactNode; label: string; onClick?: () => void; active?: boolean; disabled?: boolean; className?: string }) {
+  return <button type="button" className={`icon-button ${active ? 'active' : ''} ${className}`} aria-label={label} title={label} onClick={onClick} disabled={disabled}>{children}</button>;
+}
+function BrandMark({ small = false }: { small?: boolean }) {
+  return <svg width={small ? 23 : 31} height={small ? 23 : 31} viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M16 2 29 9.5v13L16 30 3 22.5v-13L16 2Z" fill="#e6a16d" /><path d="m16 8 7.8 4.5v7L16 24l-7.8-4.5v-7L16 8Z" fill="#1c2022" /><path d="m16 8 7.8 4.5L16 17l-7.8-4.5L16 8Z" fill="#f0bb8c" /><path d="M16 17v13M3 9.5l5.2 3M29 9.5l-5.2 3" stroke="#1c2022" strokeWidth="2" /></svg>;
+}
+function Toggle({ value, onChange, label }: { value: boolean; onChange: () => void; label: string }) {
+  return <button type="button" className={`toggle ${value ? 'on' : ''}`} role="switch" aria-checked={value} aria-label={label} onClick={onChange}><span /></button>;
+}
+function InspectorSection({ title, children, action, defaultOpen = true }: { title: string; children: ReactNode; action?: ReactNode; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return <section className="inspector-section"><div className="section-heading"><button onClick={() => setOpen(!open)}>{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}<span>{title}</span></button>{action}</div>{open && <div className="section-content">{children}</div>}</section>;
+}
+function VectorField({ label, values, onChange, rotation = false, scale = false }: { label: string; values: Vec3; onChange: (index: number, value: number) => void; rotation?: boolean; scale?: boolean }) {
+  return <div className="vector-field"><div className="field-label">{label}{rotation && <span>°</span>}</div><div className="vector-inputs">{values.map((v, i) => <label className="axis-input" key={i}><span className={`axis axis-${i}`}>{['X', 'Y', 'Z'][i]}</span><input type="number" aria-label={`${label} ${['X', 'Y', 'Z'][i]}`} step={rotation ? 15 : scale ? 0.1 : 0.25} min={scale ? 0.05 : undefined} value={Number((rotation ? v * 180 / Math.PI : v).toFixed(2))} onChange={e => { if (e.target.value === '') return; const n = Number(e.target.value); if (Number.isFinite(n)) onChange(i, rotation ? n * Math.PI / 180 : scale ? Math.max(0.05, n) : n); }} /></label>)}</div></div>;
+}
+function Modal({ title, subtitle, children, onClose, wide = false }: { title: string; subtitle?: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
+  const container = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    container.current?.focus();
+    return () => previous?.focus();
+  }, []);
+  return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div className={`modal ${wide ? 'modal-wide' : ''}`} ref={container} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="modal-title" onKeyDown={e => { if (e.key === 'Escape') onClose(); if (e.key === 'Tab') { const focusable = container.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input, select, [tabindex="0"]'); if (!focusable?.length) return; const first = focusable[0], last = focusable[focusable.length - 1]; if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); } else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); } } }}><div className="modal-top"><div className="modal-brand"><BrandMark small /></div><IconButton label="Close dialog" onClick={onClose}><X size={19} /></IconButton></div><h2 id="modal-title">{title}</h2>{subtitle && <p className="modal-subtitle">{subtitle}</p>}{children}</div></div>;
+}
+
+export default function WorldEditor() {
+  const { world, worlds, status, loaded, history, update, editObjects, undo, redo, save, switchWorld, createWorld, deleteWorld } = useWorld();
+  const [selectedId, setSelectedId] = useState<string | null>('starter-0');
+  const [tool, setTool] = useState<EditorTool>('select');
+  const [placement, setPlacement] = useState<PrefabKind | null>(null);
+  const [placementRotation, setPlacementRotation] = useState(0);
+  const [category, setCategory] = useState<Category>('All assets');
+  const [libraryTab, setLibraryTab] = useState<'prefabs' | 'custom' | 'favorites'>('prefabs');
+  const [customPrefabs, setCustomPrefabs] = useState<AssetPreset[]>([]);
+  const [placementPreset, setPlacementPreset] = useState<AssetPreset | null>(null);
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState('featured');
+  const [favorites, setFavorites] = useState<PrefabKind[]>([]);
+  const [inspectorTab, setInspectorTab] = useState<'object' | 'world'>('object');
+  const [uniformScale, setUniformScale] = useState(true);
+  const [modal, setModal] = useState<'worlds' | 'share' | 'help' | 'reset' | 'prefab' | null>(null);
+  const [toast, setToast] = useState<{ text: string; token: number } | null>(null);
+  const [exploring, setExploring] = useState(false);
+  const [hint, setHint] = useState(true);
+  const [viewMenu, setViewMenu] = useState(false);
+  const [moreMenu, setMoreMenu] = useState(false);
+  const [cameraCommand, setCameraCommand] = useState<CameraCommand | null>(null);
+  const [newName, setNewName] = useState('My next big idea');
+  const [shareUrl, setShareUrl] = useState('');
+  const [sharing, setSharing] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [hierarchySearch, setHierarchySearch] = useState(false);
+  const [objectSearch, setObjectSearch] = useState('');
+  const [mobileLibrary, setMobileLibrary] = useState(false);
+  const [mobileInspector, setMobileInspector] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const sceneRef = useRef<HTMLDivElement>(null);
+  const selected = world.objects.find(o => o.id === selectedId);
+  const notify = useCallback((text: string) => setToast({ text, token: Date.now() }), []);
+  useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(null), 3600); return () => clearTimeout(timer); }, [toast]);
+  useEffect(() => { try { setFavorites(JSON.parse(localStorage.getItem('forma-favorites') ?? '[]')); setHint(localStorage.getItem('forma-hint-dismissed') !== 'true'); } catch { /* Optional preferences. */ } }, []);
+  useEffect(() => { if (selectedId && !world.objects.some(o => o.id === selectedId)) setSelectedId(null); }, [world.objects, selectedId]);
+  useEffect(() => { setShareUrl(''); }, [world.id]);
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem('forma-custom-prefabs');
+      if (stored) setCustomPrefabs(JSON.parse(stored));
+    } catch {}
+  }, []);
+  const chooseTool = useCallback((next: EditorTool) => { setTool(next); setPlacementPreset(null); if (next === 'brush') { setPlacement(current => current ?? 'pine'); } else setPlacement(null); }, []);
+  const camera = useCallback((type: CameraCommand['type'], position?: Vec3) => { setCameraCommand({ type, position, token: Date.now() }); setViewMenu(false); }, []);
+  const patchObject = useCallback((id: string, patch: Partial<WorldObject>) => editObjects(objects => objects.map(o => o.id === id ? { ...o, ...patch } : o)), [editObjects]);
+  const duplicate = useCallback(() => {
+    if (!selected) return;
+    const copy: WorldObject = { ...selected, id: crypto.randomUUID(), name: `${selected.name.slice(0, 90)} copy`, position: [selected.position[0] + 0.7, selected.position[1], selected.position[2] + 0.7], locked: false };
+    editObjects(objects => [...objects, copy]); setSelectedId(copy.id); notify('A little more of a good thing. Object duplicated.');
+  }, [selected, editObjects, notify]);
+  const removeSelected = useCallback(() => { if (!selected) return; if (selected.locked) { notify('Unlock this object before deleting it.'); return; } editObjects(objects => objects.filter(o => o.id !== selected.id)); setSelectedId(null); notify(`${selected.name} removed. Undo to bring it back.`); }, [selected, editObjects, notify]);
+  const place = useCallback((position: Vec3) => {
+    if (!placement) return;
+    if (placementPreset) {
+      const c = Math.cos(placementRotation), s = Math.sin(placementRotation);
+      const additions = placementPreset.objects.map(o => ({ ...o, id: crypto.randomUUID(), locked: false, position: [position[0] + o.position[0] * c + o.position[2] * s, position[1] + o.position[1], position[2] - o.position[0] * s + o.position[2] * c] as Vec3, rotation: [o.rotation[0], o.rotation[1] + placementRotation, o.rotation[2]] as Vec3 }));
+      editObjects(objects => [...objects, ...additions]); setSelectedId(additions[0]?.id ?? null); setHint(false); return;
+    }
+    const count = tool === 'brush' ? 3 : 1;
+    const additions = Array.from({ length: count }, (_, i) => {
+      const obj = makeObject(placement, [position[0] + (i ? (Math.random() - 0.5) * 2.6 : 0), position[1], position[2] + (i ? (Math.random() - 0.5) * 2.6 : 0)], Math.floor(Math.random() * 5));
+      obj.rotation = [0, tool === 'brush' ? Math.random() * Math.PI * 2 : placementRotation, 0];
+      if (tool === 'brush') { const scale = 0.65 + Math.random() * 0.5; obj.scale = [scale, scale, scale]; }
+      return obj;
+    });
+    editObjects(objects => [...objects, ...additions]); setSelectedId(additions[0].id); setHint(false);
+  }, [placement, placementPreset, placementRotation, tool, editObjects]);
+  const startPlacement = (kind: PrefabKind) => { setPlacementPreset(null); setPlacement(kind); setPlacementRotation(0); setTool('select'); setMobileLibrary(false); setHint(false); };
+  const startCustomPlacement = (preset: AssetPreset) => { setPlacementPreset(preset); setPlacement(preset.objects[0].prefab); setPlacementRotation(0); setTool('select'); setMobileLibrary(false); setHint(false); };
+  const openPrefabCreator = () => { setModal('prefab'); setMoreMenu(false); };
+  useEffect(() => {
+    function keydown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement;
+      const key = e.key.toLowerCase(), cmd = e.metaKey || e.ctrlKey;
+      if (cmd && key === 'k' && !modal) { e.preventDefault(); setMobileLibrary(true); setTimeout(() => document.querySelector<HTMLInputElement>('.library-search input')?.focus(), 0); return; }
+      if (cmd && key === 's') { e.preventDefault(); void save(); notify('Saving your little world…'); return; }
+      if (key === 'escape') { setPlacement(null); setPlacementPreset(null); setModal(null); setViewMenu(false); setMoreMenu(false); setExploring(false); target.blur(); return; }
+      if (target.matches('input, textarea, select') || target.isContentEditable) return;
+      if (modal) return;
+      if (cmd && key === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+      if (cmd && key === 'y') { e.preventDefault(); redo(); return; }
+      if (cmd && key === 'd') { e.preventDefault(); duplicate(); return; }
+      if (key === 'delete' || key === 'backspace') { e.preventDefault(); removeSelected(); return; }
+      if (key === '?' || key === '/') { e.preventDefault(); setModal('help'); return; }
+      if (key === 'f') { if (selected) camera('focus', selected.position); return; }
+      if (key === 'r' && placement) { setPlacementRotation(r => r + Math.PI / 12); return; }
+      const match = TOOLS.find(t => t.key.toLowerCase() === key);
+      if (match && !cmd) { e.preventDefault(); chooseTool(match.id); }
+    }
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  }, [modal, save, notify, redo, undo, duplicate, removeSelected, selected, placement, camera, chooseTool]);
+  const filtered = useMemo(() => {
+    const result = PREFABS.filter(p => (category === 'All assets' || p.category === category) && (libraryTab !== 'favorites' || favorites.includes(p.id)) && `${p.name} ${p.category}`.toLowerCase().includes(search.toLowerCase()));
+    return sort === 'az' ? result.sort((a, b) => a.name.localeCompare(b.name)) : result;
+  }, [category, libraryTab, favorites, search, sort]);
+  const filteredCustom = useMemo(() => { const result = customPrefabs.filter(p => p.name.toLowerCase().includes(search.toLowerCase()) && (category === 'All assets' || PREFABS.find(a => a.id === p.objects[0]?.prefab)?.category === category)); return sort === 'az' ? result.sort((a, b) => a.name.localeCompare(b.name)) : result; }, [customPrefabs, search, category, sort]);
+  const removeCustomPrefab = async (preset: AssetPreset) => {
+    if (!window.confirm(`Remove “${preset.name}” from My prefabs? Placed copies stay in your worlds.`)) return;
+    setCustomPrefabs(items => {
+      const next = items.filter(p => p.id !== preset.id);
+      try { localStorage.setItem('forma-custom-prefabs', JSON.stringify(next)); } catch {}
+      return next;
+    });
+    notify('Prefab removed. Your placed copies are safe.');
+  };
+  const toggleFavorite = (kind: PrefabKind) => { const next = favorites.includes(kind) ? favorites.filter(k => k !== kind) : [...favorites, kind]; setFavorites(next); try { localStorage.setItem('forma-favorites', JSON.stringify(next)); } catch { /* Optional preference. */ } };
+  const exportWorld = () => {
+    const blob = new Blob([JSON.stringify({ ...world, format: 'forma-world', version: 1 }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `${world.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.forma.json`; link.click(); URL.revokeObjectURL(url); notify('Your world, ready to take with you.');
+  };
+  const importWorld = async (file: File) => {
+    try {
+      if (file.size > 8_000_000) throw new Error('File too large');
+      const data = JSON.parse(await file.text());
+      if (!Array.isArray(data.objects) || data.objects.length > 5000 || !data.objects.every((o: WorldObject) => o && PREFABS.some(p => p.id === o.prefab) && [o.position, o.rotation, o.scale].every(v => Array.isArray(v) && v.length === 3 && v.every(n => Number.isFinite(n) && Math.abs(n) <= 10000)) && /^#[a-fA-F0-9]{6}$/.test(o.color))) throw new Error('Invalid format');
+      await save();
+      switchWorld({ id: '', name: String(data.name ?? 'Imported world').slice(0, 80), objects: data.objects.map((o: WorldObject) => ({ ...o, id: crypto.randomUUID(), name: String(o.name ?? o.prefab).slice(0, 100), visible: o.visible !== false, locked: !!o.locked, variant: Number.isFinite(o.variant) ? o.variant : 0 })), settings: { ...DEFAULT_SETTINGS, ...data.settings } });
+      setSelectedId(null); setModal(null); camera('reset'); notify('Welcome to your imported world.');
+    } catch { notify('That file could not be opened. Choose a valid Forma .json world.'); }
+  };
+  const snapshot = () => {
+    const canvas = sceneRef.current?.querySelector('canvas');
+    if (!canvas) return;
+    try { const link = document.createElement('a'); link.download = `${world.name.replace(/[^a-zA-Z0-9]/g, '-')}.png`; link.href = canvas.toDataURL('image/png'); link.click(); notify('A little moment, captured. Screenshot downloaded.'); } catch { notify('Could not capture the scene. Please try again.'); }
+  };
+  const generateShare = async () => {
+    setSharing(true);
+    try {
+      const saved = await save();
+      if (!saved) throw new Error();
+      const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(saved))));
+      const url = `${window.location.origin}${window.location.pathname}?worldData=${encoded}`;
+      setShareUrl(url);
+    } catch {
+      notify('Could not create link. You can still export your world as JSON.');
+    } finally {
+      setSharing(false);
+    }
+  };
+  const copyShare = async () => { try { await navigator.clipboard.writeText(shareUrl); setCopied(true); setTimeout(() => setCopied(false), 2200); } catch { notify('Select the link and copy it to share.'); } };
+  const newWorld = async (starter: boolean) => { await save(); createWorld(newName, starter); setSelectedId(starter ? 'starter-0' : null); setModal(null); setPlacement(null); camera('reset'); notify(starter ? 'A fresh start, with a little inspiration.' : 'A blank canvas. A world of possibilities.'); };
+  const updateVector = (field: 'position' | 'rotation' | 'scale', i: number, value: number) => { if (!selected || selected.locked) return; const next = [...selected[field]] as Vec3; if (field === 'scale' && uniformScale) next.fill(value); else next[i] = value; patchObject(selected.id, { [field]: next }); };
+  const statusText = status === 'saved' ? 'All changes saved' : status === 'saving' ? 'Saving changes…' : status === 'offline' ? 'Saved on this device' : 'Opening your world…';
+  const selectObject = (id: string | null) => { setSelectedId(id); if (id) setInspectorTab('object'); };
+
+  return <main className={`studio ${exploring ? 'is-exploring' : ''}`}>
+    <header className="app-header">
+      <a className="brand" href="/" aria-label="Forma home"><BrandMark /><span>forma<span className="brand-period">.</span></span><span className="beta-tag">BETA</span></a>
+      <div className="header-center"><button className="worlds-link" onClick={() => setModal('worlds')}><FolderOpen size={16} /><span>My worlds</span></button><ChevronRight className="breadcrumb-chevron" size={13} /><button className="world-name-button" onClick={() => setModal('worlds')}>{world.name}<ChevronDown size={13} /></button><span className="private-badge"><LockKeyhole size={9} />PRIVATE</span><div className={`save-status status-${status}`}>{status === 'saving' || status === 'loading' ? <LoaderCircle className="spin" size={13} /> : status === 'offline' ? <CloudOff size={13} /> : <CloudCheck size={15} />}<span>{statusText}</span></div></div>
+      <div className="header-actions"><div className="history-actions"><IconButton label="Undo (⌘Z)" onClick={undo} disabled={!history.undo}><Undo2 size={17} /></IconButton><IconButton label="Redo (⌘⇧Z)" onClick={redo} disabled={!history.redo}><Redo2 size={17} /></IconButton></div><span className="header-divider" /><button className={`button explore-button ${exploring ? 'is-active' : ''}`} onClick={() => { setExploring(!exploring); setPlacement(null); }}>{exploring ? <ArrowLeft size={14} /> : <Play size={13} fill="currentColor" />}<span>{exploring ? 'Back to editor' : 'Explore'}</span></button><button className="button primary share-button" onClick={() => setModal('share')}><Share2 size={14} /><span>Share world</span></button><button className="avatar" onClick={() => setModal('worlds')} aria-label="Your worlds">Y<span /></button></div>
+    </header>
+
+    <div className="editor-workspace">
+      <aside className={`asset-sidebar ${mobileLibrary ? 'mobile-open' : ''}`}>
+        <div className="panel-title"><span><Box size={16} />Asset library</span><IconButton label="Library help" onClick={() => { setModal('help'); }}><CircleHelp size={15} /></IconButton><button className="mobile-close" onClick={() => setMobileLibrary(false)} aria-label="Close library"><X size={18} /></button></div>
+        <div className="library-tabs"><button className={libraryTab === 'prefabs' ? 'selected' : ''} onClick={() => setLibraryTab('prefabs')}>Prefabs<span>{PREFABS.length}</span></button><button className={libraryTab === 'custom' ? 'selected' : ''} onClick={() => setLibraryTab('custom')}>My prefabs{customPrefabs.length > 0 && <span>{customPrefabs.length}</span>}</button><button className={`favorites-tab ${libraryTab === 'favorites' ? 'selected' : ''}`} aria-label="Favorite prefabs" title="Favorites" onClick={() => setLibraryTab('favorites')}><Heart size={12} fill={libraryTab === 'favorites' ? 'currentColor' : 'none'} /></button></div>
+        <div className="library-search"><Search size={14} /><input aria-label="Search prefabs" placeholder="Find your next idea…" value={search} onChange={e => setSearch(e.target.value)} />{search ? <button onClick={() => setSearch('')} aria-label="Clear search"><X size={13} /></button> : <kbd>⌘ K</kbd>}</div>
+        <div className="category-tabs">{CATEGORIES.map(c => <button key={c.name} title={c.name} aria-label={`Filter ${c.name}`} className={category === c.name ? 'selected' : ''} onClick={() => setCategory(c.name)}><c.icon size={17} strokeWidth={1.6} /><span>{c.label}</span></button>)}</div>
+        <div className="library-list-heading"><span>{libraryTab === 'custom' ? 'Made by you' : libraryTab === 'favorites' ? 'Your favorites' : category === 'All assets' ? 'A little bit of everything' : category}<span className="muted-count">{libraryTab === 'custom' ? filteredCustom.length : filtered.length}</span></span><select aria-label="Sort prefabs" value={sort} onChange={e => setSort(e.target.value)}><option value="featured">Featured</option><option value="az">A–Z</option></select></div>
+        <div className="asset-scroll">{libraryTab === 'custom' ? <><div className="asset-grid">{filteredCustom.map(p => <CustomAssetCard key={p.id} preset={p} selected={placementPreset?.id === p.id} onPlace={() => startCustomPlacement(p)} onRemove={() => void removeCustomPrefab(p)} />)}</div>{!filteredCustom.length && <div className="empty-assets custom-empty"><Box size={28} /><strong>Your ideas. Your building blocks.</strong><p>Customize an object, or turn a whole arrangement into a reusable prefab.</p><button onClick={openPrefabCreator}><Plus size={13} />Create a prefab</button></div>}</> : <><div className="asset-grid">{filtered.map(prefab => <div className={`asset-card ${(placement ?? selected?.prefab) === prefab.id ? 'selected' : ''}`} key={prefab.id} draggable onDragStart={e => { e.dataTransfer.setData('text/forma-prefab', prefab.id); e.dataTransfer.effectAllowed = 'copy'; startPlacement(prefab.id); }}><button className="asset-place" onClick={() => startPlacement(prefab.id)} aria-label={`Place ${prefab.name}`}><div className={`asset-art art-${prefab.category.toLowerCase()}`}><PrefabThumbnail kind={prefab.id} color={prefab.color} />{prefab.tag && <span className="asset-dot" title={prefab.tag} />}</div><div className="asset-label"><span>{prefab.name}</span><Plus size={12} /></div></button><button className={`asset-favorite ${favorites.includes(prefab.id) ? 'is-favorite' : ''}`} aria-label={`${favorites.includes(prefab.id) ? 'Unfavorite' : 'Favorite'} ${prefab.name}`} onClick={() => toggleFavorite(prefab.id)}><Heart size={12} fill={favorites.includes(prefab.id) ? 'currentColor' : 'none'} /></button></div>)}</div>{!filtered.length && <div className="empty-assets"><Search size={25} /><strong>{libraryTab === 'favorites' ? 'Save a little inspiration.' : 'Nothing here. Yet.'}</strong><p>{libraryTab === 'favorites' ? 'Tap the heart on any prefab to keep it close.' : 'Try a different search or category.'}</p><button onClick={() => { setSearch(''); setCategory('All assets'); if (libraryTab === 'favorites') setLibraryTab('prefabs'); }}>Browse all assets<ArrowUpRight size={13} /></button></div>}</>}<div className="library-end"><Sparkles size={15} /><p>Small pieces.<br /><strong>Infinite possibilities.</strong></p></div></div>
+        <div className="library-bottom"><button className="import-button" onClick={() => fileInput.current?.click()}><Upload size={14} />Import a world<ArrowUpRight size={13} /></button><span>Made to make it your own.</span></div>
+      </aside>
+
+      <section className={`viewport ${placement ? 'is-placing' : ''}`} aria-label="3D world editor" ref={sceneRef}>
+        <WorldScene objects={world.objects} settings={world.settings} selectedId={selectedId} tool={tool} placement={placement} placementPreview={placementPreset?.objects} placementRotation={placementRotation} exploring={exploring} cameraCommand={cameraCommand} onSelect={selectObject} onPlace={place} onTransform={patchObject} />
+        <div className="viewport-top"><div className="view-buttons"><button className="mobile-library-button viewport-pill" onClick={() => setMobileLibrary(true)}><PanelLeft size={15} />Assets</button><div className="view-dropdown"><button className="viewport-pill" onClick={() => setViewMenu(!viewMenu)}><Box size={14} />Perspective<ChevronDown size={12} /></button>{viewMenu && <div className="popover view-popover"><button onClick={() => camera('reset')}><Box size={14} />Perspective<Check size={13} /></button><button onClick={() => camera('top')}><Grid2X2 size={14} />Top view</button><button onClick={() => { if (selected) camera('focus', selected.position); }} disabled={!selected}><Focus size={14} />Focus selected<kbd>F</kbd></button></div>}</div><button className="viewport-pill lighting-pill" onClick={() => update({ settings: { ...world.settings, daylight: world.settings.daylight === 'day' ? 'golden' : world.settings.daylight === 'golden' ? 'night' : 'day' } })}>{world.settings.daylight === 'night' ? <Moon size={13} /> : world.settings.daylight === 'golden' ? <Sunset size={14} /> : <Sun size={14} />}<span>{world.settings.daylight === 'day' ? 'Daylight' : world.settings.daylight === 'golden' ? 'Golden hour' : 'Moonlight'}</span></button></div><div className="viewport-top-actions"><span className="edit-mode"><span />{exploring ? 'EXPLORE MODE' : 'BUILD MODE'}</span><IconButton label="Take a snapshot" onClick={snapshot}><Camera size={16} /></IconButton><IconButton label={exploring ? 'Return to editor' : 'Explore fullscreen'} onClick={() => { setExploring(!exploring); setPlacement(null); }}><Maximize size={15} /></IconButton><IconButton className="mobile-inspector-button" label="Open inspector" onClick={() => setMobileInspector(true)}><SlidersHorizontal size={16} /></IconButton></div></div>
+        <div className="scene-caption"><span className="caption-eyebrow">A SPACE TO MAKE YOUR OWN</span><h1>{world.name}<span>.</span></h1><p>Built one little idea at a time.</p></div>
+        <button className="axis-gizmo" aria-label="Reset camera view" title="Reset view" onClick={() => camera('reset')}><svg viewBox="0 0 84 88" fill="none"><path d="M42 45V15M42 45l27 15M42 45 15 60" stroke="#87918b" strokeWidth="1.5" /><path d="m42 34 10 6v12l-10 6-10-6V40z" fill="#e1e6df" stroke="#9fa79e" /><path d="m32 40 10 6 10-6m-10 6v12" stroke="#9fa79e" /><circle cx="42" cy="14" r="9" fill="#a0b490" /><circle cx="70" cy="61" r="9" fill="#d5a28c" /><circle cx="14" cy="61" r="9" fill="#94abb6" /><text x="42" y="17" textAnchor="middle" fill="#fff" fontSize="9" fontWeight="600">Y</text><text x="70" y="64" textAnchor="middle" fill="#fff" fontSize="9" fontWeight="600">X</text><text x="14" y="64" textAnchor="middle" fill="#fff" fontSize="9" fontWeight="600">Z</text></svg></button>
+        {!exploring && <div className="viewport-side-tools"><IconButton label="Toggle grid" active={world.settings.grid} onClick={() => update({ settings: { ...world.settings, grid: !world.settings.grid } })}><Grid2X2 size={17} /></IconButton><IconButton label="Toggle snapping" active={world.settings.snap} onClick={() => update({ settings: { ...world.settings, snap: !world.settings.snap } })}><Magnet size={17} /></IconButton><span /><IconButton label="Frame entire world" onClick={() => camera('reset')}><Focus size={17} /></IconButton></div>}
+        {hint && !placement && !exploring && <div className="welcome-hint"><div className="hint-icon"><Sparkles size={18} /></div><div><strong>A little world. Endless possibility.</strong><p>Pick a prefab. Find its place. Make it yours.</p><span>There’s no wrong way to begin.<ArrowUpRight size={12} /></span></div><button aria-label="Dismiss welcome tip" onClick={() => { setHint(false); try { localStorage.setItem('forma-hint-dismissed', 'true'); } catch { /* Optional. */ } }}><X size={12} /></button></div>}
+        {placement && !exploring && <div className="placement-banner"><span className="placement-spark"><Plus size={16} /></span><div><strong>{tool === 'brush' ? 'Scatter' : 'Placing'} {placementPreset?.name ?? PREFABS.find(p => p.id === placement)?.name.toLowerCase()}</strong><span>{tool === 'brush' ? 'Click or paint to grow your world' : 'Click to place · Shift-click to stack'}</span></div><span className="placement-key"><kbd>R</kbd> rotate</span><button onClick={() => { setPlacement(null); setTool('select'); }}><kbd>esc</kbd><X size={13} /></button></div>}
+        {!exploring && <><div className="creation-toolbar" role="toolbar" aria-label="Build tools">{TOOLS.map((t, i) => <div className="tool-wrapper" key={t.id}>{i === 4 && <span className="tool-divider" />}<button className={`tool-button ${tool === t.id ? 'selected' : ''}`} aria-label={`${t.label} (${t.key})`} title={`${t.label} (${t.key})`} onClick={() => chooseTool(t.id)}><t.icon size={20} strokeWidth={1.6} /><span className="tool-shortcut">{t.key}</span><span className="tool-tooltip">{t.label}<kbd>{t.key}</kbd></span></button></div>)}<span className="tool-divider" /><div className="more-tools"><IconButton label="More world actions" active={moreMenu} onClick={() => setMoreMenu(!moreMenu)}><MoreHorizontal size={20} /></IconButton>{moreMenu && <div className="popover more-popover"><button onClick={() => { snapshot(); setMoreMenu(false); }}><Camera size={14} />Take a snapshot</button><button onClick={openPrefabCreator}><Box size={14} />Save a custom prefab</button><button onClick={() => { exportWorld(); setMoreMenu(false); }}><Download size={14} />Export world</button><button onClick={() => { setModal('help'); setMoreMenu(false); }}><Keyboard size={14} />Shortcuts & help</button><button onClick={() => { setModal('reset'); setMoreMenu(false); }}><RefreshCw size={14} />Start over</button></div>}</div></div><div className="toolbar-caption">A world of possibilities, at your fingertips.</div></>}
+        {exploring && <div className="explore-notice"><span className="live-dot" />Take a breath. Look around. You made this.<button onClick={() => setExploring(false)}><ArrowLeft size={14} />Back to building</button></div>}
+        <div className="viewport-bottom"><div className="scene-count"><Layers3 size={13} /><span><strong>{world.objects.length}</strong> objects</span>{selected && <><span className="count-divider" /><span>1 selected</span></>}</div><div className="viewport-bottom-right"><div className="zoom-controls"><IconButton label="Zoom out" onClick={() => camera('out')}><Minus size={14} /></IconButton><button className="fit-button" onClick={() => camera('reset')}>Fit</button><IconButton label="Zoom in" onClick={() => camera('in')}><Plus size={14} /></IconButton></div><IconButton label="Help and keyboard shortcuts" onClick={() => setModal('help')}><CircleHelp size={17} /></IconButton></div></div>
+      </section>
+
+      <aside className={`inspector-sidebar ${mobileInspector ? 'mobile-open' : ''}`}>
+        <div className="panel-title"><span><SlidersHorizontal size={15} />Inspector</span><span className="inspector-heading-actions"><IconButton label="Inspect world settings" onClick={() => setInspectorTab(inspectorTab === 'world' ? 'object' : 'world')}><MoreHorizontal size={17} /></IconButton><button className="mobile-close" onClick={() => setMobileInspector(false)} aria-label="Close inspector"><X size={18} /></button></span></div>
+        <div className="inspector-tabs"><button className={inspectorTab === 'object' ? 'selected' : ''} onClick={() => setInspectorTab('object')}>Object</button><button className={inspectorTab === 'world' ? 'selected' : ''} onClick={() => setInspectorTab('world')}>World</button></div>
+        <div className="inspector-scroll">{inspectorTab === 'object' ? selected ? <>
+          <div className="selected-summary"><div className="selected-preview"><PrefabThumbnail kind={selected.prefab} color={selected.color} /></div><div><h2>{selected.name}</h2><span>{PREFABS.find(p => p.id === selected.prefab)?.category}<span className="summary-dot">·</span>Prefab</span></div><IconButton label={selected.visible ? 'Hide object' : 'Show object'} active={!selected.visible} onClick={() => patchObject(selected.id, { visible: !selected.visible })}>{selected.visible ? <Eye size={14} /> : <EyeOff size={14} />}</IconButton></div>
+          <div className="object-name-field"><label htmlFor="object-name">Object name</label><input id="object-name" value={selected.name} maxLength={100} onChange={e => patchObject(selected.id, { name: e.target.value })} /></div>
+          <InspectorSection title="Transform" action={<IconButton label={selected.locked ? 'Unlock transforms' : 'Lock transforms'} active={selected.locked} onClick={() => patchObject(selected.id, { locked: !selected.locked })}>{selected.locked ? <LockKeyhole size={12} /> : <UnlockKeyhole size={12} />}</IconButton>}><fieldset disabled={selected.locked} className="transform-fields"><VectorField label="Position" values={selected.position} onChange={(i, v) => updateVector('position', i, v)} /><VectorField label="Rotation" values={selected.rotation} onChange={(i, v) => updateVector('rotation', i, v)} rotation /><VectorField label="Scale" values={selected.scale} onChange={(i, v) => updateVector('scale', i, v)} scale /><button className={`uniform-scale ${uniformScale ? 'checked' : ''}`} onClick={() => setUniformScale(!uniformScale)}><span>{uniformScale && <Check size={9} />}</span><Link2 size={11} />Uniform scale</button></fieldset></InspectorSection>
+          <InspectorSection title="Appearance"><div className="field-label color-label">Color tint<span>Matte finish</span></div><div className="color-palette">{PALETTE.map(c => <button key={c} aria-label={`Set color ${c}`} title={c} style={{ backgroundColor: c }} className={selected.color.toLowerCase() === c ? 'selected' : ''} onClick={() => patchObject(selected.id, { color: c })}>{selected.color.toLowerCase() === c && <Check size={12} />}</button>)}</div><label className="custom-color"><span style={{ background: selected.color }}><input type="color" aria-label="Custom object color" value={selected.color} onChange={e => patchObject(selected.id, { color: e.target.value })} /></span><span>{selected.color.toUpperCase()}</span><span>100%</span></label><div className="variation-label"><label htmlFor="variation">Variation</label><span>{String((selected.variant ?? 0) + 1).padStart(2, '0')}</span></div><input id="variation" className="variation-slider" aria-label="Prefab variation" type="range" min="0" max="4" step="1" value={selected.variant ?? 0} onChange={e => patchObject(selected.id, { variant: Number(e.target.value) })} /></InspectorSection>
+          <div className="object-actions"><button onClick={duplicate}><Copy size={13} />Duplicate<span>⌘D</span></button><button className="delete-object" onClick={removeSelected} disabled={selected.locked}><Trash2 size={13} />Delete</button></div><button className="save-prefab-button" onClick={openPrefabCreator}><Box size={13} />Save as a custom prefab<Plus size={13} /></button>
+        </> : <div className="nothing-selected"><MousePointer2 size={29} /><h3>A little attention to detail.</h3><p>Select something in your world<br />to make it your own.</p><button onClick={() => setInspectorTab('world')}>Or edit your world<ArrowUpRight size={13} /></button></div> : <>
+          <div className="world-inspector-intro"><span className="world-setting-icon"><Sun size={22} /></span><h2>The bigger picture.</h2><p>Set the mood for your little world.</p></div><div className="object-name-field"><label htmlFor="world-name">World name</label><input id="world-name" value={world.name} maxLength={80} onChange={e => update({ name: e.target.value })} onBlur={() => { if (!world.name.trim()) update({ name: 'Untitled world' }); }} /></div>
+          <InspectorSection title="Environment"><div className="field-label">Lighting</div><div className="lighting-options">{([{ id: 'day', label: 'Daylight', icon: Sun }, { id: 'golden', label: 'Golden', icon: Sunset }, { id: 'night', label: 'Night', icon: Moon }] as const).map(l => <button className={world.settings.daylight === l.id ? 'selected' : ''} key={l.id} onClick={() => update({ settings: { ...world.settings, daylight: l.id } })}><l.icon size={17} /><span>{l.label}</span></button>)}</div><label className="setting-row"><span>Meadow color</span><input type="color" aria-label="Ground color" value={world.settings.groundColor} onChange={e => update({ settings: { ...world.settings, groundColor: e.target.value } })} /></label><div className="setting-row"><span>Soft shadows</span><Toggle value={world.settings.shadows} label="Soft shadows" onChange={() => update({ settings: { ...world.settings, shadows: !world.settings.shadows } })} /></div></InspectorSection>
+          <InspectorSection title="Build preferences"><div className="setting-row"><span>Show grid</span><Toggle value={world.settings.grid} label="Show grid" onChange={() => update({ settings: { ...world.settings, grid: !world.settings.grid } })} /></div><div className="setting-row"><span>Snap to grid</span><Toggle value={world.settings.snap} label="Snap to grid" onChange={() => update({ settings: { ...world.settings, snap: !world.settings.snap } })} /></div><p className="setting-note">Snap moves in 0.25 m steps and rotates in 15° increments. Turn it off to go organic.</p></InspectorSection><div className="world-data-actions"><button onClick={exportWorld}><ArrowDownToLine size={14} />Export world<ArrowUpRight size={13} /></button><button onClick={() => void save()}><CloudCheck size={14} />Save now<kbd>⌘ S</kbd></button></div>
+        </>}</div>
+        <div className="outliner"><div className="outliner-heading"><span><Layers3 size={14} />Scene<span className="outliner-count">{world.objects.length}</span></span><div><IconButton label="Search scene objects" active={hierarchySearch} onClick={() => { setHierarchySearch(!hierarchySearch); setObjectSearch(''); }}><Search size={13} /></IconButton><IconButton label="Add an object" onClick={() => { setMobileLibrary(true); notify('Choose a prefab from the library, then click in your world.'); }}><Plus size={15} /></IconButton></div></div>{hierarchySearch && <div className="outliner-search"><Search size={12} /><input autoFocus aria-label="Search scene" placeholder="Find in scene…" value={objectSearch} onChange={e => setObjectSearch(e.target.value)} /></div>}<div className="scene-root"><ChevronDown size={12} /><Layers3 size={13} /><span>{world.name}</span></div><div className="scene-object-list">{world.objects.filter(o => o.name.toLowerCase().includes(objectSearch.toLowerCase())).map(o => <div className={`scene-object ${selectedId === o.id ? 'selected' : ''} ${!o.visible ? 'object-hidden' : ''}`} key={o.id}><button className="scene-object-select" onClick={() => { selectObject(o.id); setPlacement(null); }} onDoubleClick={() => camera('focus', o.position)}><span className="tree-branch" />{PREFABS.find(p => p.id === o.prefab)?.category === 'Nature' ? <Trees size={12} /> : o.prefab === 'cottage' || o.prefab === 'cabin' ? <House size={12} /> : <Box size={12} />}<span>{o.name}</span>{o.locked && <LockKeyhole size={10} />}</button><button className="object-eye" aria-label={`${o.visible ? 'Hide' : 'Show'} ${o.name}`} onClick={() => patchObject(o.id, { visible: !o.visible })}>{o.visible ? <Eye size={11} /> : <EyeOff size={11} />}</button></div>)}</div></div>
+        <div className="inspector-bottom"><CloudCheck size={13} /><span>Create freely. We’ll keep it safe.</span></div>
+      </aside>
+    </div>
+
+    <footer className="statusbar"><span className="statusbar-brand"><span className="live-dot" />All systems a go.<span className="statusbar-separator">/</span><span>Let’s make something.</span></span><div className="navigation-hints"><span><span className="mouse-symbol" />Drag to orbit</span><span><span className="scroll-symbol">↕</span>Scroll to zoom</span><span><Hand size={11} />Middle drag to pan</span></div><div className="statusbar-right"><button onClick={() => setModal('help')}><Keyboard size={12} />Shortcuts</button><span className="version">v.0.8.2</span><span className="connection-indicator" title={loaded ? 'World connected' : 'Connecting'} /></div></footer>
+    <input ref={fileInput} type="file" accept=".json,application/json" className="hidden-file-input" aria-label="Import world file" onChange={e => { const file = e.target.files?.[0]; if (file) void importWorld(file); e.target.value = ''; }} />
+    {toast && <div className="toast" role="status"><span><Check size={13} /></span>{toast.text}<button onClick={() => setToast(null)} aria-label="Dismiss notification"><X size={13} /></button></div>}
+
+    {modal === 'help' && <Modal title="Big ideas. Little shortcuts." subtitle="Everything you need to feel right at home." onClose={() => setModal(null)} wide><div className="help-intro"><span><MousePointer2 size={23} /></span><div><strong>Pick. Place. Make it yours.</strong><p>Choose a prefab from the library, then click anywhere in your world. Keep clicking to make more. Press Esc when you’re done.</p></div></div><div className="shortcut-grid">{[...TOOLS.map(t => ({ label: t.label, key: t.key })), { label: 'Focus selection', key: 'F' }, { label: 'Duplicate object', key: '⌘ D' }, { label: 'Undo', key: '⌘ Z' }, { label: 'Redo', key: '⌘ ⇧ Z' }, { label: 'Save world', key: '⌘ S' }, { label: 'Delete object', key: 'Delete' }].map(s => <div key={s.label}><span>{s.label}</span><kbd>{s.key}</kbd></div>)}</div><div className="help-note"><Hand size={17} /><p>Drag to orbit. Scroll to zoom. Middle-drag to pan.<br />Double-click an object in the scene list to get a closer look.</p></div><button className="button primary modal-full-button" onClick={() => setModal(null)}>Let’s make something<Sparkles size={15} /></button></Modal>}
+    {modal === 'share' && <Modal title="A little world, worth sharing." subtitle="Let someone wander through your imagination." onClose={() => setModal(null)}><div className="share-world-preview"><div><PrefabThumbnail kind="cottage" color="#e5d9be" /><span className="share-preview-tree"><PrefabThumbnail kind="pine" color="#829b61" /></span></div><h3>{world.name}</h3><p>{world.objects.length} little pieces. One unique world.</p></div><div className="share-option-heading"><Link2 size={15} /><strong>Send a little possibility</strong><span>REMIXABLE</span></div><p className="share-description">Anyone with a link can open and remix a copy.<br />Your original stays safely yours.</p>{shareUrl ? <div className="share-link-field"><input aria-label="World share link" value={shareUrl} readOnly onFocus={e => e.target.select()} /><button onClick={() => void copyShare()}>{copied ? <CheckCheck size={15} /> : <Copy size={15} />}{copied ? 'Copied' : 'Copy'}</button></div> : <button className="button primary modal-full-button" onClick={() => void generateShare()} disabled={sharing}>{sharing ? <LoaderCircle size={15} className="spin" /> : <Link2 size={15} />}{sharing ? 'Getting your world ready…' : 'Create a share link'}</button>}<div className="export-option"><div><Download size={17} /><div><strong>Take your world with you</strong><span>Download a .forma.json file to keep or share.</span></div></div><button onClick={exportWorld}>Export<ArrowUpRight size={13} /></button></div></Modal>}
+    {modal === 'worlds' && <Modal title="Room for your next idea." subtitle="Your worlds. Each a little different. All yours." onClose={() => setModal(null)} wide><div className="new-world-box"><label htmlFor="new-world-name">A fresh beginning</label><div><input id="new-world-name" maxLength={80} value={newName} onChange={e => setNewName(e.target.value)} placeholder="Give your world a name…" /><button className="button primary" onClick={() => void newWorld(false)}><Plus size={14} />Blank world</button></div><button className="starter-world-link" onClick={() => void newWorld(true)}><Sparkles size={12} />Or start with a little inspiration<ArrowUpRight size={12} /></button></div><div className="saved-worlds-heading"><span>Your collection</span><span>{worlds.length} {worlds.length === 1 ? 'world' : 'worlds'}</span></div><div className="saved-worlds">{worlds.map(w => <div className={`saved-world ${world.id === w.id ? 'current-world' : ''}`} key={w.id}><button className="saved-world-open" onClick={async () => { if (w.id !== world.id) { await save(); switchWorld(w); setSelectedId(w.objects[0]?.id ?? null); setPlacement(null); camera('reset'); } setModal(null); }}><div className="saved-world-art"><PrefabThumbnail kind={w.objects.length ? 'cottage' : 'platform'} color="#d9c9ac" /></div><div><strong>{w.name}{world.id === w.id && <span>OPEN</span>}</strong><span>{w.objects.length} objects<span className="summary-dot">·</span>{w.updatedAt ? new Date(w.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'Just now'}</span></div><ArrowUpRight size={16} /></button><IconButton label={`Delete world ${w.name}`} onClick={async () => { if (window.confirm(`Delete “${w.name}”? This cannot be undone.`)) { const ok = await deleteWorld(w.id); notify(ok ? 'World deleted.' : 'Could not delete that world.'); } }}><Trash2 size={14} /></IconButton></div>)}{!worlds.length && <p className="worlds-empty">Your first world is getting comfortable. It’ll appear here as soon as it saves.</p>}</div><button className="import-world-link" onClick={() => fileInput.current?.click()}><Upload size={14} />Bring a world from somewhere else<ArrowUpRight size={13} /></button></Modal>}
+    {modal === 'prefab' && <Modal title="A good idea, on repeat." subtitle="Make your own building blocks. Reuse them everywhere." onClose={() => setModal(null)}><PrefabCreator selected={selected} objects={world.objects} onSaved={preset => { setCustomPrefabs(items => [preset, ...items]); setLibraryTab('custom'); setCategory('All assets'); setSearch(''); setModal(null); notify('Your idea is now a prefab. Find it in My prefabs.'); }} /></Modal>}
+    {modal === 'reset' && <Modal title="A fresh little beginning?" subtitle="Replace this scene with the original meadow. You can undo this, or export your current world first." onClose={() => setModal(null)}><div className="reset-actions"><button className="button" onClick={exportWorld}><Download size={14} />Export first</button><button className="button primary" onClick={() => { update({ objects: starterWorld(), settings: { ...DEFAULT_SETTINGS } }); setSelectedId('starter-0'); setModal(null); camera('reset'); notify('A fresh meadow. A fresh perspective.'); }}><RefreshCw size={14} />Reset the meadow</button></div></Modal>}
+  </main>;
+}

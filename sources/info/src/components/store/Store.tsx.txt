@@ -1,0 +1,81 @@
+import { useMemo, useState } from 'react'
+import { type Asset, type Category, assets, categories } from '../../data/store'
+import { sound } from '../../lib/sound'
+import { SectionHeader } from '../ui/SectionHeader'
+import { AssetCard } from './AssetCard'
+import { AssetModal } from './AssetModal'
+import { CartDock } from './CartDock'
+
+export function Store() {
+  const [filter, setFilter] = useState<Category | 'all'>('all')
+  const [cart, setCart] = useState<string[]>([])
+  const [open, setOpen] = useState<Asset | null>(null)
+
+  const visible = useMemo(() => (filter === 'all' ? assets : assets.filter((a) => a.category === filter)), [filter])
+  const counts = useMemo(() => {
+    const c: Record<string, number> = { all: assets.length }
+    for (const a of assets) c[a.category] = (c[a.category] ?? 0) + 1
+    return c
+  }, [])
+  const toggle = (id: string) => setCart((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]))
+  const cartItems = cart.map((id) => assets.find((a) => a.id === id)!).filter(Boolean)
+
+  return (
+    <section id="store" className="mx-auto max-w-6xl px-4 py-20 sm:px-6">
+      <SectionHeader index="04" eyebrow="Asset Vault & Store" title="The Maker Inventory & Shop.">
+        Print-ready tabletop miniatures with interactive 3D inspection, mechanical CAD models, AI datasets, and the book <a href="https://www.amazon.com/dp/B0HJB59YCX" target="_blank" rel="noopener noreferrer" className="underline font-bold">Do You Mind? (Amazon)</a>.
+      </SectionHeader>
+
+      {/* Categories Filter Tabs */}
+      <div role="tablist" aria-label="Filter assets" className="-mx-4 mb-8 flex gap-2 overflow-x-auto px-4 pb-2 sm:mx-0 sm:flex-wrap sm:px-0">
+        {categories.map((c) => {
+          const active = filter === c.id
+          return (
+            <button
+              key={c.id}
+              role="tab"
+              aria-selected={active}
+              onClick={() => {
+                sound.click()
+                setFilter(c.id)
+              }}
+              className={`border-2 border-black px-4 py-2 font-display text-xs transition active:translate-x-[1px] active:translate-y-[1px] ${
+                active
+                  ? 'bg-[#FFDD00] text-black block-shadow-sm font-bold'
+                  : 'bg-white text-gray-700 hover:bg-[#E8E6E3]'
+              }`}
+            >
+              <span>{c.label.toUpperCase()}</span>{' '}
+              <span className={`ml-1 font-mono text-[11px] ${active ? 'bg-black text-white px-1.5' : 'text-gray-500'}`}>
+                {counts[c.id] ?? 0}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+
+      {/* Grid of assets */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
+        {visible.map((a) => (
+          <AssetCard
+            key={a.id}
+            asset={a}
+            inCart={cart.includes(a.id)}
+            onToggle={() => toggle(a.id)}
+            onOpen={() => setOpen(a)}
+          />
+        ))}
+      </div>
+
+      <CartDock items={cartItems} onRemove={toggle} onClear={() => setCart([])} />
+      {open && (
+        <AssetModal
+          asset={open}
+          onClose={() => setOpen(null)}
+          onToggle={() => toggle(open.id)}
+          inCart={cart.includes(open.id)}
+        />
+      )}
+    </section>
+  )
+}

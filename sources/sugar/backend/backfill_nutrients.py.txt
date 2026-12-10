@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Backfill nutrient data (protein/calories/caffeine) for existing entries.
+
+Finds entries where all three nutrient columns are 0, groups them by distinct
+food_item, estimates nutrients once per distinct food (LLM first, local DB
+fallback), then UPDATEs all matching entries. Idempotent: entries that already
+have nutrient data are skipped, so re-runs only touch what's still missing.
+
+Usage:
+    SUGAR_DB_PATH=/path/to/sugar_tracker.db python3 backfill_nutrients.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import sqlite3
+from pathlib import Path
+
+import food_data
+import llm
+
+BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = Path(os.environ.get("SUGAR_DB_PATH", BASE_DIR / "sugar_tracker.db"))
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("backfill")
+
+
+def _connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+async def _estimate(food_item: str) -> dict | None:
+    """LLM estimate first; fall back to the bundled DB on any failure."""
+    try:
+        return await llm.llm_estimate(food_item)
+    except Exception as exc:  # noqa: BLE001 - fall back, never crash a backfill
+        log.warning("LLM estimate failed for %r: %s", food_item, exc)
+        match = food_data.best_food_match(food_item)
+        if match:
+            return {
+                "serving": match.get("serving"),
+                "protein_grams": match.get("protein_grams", 0.0),
+                "calories_kcal": match.get("calories_kcal", 0.0),
+                "caffeine_mg": match.get("caffeine_mg", 0.0),
+                "_via": "db_fallback",
+            }
+        return None
+
+
+async def main() -> None:
+    llm_ok = db_fallback = failed = 0
+    entries_updated = 0
+    try:
+        with _connect() as conn:
+            rows = conn.execute(
+                """SELECT DISTINCT food_item FROM entries
+                   WHERE protein_grams = 0 AND calories_kcal = 0 AND caffeine_mg = 0"""
+            ).fetchall()
+        distinct = [r["food_item"] for r in rows]
+        log.info("Found %d distinct food items lacking nutrient data", len(distinct))
+
+        for food in distinct:
+            est = await _estimate(food)
+            if not est:
+                failed += 1
+                log.warning("No estimate available for %r; skipping", food)
+                continue
+            via = est.pop("_via", "llm")
+            with _connect() as conn:
+                cur = conn.execute(
+                    """UPDATE entries
+                       SET protein_grams = ?, calories_kcal = ?, caffeine_mg = ?,
+                           serving = COALESCE(serving, ?)
+                       WHERE food_item = ?
+                         AND protein_grams = 0 AND calories_kcal = 0 AND caffeine_mg = 0""",
+                    (
+                        float(est.get("protein_grams", 0.0) or 0.0),
+                        float(est.get("calories_kcal", 0.0) or 0.0),
+                        float(est.get("caffeine_mg", 0.0) or 0.0),
+                        est.get("serving"),
+                        food,
+                    ),
+                )
+                conn.commit()
+                n = cur.rowcount
+            entries_updated += n
+            if via == "db_fallback":
+                db_fallback += 1
+            else:
+                llm_ok += 1
+            log.info("%-40s via %-11s -> %d entries", food, via, n)
+    finally:
+        await llm.shutdown()
+
+    log.info(
+        "Done: llm=%d db_fallback=%d fail=%d | entries updated=%d",
+        llm_ok, db_fallback, failed, entries_updated,
+    )
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

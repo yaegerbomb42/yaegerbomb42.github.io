@@ -1,0 +1,62 @@
+import { NextResponse, NextRequest } from "next/server";
+import { generateThumbnail } from "@/lib/thumbnails";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+export async function POST(request: NextRequest) {
+  try {
+    const { prisma } = await import("@/lib/prisma");
+    const fs = await import("fs");
+    const path = await import("path");
+
+    const formData = await request.formData();
+    const file = formData.get("file") as File;
+    const workspace = (formData.get("workspace") as string) || "regular";
+
+    if (!file) {
+      return NextResponse.json({ error: "No file provided" }, { status: 400 });
+    }
+
+    const bytes = await file.arrayBuffer();
+    const buffer = Buffer.from(bytes);
+
+    const workspaceDir = path.join(process.cwd(), "storage", workspace);
+    if (!fs.existsSync(workspaceDir)) {
+      fs.mkdirSync(workspaceDir, { recursive: true });
+    }
+    const storagePath = path.join(workspaceDir, file.name);
+    fs.writeFileSync(storagePath, buffer);
+
+    const thumbnailPath = await generateThumbnail(storagePath, file.type || "application/octet-stream", file.name);
+
+    const fileRecord = await prisma.file.create({
+      data: {
+        name: file.name,
+        path: `/storage/${workspace}/${file.name}`,
+        size: file.size,
+        type: file.type,
+        workspace,
+        thumbnailPath,
+      },
+    });
+
+    return NextResponse.json({ success: true, file: fileRecord });
+  } catch (error) {
+    console.error("Upload error:", error);
+    return NextResponse.json({ error: "Upload failed" }, { status: 500 });
+  }
+}
+
+export async function GET(request: NextRequest) {
+  const { prisma } = await import("@/lib/prisma");
+  const { searchParams } = new URL(request.url);
+  const workspace = searchParams.get("workspace") || "regular";
+
+  const files = await prisma.file.findMany({
+    where: { workspace },
+    orderBy: { createdAt: "desc" },
+  });
+
+  return NextResponse.json(files);
+}

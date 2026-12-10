@@ -1,0 +1,795 @@
+"""Sugar Tracker backend for sugar.yaeger.info.
+
+FastAPI + SQLite, serves the static UI and a JSON API.
+
+Features:
+  * Session-token auth (password == the user's lowercase name, as requested).
+  * Entry tracking (add / delete) with optional LLM-estimated sugar.
+  * Leaderboard: active users sorted lowest-total-sugar first; users with no
+    entries at all go to a separate "inactive" list.
+  * No local food DB: typed input is processed on demand by AI only —
+    "Add with AI" / Enter triggers an LLM estimate/canonicalization via
+        Azure DeepSeek Flash (adultarcher-2702) -> LiteLLM pool
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import sqlite3
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+import llm
+
+# ────────────────────────────────────────────────────────────────
+# Config
+# ────────────────────────────────────────────────────────────────
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = (BASE_DIR / ".." / ".." / "static").resolve()
+if not STATIC_DIR.exists():
+    STATIC_DIR = BASE_DIR / ".." / "static"
+STATIC_DIR = STATIC_DIR.resolve()
+
+DB_PATH = Path(os.environ.get("SUGAR_DB_PATH", BASE_DIR / "sugar_tracker.db"))
+SESSION_TTL_DAYS = int(os.environ.get("SESSION_TTL_DAYS", "30"))
+ALLOWED_USERS = [
+    u.strip().lower()
+    for u in os.environ.get(
+        "SUGAR_USERS", "alex,julie,jimmy,christine,gregg,tom"
+    ).split(",")
+    if u.strip()
+]
+
+# ────────────────────────────────────────────────────────────────
+# Database
+# ────────────────────────────────────────────────────────────────
+def _connect() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    return conn
+def init_db() -> None:
+    with _connect() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                name      TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                token      TEXT PRIMARY KEY,
+                user_name  TEXT NOT NULL REFERENCES users(name),
+                expires_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS entries (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_name   TEXT NOT NULL REFERENCES users(name),
+                food_item   TEXT NOT NULL,
+                sugar_grams REAL NOT NULL DEFAULT 0,
+                serving     TEXT,
+                category    TEXT,
+                source      TEXT,
+                entry_date  TEXT NOT NULL,
+                created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_entries_user ON entries(user_name, entry_date)")
+        for col, ddl in (("protein_grams", "REAL NOT NULL DEFAULT 0"), ("calories_kcal", "REAL NOT NULL DEFAULT 0"), ("caffeine_mg", "REAL NOT NULL DEFAULT 0")):
+            try:
+                conn.execute(f"ALTER TABLE entries ADD COLUMN {col} {ddl}")
+            except sqlite3.OperationalError:
+                pass
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS profiles (
+                user_name      TEXT PRIMARY KEY REFERENCES users(name),
+                age_years INTEGER, height_cm REAL, weight_kg REAL,
+                sex TEXT, activity TEXT, goal TEXT, method TEXT,
+                sugar_limit_g REAL, protein_g REAL, calories_kcal REAL, caffeine_mg REAL,
+                onboarded_at TEXT
+            )
+            """
+        )
+        # Seed users
+        for name in ALLOWED_USERS:
+            conn.execute("INSERT OR IGNORE INTO users (name) VALUES (?)", (name,))
+
+
+# ────────────────────────────────────────────────────────────────
+# Nutrient target engine
+# ────────────────────────────────────────────────────────────────
+GENERIC_TARGETS = {"sugar_limit_g": 50.0, "protein_g": 50.0, "calories_kcal": 2000.0, "caffeine_mg": 400.0}
+
+
+def compute_targets(age=None, height_cm=None, weight_kg=None, sex=None, activity=None, goal=None) -> dict:
+    t = dict(GENERIC_TARGETS)
+    sex = (sex or "other").lower(); activity = (activity or "moderate").lower(); goal = (goal or "maintain").lower()
+    ACTIVITY = {"sedentary": 1.2, "light": 1.375, "moderate": 1.55, "active": 1.725, "very_active": 1.9}
+    factor = ACTIVITY.get(activity, 1.55)
+    if weight_kg:
+        t["protein_g"] = round(max(weight_kg * {"lose": 1.0, "maintain": 0.9, "gain": 1.6}.get(goal, 0.9), 30.0), 1)
+    if age is not None and weight_kg and height_cm:
+        base = (10 * weight_kg) + (6.25 * height_cm) - (5 * age)
+        bmr = base + (5 if sex == "male" else -161 if sex == "female" else -78)
+        tdee = bmr * factor
+        t["calories_kcal"] = round(max(tdee + {"lose": -450, "maintain": 0, "gain": 300}.get(goal, 0), 1200.0 if sex == "female" else 1500.0), 0)
+        t["sugar_limit_g"] = round(max(t["calories_kcal"] * 0.05 / 4.0, 25.0), 1)
+    if age is not None and age < 18 and weight_kg:
+        t["caffeine_mg"] = round(min(weight_kg * 3.0, GENERIC_TARGETS["caffeine_mg"]), 0)
+    return t
+
+
+def _profile_row(conn, user):
+    return conn.execute("SELECT * FROM profiles WHERE user_name = ?", (user,)).fetchone()
+
+
+def get_targets(conn, user):
+    row = _profile_row(conn, user)
+    base = dict(GENERIC_TARGETS)
+    if row:
+        for k in base:
+            if row[k] is not None:
+                base[k] = float(row[k])
+    return base
+
+
+def is_onboarded(conn, user) -> bool:
+    row = _profile_row(conn, user)
+    return bool(row and row["onboarded_at"])
+
+
+def upsert_profile(conn, user, *, method, age=None, height_cm=None, weight_kg=None, sex=None, activity=None, goal=None, manual=None) -> dict:
+    if method == "manual":
+        t = dict(GENERIC_TARGETS); manual = manual or {}
+        for k in ("sugar_limit_g", "protein_g", "calories_kcal", "caffeine_mg"):
+            if manual.get(k) is not None:
+                try:
+                    t[k] = float(manual[k])
+                except (TypeError, ValueError):
+                    pass
+    elif method in ("calc", "computed", "personal"):
+        t = compute_targets(age=age, height_cm=height_cm, weight_kg=weight_kg, sex=sex, activity=activity, goal=goal)
+    else:
+        t = dict(GENERIC_TARGETS)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    conn.execute(
+        """INSERT INTO profiles (user_name, age_years, height_cm, weight_kg, sex, activity, goal, method,
+                                 sugar_limit_g, protein_g, calories_kcal, caffeine_mg, onboarded_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(user_name) DO UPDATE SET
+             age_years=excluded.age_years, height_cm=excluded.height_cm, weight_kg=excluded.weight_kg,
+             sex=excluded.sex, activity=excluded.activity, goal=excluded.goal, method=excluded.method,
+             sugar_limit_g=excluded.sugar_limit_g, protein_g=excluded.protein_g,
+             calories_kcal=excluded.calories_kcal, caffeine_mg=excluded.caffeine_mg, onboarded_at=excluded.onboarded_at""",
+        (user, age, height_cm, weight_kg, sex, activity, goal, method,
+         t["sugar_limit_g"], t["protein_g"], t["calories_kcal"], t["caffeine_mg"], now),
+    )
+    conn.commit()
+    return t
+
+
+# ────────────────────────────────────────────────────────────────
+# Auth helpers
+# ────────────────────────────────────────────────────────────────
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _expiry() -> str:
+    return (datetime.now(timezone.utc) + timedelta(days=SESSION_TTL_DAYS)).isoformat(
+        timespec="seconds"
+    )
+
+
+def _create_session(conn: sqlite3.Connection, name: str) -> str:
+    token = secrets.token_hex(32)
+    conn.execute(
+        "INSERT INTO sessions (token, user_name, expires_at) VALUES (?, ?, ?)",
+        (token, name, _expiry()),
+    )
+    return token
+
+
+def _authed_user(conn: sqlite3.Connection, authorization: str | None) -> str:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    token = authorization.split(" ", 1)[1].strip()
+    row = conn.execute(
+        "SELECT user_name, expires_at FROM sessions WHERE token = ?", (token,)
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+    if row["expires_at"] < _now():
+        conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+        conn.commit()
+        raise HTTPException(status_code=401, detail="Session expired")
+    return row["user_name"]
+
+# ────────────────────────────────────────────────────────────────
+# Pydantic models
+# ────────────────────────────────────────────────────────────────
+class LoginRequest(BaseModel):
+    name: str
+    password: str | None = None  # default: name (password == name)
+
+
+class EntryCreate(BaseModel):
+    food_item: str = Field(min_length=1, max_length=200)
+    sugar_grams: float | None = Field(default=None, ge=0, le=500)
+    protein_grams: float | None = Field(default=None, ge=0, le=500)
+    calories_kcal: float | None = Field(default=None, ge=0, le=5000)
+    caffeine_mg: float | None = Field(default=None, ge=0, le=2000)
+    serving: str | None = Field(default=None, max_length=200)
+    category: str | None = Field(default=None, max_length=50)
+    source: str | None = Field(default=None, max_length=20)
+
+
+class EstimateRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=300)
+
+
+class ProfileUpsert(BaseModel):
+    user: str = Field(min_length=1, max_length=50)
+    method: str = Field(default="generic", max_length=20)
+    age: int | None = Field(default=None, ge=1, le=120)
+    height_cm: float | None = Field(default=None, ge=50, le=250)
+    weight_kg: float | None = Field(default=None, ge=5, le=400)
+    sex: str | None = Field(default=None, max_length=10)
+    activity: str | None = Field(default=None, max_length=20)
+    goal: str | None = Field(default=None, max_length=20)
+    manual: dict | None = None
+
+
+# ────────────────────────────────────────────────────────────────
+# App lifecycle
+# ────────────────────────────────────────────────────────────────
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    try:
+        yield
+    finally:
+        await llm.shutdown()
+
+
+app = FastAPI(title="Sugar Tracker", version="1.0.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ────────────────────────────────────────────────────────────────
+# Auth endpoints
+# ────────────────────────────────────────────────────────────────
+@app.post("/api/login")
+async def login(req: LoginRequest):
+    name = req.name.strip().lower()
+    supplied = (req.password or "").strip().lower() or name
+    if name not in ALLOWED_USERS:
+        raise HTTPException(status_code=404, detail="User not found")
+    if supplied != name:
+        raise HTTPException(status_code=401, detail="Invalid password")
+    with _connect() as conn:
+        token = _create_session(conn, name)
+        conn.execute("DELETE FROM sessions WHERE expires_at < ?", (_now(),))
+    return {"status": "ok", "user": name, "token": token}
+
+
+@app.post("/api/logout")
+async def logout(authorization: str | None = Header(default=None)):
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+        with _connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+            conn.commit()
+    return {"status": "ok"}
+
+# ────────────────────────────────────────────────────────────────
+# Estimation endpoints
+# ────────────────────────────────────────────────────────────────
+@app.post("/api/estimate")
+async def estimate(req: EstimateRequest, authorization: str | None = Header(default=None)):
+    with _connect() as conn:
+        user = _authed_user(conn, authorization)
+    query = req.query.strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="Empty query")
+
+    try:
+        est = await llm.llm_estimate(query)
+        return {**est, "estimated_by": user}
+    except Exception as exc:
+        import logging
+        logging.getLogger("sugar").warning("LLM estimate failed: %s", exc)
+        raise HTTPException(status_code=502, detail="AI estimate unavailable — try again")
+
+
+# ────────────────────────────────────────────────────────────────
+# Entry endpoints
+# ────────────────────────────────────────────────────────────────
+@app.post("/api/entries")
+async def add_entry(req: EntryCreate, authorization: str | None = Header(default=None)):
+    with _connect() as conn:
+        user = _authed_user(conn, authorization)
+        food = req.food_item.strip()
+        if not food:
+            raise HTTPException(status_code=400, detail="Food item required")
+
+        sugar = req.sugar_grams
+        protein = req.protein_grams
+        calories = req.calories_kcal
+        caffeine = req.caffeine_mg
+        serving = req.serving
+        category = req.category
+        source = req.source
+
+        # AI-first: free-text entries are canonicalized + estimated by the LLM.
+        # Entries carrying explicit nutrient values (tapped AI suggestion, edits) skip the LLM call.
+        if sugar is None:
+            try:
+                est = await llm.llm_canonicalize(food)
+                food = est["food_item"]
+                sugar = est["sugar_grams"]
+                protein = protein if protein is not None else est["protein_grams"]
+                calories = calories if calories is not None else est["calories_kcal"]
+                caffeine = caffeine if caffeine is not None else est["caffeine_mg"]
+                serving = serving or est["serving"]
+                category = category or est["category"]
+                source = "llm"
+            except Exception as exc:
+                import logging
+                logging.getLogger("sugar").warning("LLM canonicalization failed: %s", exc)
+                raise HTTPException(status_code=502, detail="AI estimate unavailable — try again")
+        else:
+            source = source or "llm"
+
+        protein = float(protein) if protein is not None else 0.0
+        calories = float(calories) if calories is not None else 0.0
+        caffeine = float(caffeine) if caffeine is not None else 0.0
+
+        today = date.today().isoformat()
+        cur = conn.execute(
+            """INSERT INTO entries
+               (user_name, food_item, sugar_grams, protein_grams, calories_kcal, caffeine_mg, serving, category, source, entry_date)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (user, food, float(sugar), protein, calories, caffeine, serving, category, source, today),
+        )
+        conn.commit()
+        entry_id = cur.lastrowid
+    return {
+        "status": "ok",
+        "id": entry_id,
+        "food_item": food,
+        "sugar_grams": float(sugar),
+        "protein_grams": protein,
+        "calories_kcal": calories,
+        "caffeine_mg": caffeine,
+        "serving": serving,
+        "category": category,
+        "source": source,
+        "user": user,
+        "entry_date": today,
+    }
+
+
+@app.delete("/api/entries/{entry_id}")
+async def delete_entry(entry_id: int, authorization: str | None = Header(default=None)):
+    with _connect() as conn:
+        user = _authed_user(conn, authorization)
+        row = conn.execute("SELECT id FROM entries WHERE id = ? AND user_name = ?", (entry_id, user)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Entry not found")
+        conn.execute("DELETE FROM entries WHERE id = ?", (entry_id,))
+        conn.commit()
+    return {"status": "ok", "deleted": entry_id}
+
+
+class EntryUpdate(BaseModel):
+    food_item: str | None = Field(default=None, max_length=200)
+    sugar_grams: float | None = Field(default=None, ge=0, le=500)
+    protein_grams: float | None = Field(default=None, ge=0, le=500)
+    calories_kcal: float | None = Field(default=None, ge=0, le=5000)
+    caffeine_mg: float | None = Field(default=None, ge=0, le=2000)
+    serving: str | None = Field(default=None, max_length=200)
+    category: str | None = Field(default=None, max_length=50)
+
+
+@app.patch("/api/entries/{entry_id}")
+async def update_entry(entry_id: int, req: EntryUpdate, authorization: str | None = Header(default=None)):
+    with _connect() as conn:
+        user = _authed_user(conn, authorization)
+        row = conn.execute(
+            "SELECT id, food_item, sugar_grams, serving, category, source, entry_date FROM entries WHERE id = ? AND user_name = ?",
+            (entry_id, user),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Entry not found")
+
+        updates = {k: v for k, v in req.model_dump(exclude_unset=True).items() if v is not None}
+        if "food_item" in updates:
+            updates["food_item"] = updates["food_item"].strip()
+            if not updates["food_item"]:
+                raise HTTPException(status_code=400, detail="Food item required")
+        if updates:
+            # Any user edit overrides the source to "manual"
+            updates["source"] = "manual"
+            cols = ", ".join(f"{k} = ?" for k in updates)
+            conn.execute(f"UPDATE entries SET {cols} WHERE id = ?", (*updates.values(), entry_id))
+            conn.commit()
+
+        row = conn.execute(
+            "SELECT id, food_item, sugar_grams, protein_grams, calories_kcal, caffeine_mg, serving, category, source, entry_date FROM entries WHERE id = ?",
+            (entry_id,),
+        ).fetchone()
+    return {
+        "status": "ok",
+        "id": row["id"],
+        "food_item": row["food_item"],
+        "sugar_grams": row["sugar_grams"],
+        "protein_grams": row["protein_grams"],
+        "calories_kcal": row["calories_kcal"],
+        "caffeine_mg": row["caffeine_mg"],
+        "serving": row["serving"],
+        "category": row["category"],
+        "source": row["source"],
+        "entry_date": row["entry_date"],
+    }
+
+# ────────────────────────────────────────────────────────────────
+# Leaderboard
+# ────────────────────────────────────────────────────────────────
+@app.get("/api/leaderboard")
+async def leaderboard(authorization: str | None = Header(default=None)):
+    with _connect() as conn:
+        user = _authed_user(conn, authorization)
+        today = date.today().isoformat()
+        week_start = (date.today() - timedelta(days=6)).isoformat()
+        active_rows = conn.execute(
+            """
+            SELECT u.name,
+                   COUNT(e.id) AS entry_count,
+                   COALESCE(SUM(e.sugar_grams), 0) AS total_sugar,
+                   COALESCE(SUM(CASE WHEN e.entry_date = ? THEN e.sugar_grams ELSE 0 END), 0) AS day_sugar,
+                   COALESCE(SUM(CASE WHEN e.entry_date >= ? THEN e.sugar_grams ELSE 0 END), 0) AS week_sugar,
+                   COALESCE(SUM(CASE WHEN e.entry_date = ? THEN e.protein_grams ELSE 0 END), 0) AS day_protein,
+                   COALESCE(SUM(CASE WHEN e.entry_date = ? THEN e.calories_kcal ELSE 0 END), 0) AS day_calories,
+                   COALESCE(SUM(CASE WHEN e.entry_date = ? THEN e.caffeine_mg ELSE 0 END), 0) AS day_caffeine,
+                   SUM(CASE WHEN e.entry_date = ? THEN 1 ELSE 0 END) AS day_entries
+            FROM users u
+            JOIN entries e ON e.user_name = u.name
+            GROUP BY u.name
+            ORDER BY total_sugar ASC, entry_count DESC, u.name ASC
+            """,
+            (today, week_start, today, today, today, today),
+        ).fetchall()
+        inactive_rows = conn.execute(
+            """
+            SELECT u.name FROM users u
+            LEFT JOIN entries e ON e.user_name = u.name
+            WHERE e.id IS NULL
+            ORDER BY u.name ASC
+            """
+        ).fetchall()
+
+    active = []
+    for rank, row in enumerate(active_rows, start=1):
+        active.append(
+            {
+                "rank": rank,
+                "name": row["name"],
+                "entry_count": row["entry_count"],
+                "day_entries": row["day_entries"],
+                "total_sugar": round(float(row["total_sugar"]), 1),
+                "day_sugar": round(float(row["day_sugar"]), 1),
+                "week_sugar": round(float(row["week_sugar"]), 1),
+                "day_protein": round(float(row["day_protein"]), 1),
+                "day_calories": round(float(row["day_calories"]), 1),
+                "day_caffeine": round(float(row["day_caffeine"]), 1),
+                "is_me": row["name"] == user,
+            }
+        )
+
+    with _connect() as conn:
+        targets = {u: get_targets(conn, u) for u in ALLOWED_USERS}
+    return {
+        "active": active,
+        "inactive": [r["name"] for r in inactive_rows],
+        "me": user,
+        "today": today,
+        "targets": targets,
+    }
+
+
+# ────────────────────────────────────────────────────────────────
+# Weekly archive (Mon–Sun). Past weeks persist: computed from entries.
+# ────────────────────────────────────────────────────────────────
+def _week_bounds(anchor: date) -> tuple[date, date]:
+    start = anchor - timedelta(days=anchor.weekday())  # Monday
+    return start, start + timedelta(days=6)            # Sunday
+
+
+@app.get("/api/weeks/list")
+async def weeks_list(authorization: str | None = Header(default=None)):
+    with _connect() as conn:
+        _authed_user(conn, authorization)
+        row = conn.execute("SELECT MIN(entry_date) AS first FROM entries").fetchone()
+    first = row["first"]
+    if not first:
+        return {"weeks": []}
+    cur_start, _ = _week_bounds(date.today())
+    first_start, _ = _week_bounds(date.fromisoformat(first))
+    weeks, s = [], cur_start
+    while s >= first_start:
+        weeks.append(s.isoformat())
+        s -= timedelta(days=7)
+    return {"weeks": weeks}
+
+
+@app.get("/api/weeks/{week_start}")
+async def week_detail(week_start: str, authorization: str | None = Header(default=None)):
+    with _connect() as conn:
+        _authed_user(conn, authorization)
+        try:
+            anchor = date.fromisoformat(week_start)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="week_start must be YYYY-MM-DD")
+        start, end = _week_bounds(anchor)
+        rows = conn.execute(
+            "SELECT user_name, entry_date, COALESCE(SUM(sugar_grams),0) AS s "
+            "FROM entries WHERE entry_date BETWEEN ? AND ? GROUP BY user_name, entry_date",
+            (start.isoformat(), end.isoformat()),
+        ).fetchall()
+        targets = {u: get_targets(conn, u) for u in ALLOWED_USERS}
+
+    per_user: dict[str, dict[str, float]] = {u: {} for u in ALLOWED_USERS}
+    for r in rows:
+        per_user.setdefault(r["user_name"], {})[r["entry_date"]] = round(float(r["s"]), 1)
+
+    dates = [(start + timedelta(days=i)).isoformat() for i in range(7)]
+    today = date.today().isoformat()
+    users = []
+    for u in ALLOWED_USERS:
+        days = [round(per_user[u].get(d, 0.0), 1) for d in dates]
+        logged = sum(1 for d in dates if d in per_user[u] and d <= today)
+        users.append({
+            "name": u,
+            "days": days,
+            "total": round(sum(days), 1),
+            "days_logged": logged,
+        })
+
+    is_current = start <= date.today() <= end
+    complete = end < date.today()
+    # Winner: lowest weekly total among users with >=1 logged day.
+    # Ties broken by more days logged, then name.
+    contenders = [u for u in users if u["days_logged"] > 0]
+    contenders.sort(key=lambda u: (u["total"], -u["days_logged"], u["name"]))
+    winner = None
+    if complete and contenders:
+        w = contenders[0]
+        winner = {"name": w["name"], "total": w["total"], "days_logged": w["days_logged"]}
+
+    users.sort(key=lambda u: (u["total"] if u["days_logged"] > 0 else float("inf"), u["name"]))
+    return {
+        "week_start": start.isoformat(),
+        "week_end": end.isoformat(),
+        "dates": dates,
+        "today": today,
+        "is_current": is_current,
+        "complete": complete,
+        "winner": winner,
+        "users": users,
+        "targets": targets,
+    }
+
+
+# ────────────────────────────────────────────────────────────────
+# Leaderboard chart series (intra-day cumulative + weekly totals)
+# ────────────────────────────────────────────────────────────────
+@app.get("/api/leaderboard/chart")
+async def leaderboard_chart(authorization: str | None = Header(default=None)):
+    with _connect() as conn:
+        _authed_user(conn, authorization)
+        today = date.today().isoformat()
+        week_start = (date.today() - timedelta(days=6)).isoformat()
+        rows = conn.execute(
+            "SELECT user_name, sugar_grams, entry_date, created_at FROM entries WHERE entry_date >= ?",
+            (week_start,),
+        ).fetchall()
+
+    day_lines = {u: [] for u in ALLOWED_USERS}
+    week = {u: [0.0] * 7 for u in ALLOWED_USERS}
+    for r in rows:
+        u = r["user_name"]
+        s = float(r["sugar_grams"] or 0)
+        # intra-day minute-of-day (from created_at, fall back to midday)
+        minute = 720
+        try:
+            ts = r["created_at"] or ""
+            hh, mm = int(ts[11:13]), int(ts[14:16])
+            minute = hh * 60 + mm
+        except Exception:
+            pass
+        if r["entry_date"] == today:
+            day_lines[u].append([minute, s])
+        idx = (date.fromisoformat(r["entry_date"]) - date.fromisoformat(week_start)).days
+        if 0 <= idx < 7:
+            week[u][idx] += s
+
+    # sort each user's intra-day points and accumulate
+    day_series = {}
+    for u, pts in day_lines.items():
+        pts.sort(key=lambda p: p[0])
+        run = 0.0
+        day_series[u] = [[m, round(run := run + s, 1)] for m, s in pts]
+    week_series = {u: [round(x, 1) for x in week[u]] for u in ALLOWED_USERS}
+
+    week_dates = [(date.fromisoformat(week_start) + timedelta(days=i)).isoformat() for i in range(7)]
+    return {
+        "dates": week_dates,
+        "day": day_series,      # user -> [[minute, cumSugar], ...] (today)
+        "week": week_series,    # user -> [d0..d6] totals
+        "users": ALLOWED_USERS,
+    }
+
+
+# ────────────────────────────────────────────────────────────────
+# My recent entries
+# ────────────────────────────────────────────────────────────────
+@app.get("/api/me")
+async def me(authorization: str | None = Header(default=None)):
+    with _connect() as conn:
+        user = _authed_user(conn, authorization)
+        today = date.today().isoformat()
+        rows = conn.execute(
+            """
+            SELECT id, food_item, sugar_grams, protein_grams, calories_kcal, caffeine_mg, serving, category, source, entry_date, created_at
+            FROM entries
+            WHERE user_name = ? AND entry_date = ?
+            ORDER BY id DESC
+            LIMIT 100
+            """,
+            (user, today),
+        ).fetchall()
+        total = conn.execute(
+            "SELECT COALESCE(SUM(sugar_grams), 0) FROM entries WHERE user_name = ? AND entry_date = ?",
+            (user, today),
+        ).fetchone()[0]
+        agg = conn.execute(
+            """SELECT COALESCE(SUM(protein_grams),0) AS p, COALESCE(SUM(calories_kcal),0) AS c, COALESCE(SUM(caffeine_mg),0) AS cf
+               FROM entries WHERE user_name = ? AND entry_date = ?""",
+            (user, today),
+        ).fetchone()
+        all_time = conn.execute(
+            "SELECT COALESCE(SUM(sugar_grams), 0) FROM entries WHERE user_name = ?",
+            (user,),
+        ).fetchone()[0]
+        week_start = (date.today() - timedelta(days=6)).isoformat()
+        day_rows = conn.execute(
+            "SELECT entry_date, COALESCE(SUM(sugar_grams), 0) AS s FROM entries WHERE user_name = ? AND entry_date >= ? GROUP BY entry_date",
+            (user, week_start),
+        ).fetchall()
+        by_day = {r["entry_date"]: round(float(r["s"]), 1) for r in day_rows}
+        daily = [
+            {"date": (date.today() - timedelta(days=6 - i)).isoformat(),
+             "sugar": by_day.get((date.today() - timedelta(days=6 - i)).isoformat(), 0.0)}
+            for i in range(7)
+        ]
+        targets = get_targets(conn, user)
+        onboarded = is_onboarded(conn, user)
+
+    return {
+        "user": user,
+        "today": today,
+        "today_total": round(float(total), 1),
+        "today_protein": round(float(agg["p"]), 1),
+        "today_calories": round(float(agg["c"]), 1),
+        "today_caffeine": round(float(agg["cf"]), 1),
+        "all_time_total": round(float(all_time), 1),
+        "entries": [dict(r) for r in rows],
+        "daily": daily,
+        "targets": targets,
+        "onboarded": onboarded,
+    }
+
+
+# ────────────────────────────────────────────────────────────────
+# Nutrient profile / targets
+# ────────────────────────────────────────────────────────────────
+@app.get("/api/profile/{name}")
+async def get_profile(name: str, authorization: str | None = Header(default=None)):
+    with _connect() as conn:
+        _authed_user(conn, authorization)
+        name = name.strip().lower()
+        if name not in ALLOWED_USERS:
+            raise HTTPException(status_code=404, detail="Unknown user")
+        row = _profile_row(conn, name)
+        return {
+            "user": name,
+            "onboarded": bool(row and row["onboarded_at"]),
+            "profile": {k: row[k] for k in ("age_years", "height_cm", "weight_kg", "sex", "activity", "goal", "method")} if row else None,
+            "targets": get_targets(conn, name),
+        }
+
+
+@app.post("/api/profile")
+async def set_profile(req: ProfileUpsert, authorization: str | None = Header(default=None)):
+    with _connect() as conn:
+        _authed_user(conn, authorization)
+        name = req.user.strip().lower()
+        if name not in ALLOWED_USERS:
+            raise HTTPException(status_code=404, detail="Unknown user")
+        t = upsert_profile(
+            conn, name, method=req.method,
+            age=req.age, height_cm=req.height_cm, weight_kg=req.weight_kg,
+            sex=(req.sex or "other").lower(), activity=req.activity, goal=req.goal,
+            manual=req.manual,
+        )
+    return {"status": "ok", "user": name, "method": req.method, "targets": t}
+
+# ────────────────────────────────────────────────────────────────
+# Autofill search
+# ────────────────────────────────────────────────────────────────
+@app.get("/api/search")
+async def search(
+    q: str = Query(default="", max_length=100),
+    limit: int = Query(default=8, ge=1, le=12),
+    authorization: str | None = Header(default=None),
+):
+    with _connect() as conn:
+        _authed_user(conn, authorization)
+    # Autofill is AI-on-demand only (the "Add with AI" row); typing never
+    # fires background LLM calls.
+    return {"matches": [], "query": q.strip()}
+
+
+# ────────────────────────────────────────────────────────────────
+# Health + static UI
+# ────────────────────────────────────────────────────────────────
+@app.get("/api/health")
+async def health():
+    return {"status": "ok", "users": ALLOWED_USERS, "db": str(DB_PATH), "static": str(STATIC_DIR)}
+
+
+@app.get("/")
+async def index():
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/app.css")
+async def css():
+    return FileResponse(STATIC_DIR / "app.css")
+
+
+@app.get("/app.js")
+async def js():
+    return FileResponse(STATIC_DIR / "app.js")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.environ.get("PORT", "8016"))
+    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)

@@ -1,0 +1,136 @@
+import { promises as fs } from 'fs';
+import path from 'path';
+
+// DeepSeek V4 Flash pricing: $0.14 per 1M tokens (both input and output)
+const COST_PER_MILLION_TOKENS = 0.14;
+
+// Default total credits from environment or 1000
+const TOTAL_CREDITS = Number(process.env.INITIAL_AZURE_CREDITS) || 1000.00;
+
+interface CreditData {
+  credits_remaining: number;
+  total_tokens_used: number;
+  usage_history: Array<{
+    timestamp: string;
+    tokens: number;
+    cost: number;
+    model: string;
+    request_id?: string;
+  }>;
+}
+
+const CREDITS_FILE = path.join(process.cwd(), 'data', 'credits.json');
+
+async function ensureDataDir() {
+  const dir = path.dirname(CREDITS_FILE);
+  try {
+    await fs.mkdir(dir, { recursive: true });
+  } catch (err) {}
+}
+
+async function loadData(): Promise<CreditData> {
+  await ensureDataDir();
+  try {
+    const content = await fs.readFile(CREDITS_FILE, 'utf8');
+    const data = JSON.parse(content);
+    if (!data || typeof data !== 'object') throw new Error('Invalid data');
+    if (!Array.isArray(data.usage_history)) data.usage_history = [];
+    return data as CreditData;
+  } catch (err) {
+    return {
+      credits_remaining: TOTAL_CREDITS,
+      total_tokens_used: 0,
+      usage_history: [],
+    };
+  }
+}
+
+async function saveData(data: CreditData) {
+  await ensureDataDir();
+  await fs.writeFile(CREDITS_FILE, JSON.stringify(data, null, 2));
+}
+
+export async function checkCreditsAvailable(estimatedTokens: number = 4000): Promise<boolean> {
+  const data = await loadData();
+  const estimatedCost = (estimatedTokens / 1000000) * COST_PER_MILLION_TOKENS;
+  return (data?.credits_remaining || 0) > estimatedCost;
+}
+
+export async function deductCredits(tokens: number, model: string = 'unknown', request_id?: string): Promise<any> {
+  const data = await loadData();
+  const cost = (tokens / 1000000) * COST_PER_MILLION_TOKENS;
+  
+  if (data.credits_remaining <= 0) return { success: false, error: 'Insufficient credits', remaining: data.credits_remaining };
+
+  data.credits_remaining -= cost;
+  data.total_tokens_used += tokens;
+  
+  if (!Array.isArray(data.usage_history)) data.usage_history = [];
+  data.usage_history.push({
+    timestamp: new Date().toISOString(),
+    tokens,
+    cost,
+    model,
+    request_id
+  });
+
+  if (data.usage_history.length > 1000) {
+    data.usage_history = data.usage_history.slice(-1000);
+  }
+
+  await saveData(data);
+  return { success: true, remaining: data.credits_remaining, cost };
+}
+
+export async function getCreditBalance() {
+  const data = await loadData();
+  const now = new Date();
+  const today = now.toISOString().split('T')[0];
+  const thisMonth = now.toISOString().slice(0, 7);
+
+  const history = Array.isArray(data.usage_history) ? data.usage_history : [];
+
+  const tokensToday = history
+    .filter(record => record && record.timestamp && record.timestamp.startsWith(today))
+    .reduce((sum, record) => sum + (record.tokens || 0), 0);
+
+  const tokensThisMonth = history
+    .filter(record => record && record.timestamp && record.timestamp.startsWith(thisMonth))
+    .reduce((sum, record) => sum + (record.tokens || 0), 0);
+
+  const totalRequests = history.filter(r => r && r.cost > 0).length;
+  const totalCost = history.filter(r => r && r.cost > 0).reduce((sum, r) => sum + r.cost, 0);
+  const requestsToday = history.filter(r => r && r.timestamp && r.timestamp.startsWith(today) && r.cost > 0).length;
+  const requestsThisMonth = history.filter(r => r && r.timestamp && r.timestamp.startsWith(thisMonth) && r.cost > 0).length;
+
+  return {
+    credits_remaining: data.credits_remaining,
+    total_tokens_used: data.total_tokens_used,
+    tokens_today: tokensToday,
+    tokens_this_month: tokensThisMonth,
+    total_requests: totalRequests,
+    total_cost: totalCost,
+    average_tokens_per_request: totalRequests > 0 ? data.total_tokens_used / totalRequests : 0,
+    requests_today: requestsToday,
+    requests_this_month: requestsThisMonth,
+  };
+}
+
+export async function addCredits(amount: number, reason: string) {
+  const data = await loadData();
+  data.credits_remaining += amount;
+  await saveData(data);
+}
+
+export async function resetCredits(newTotal?: number) {
+  const data = await loadData();
+  data.credits_remaining = newTotal || TOTAL_CREDITS;
+  data.total_tokens_used = 0;
+  data.usage_history = [];
+  await saveData(data);
+}
+
+export async function getUsageStats() {
+  const data = await loadData();
+  return Array.isArray(data.usage_history) ? data.usage_history : [];
+}

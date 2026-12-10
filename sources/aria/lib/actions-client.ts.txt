@@ -1,0 +1,44 @@
+// Client shim used only by the GitHub Pages static build (swapped in for ../app/actions).
+import type { RpcMethod } from './rpc-methods';
+
+const API = 'https://aria.147-224-158-118.sslip.io/api/rpc';
+const KEY = 'aria_token';
+
+async function call(fn: string, ...args: any[]): Promise<any> {
+  const token = typeof window !== 'undefined' ? localStorage.getItem(KEY) : null;
+  const res = await fetch(API, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ fn, args }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (data.token) localStorage.setItem(KEY, data.token);
+  if (data.cleared) localStorage.removeItem(KEY);
+  if (!res.ok) throw new Error(data.error || `RPC ${fn} failed (${res.status})`);
+  return data.result;
+}
+
+type Curated = Array<{ title: string; priority: 'high' | 'medium' | 'low'; durationMin: number; difficulty?: number }>;
+// Constrained to the shared registry, so a typo here is a type error rather than a 404 at runtime.
+type RpcCall = (...args: any[]) => Promise<any>;
+const mk = <M extends RpcMethod>(fn: M): RpcCall => (...args: any[]) => call(fn, ...args);
+export const getCurrentUser = mk('getCurrentUser');
+export const signupUser = mk('signupUser');
+export const loginUser = mk('loginUser');
+export const logoutUser = mk('logoutUser');
+export const fetchUserTasks = mk('fetchUserTasks');
+export const createUserTasks = mk('createUserTasks');
+export const toggleUserTask = mk('toggleUserTask');
+export const decreaseMultiplier = mk('decreaseMultiplier');
+export const clearAllUserTasks = mk('clearAllUserTasks');
+export const fetchArchivedTasks = mk('fetchArchivedTasks');
+export const updateTaskOrder = mk('updateTaskOrder');
+export const updateUserSettings = mk('updateUserSettings');
+const mkCurated = <M extends RpcMethod>(fn: M) =>
+  (input: string): Promise<Curated> => call(fn, input);
+export const curateTasksWithGroq = mkCurated('curateTasksWithGroq');
+export const curateTasksWithSwarmConnect = mkCurated('curateTasksWithSwarmConnect');
+export const curateTasksWithGemini = mkCurated('curateTasksWithGemini');
+export const curateTasksWithCerebras = mkCurated('curateTasksWithCerebras');
+export const curateTasksWithMistral = mkCurated('curateTasksWithMistral');
+export type { UserProfile } from '../app/actions';

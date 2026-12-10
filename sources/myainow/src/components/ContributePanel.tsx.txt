@@ -1,0 +1,114 @@
+import { useState } from 'react'
+import { useMyAIStore } from '../store/useMyAIStore'
+import type { ContributeKind } from '../engine/types'
+import { X, Dices } from 'lucide-react'
+
+const KINDS: { id: ContributeKind; label: string; blurb: string }[] = [
+  { id: 'memory', label: 'Memory', blurb: 'Teach it something to remember' },
+  { id: 'training', label: 'Training data', blurb: 'Upload a text/image shard' },
+  { id: 'personality', label: 'Personality', blurb: 'Add a trait (or roll random)' },
+]
+
+export function ContributePanel() {
+  const open = useMyAIStore((s) => s.contributeOpen)
+  const setContributeOpen = useMyAIStore((s) => s.setContributeOpen)
+  const contribute = useMyAIStore((s) => s.contribute)
+  const you = useMyAIStore((s) => s.you)
+
+  const [kind, setKind] = useState<ContributeKind>('memory')
+  const [memoryText, setMemoryText] = useState('')
+  const [trait, setTrait] = useState('curious wanderer')
+  const [strength, setStrength] = useState(0.7)
+  const [label, setLabel] = useState('shard.txt')
+  const [preview, setPreview] = useState('')
+
+  if (!open) return null
+
+  const onFile = async (file: File | null) => {
+    if (!file) return
+    setLabel(file.name.slice(0, 64))
+    if (file.type.startsWith('text') || /\.(txt|md|json)$/i.test(file.name)) {
+      setPreview((await file.text()).slice(0, 400))
+    } else {
+      setPreview(`[file:${file.type || 'bin'} size=${file.size}]`)
+    }
+  }
+
+  const submit = (random = false) => {
+    if (kind === 'memory') {
+      if (!memoryText.trim()) return
+      contribute('memory', { text: memoryText })
+    } else if (kind === 'training') {
+      if (!label.trim() && !preview.trim()) return
+      contribute('training', { label, preview })
+    } else {
+      contribute('personality', random ? { random: true } : { trait, strength }, { random })
+    }
+  }
+
+  return (
+    <aside className="panel absolute inset-x-3 bottom-3 top-3 z-30 flex flex-col overflow-hidden rounded-2xl sm:inset-auto sm:bottom-6 sm:right-6 sm:top-24 sm:w-[420px]">
+      <div className="flex items-center justify-between border-b border-pink-500/30 px-4 py-3">
+        <div>
+          <h3 className="font-display text-sm text-pink-300">Contribute a LoRA</h3>
+          <p className="text-xs text-slate-400">1 change / {Math.round(you.cooldownMs / 60000)} min · trains in background</p>
+        </div>
+        <button type="button" className="btn-ghost rounded-lg p-2" onClick={() => setContributeOpen(false)} aria-label="Close">
+          <X size={16} />
+        </button>
+      </div>
+
+      <div className="scrollbar-thin flex-1 space-y-3 overflow-y-auto p-4">
+        <div className="grid grid-cols-1 gap-2">
+          {KINDS.map((k) => (
+            <button
+              key={k.id}
+              type="button"
+              onClick={() => setKind(k.id)}
+              className={`rounded-xl px-3 py-2 text-left text-xs ${kind === k.id ? 'btn-neon' : 'btn-ghost'}`}
+            >
+              <div className="font-semibold">{k.label}</div>
+              <div className="opacity-80">{k.blurb}</div>
+            </button>
+          ))}
+        </div>
+
+        {kind === 'memory' && (
+          <textarea
+            className="input-neon min-h-28"
+            placeholder="A memory the shared mind should keep…"
+            value={memoryText}
+            onChange={(e) => setMemoryText(e.target.value)}
+          />
+        )}
+
+        {kind === 'training' && (
+          <div className="space-y-2">
+            <input type="file" accept="image/*,.txt,.md,.json" onChange={(e) => void onFile(e.target.files?.[0] ?? null)} className="text-xs text-slate-300" />
+            <input className="input-neon" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Shard label" />
+            <textarea className="input-neon min-h-24" value={preview} onChange={(e) => setPreview(e.target.value)} placeholder="Text content / notes" />
+          </div>
+        )}
+
+        {kind === 'personality' && (
+          <div className="space-y-2">
+            <input className="input-neon" value={trait} onChange={(e) => setTrait(e.target.value)} placeholder="Trait label" />
+            <label className="block text-xs text-slate-400">
+              Strength {Math.round(strength * 100)}%
+              <input type="range" min={0} max={1} step={0.05} value={strength} onChange={(e) => setStrength(Number(e.target.value))} className="mt-1 w-full" />
+            </label>
+            <button type="button" className="btn-ghost inline-flex w-full items-center justify-center gap-2 rounded-xl py-2 text-xs" onClick={() => submit(true)}>
+              <Dices size={14} /> Roll random trait & queue LoRA
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="border-t border-pink-500/30 p-3">
+        <button type="button" className="btn-neon w-full rounded-xl py-3 text-sm" onClick={() => submit(false)}>
+          Queue LoRA for training
+        </button>
+      </div>
+    </aside>
+  )
+}

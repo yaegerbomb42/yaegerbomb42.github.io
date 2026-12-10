@@ -1,0 +1,14 @@
+/**
+ * STRIKE LORDS: FACTION WARS - FX Subsystem Barrel Export
+ */
+
+export { LeagueShaders, LEAGUE_TIERS } from './LeagueShaders.js';
+export { ParticleSystem, TRAIL_MODES } from './ParticleSystem.js';
+export { ClutchCam } from './ClutchCam.js';
+export { DiscoFX } from './DiscoFX.js';
+export { CameraShake } from './CameraShake.js';
+export { ChocolateSplat } from './ChocolateSplat.js';
+export { ConfettiFX } from './ConfettiFX.js';
+export { SoundEngine } from './SoundEngine.js';
+export { SpiritTrapFX } from './SpiritTrapFX.js';
+export { PostProcessingPipeline, QUALITY_PRESETS } from './PostProcessingPipeline.js';

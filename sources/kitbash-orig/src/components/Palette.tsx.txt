@@ -1,0 +1,189 @@
+"use client";
+
+/* eslint-disable @next/next/no-img-element */
+import { memo, useMemo, useState } from "react";
+import { Search, Trash2, X } from "lucide-react";
+import { CATS, PREFABS } from "@/game/prefabs";
+import type { Kit } from "@/game/types";
+import { IconButton, cx } from "./ui";
+
+interface Entry {
+  key: string;
+  name: string;
+  code: string;
+  cat: string;
+  hay: string;
+  thumb?: string | null;
+  kitId: string | null;
+}
+
+const TABS = [...CATS.map((c) => ({ id: c.id as string, name: c.name })), { id: "kits", name: "My Kits" }];
+
+function PaletteImpl({
+  thumbs, kits, activeKey, onPick, onDeleteKit, onClose,
+}: {
+  thumbs: Record<string, string>;
+  kits: Kit[];
+  activeKey: string | null;
+  onPick: (key: string) => void;
+  onDeleteKit: (id: string) => void;
+  onClose: () => void;
+}) {
+  const [tab, setTab] = useState("shapes");
+  const [query, setQuery] = useState("");
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const q = query.trim().toLowerCase();
+
+  const entries = useMemo<Entry[]>(() => {
+    const all: Entry[] = [
+      ...PREFABS.map((p) => ({
+        key: `p:${p.id}`, name: p.name, code: p.code, cat: p.cat as string,
+        hay: `${p.name} ${p.tags} ${p.cat}`.toLowerCase(), thumb: thumbs[`p:${p.id}`], kitId: null,
+      })),
+      ...kits.map((k, i) => ({
+        key: `k:${k.id}`, name: k.name, code: `K-${String(kits.length - i).padStart(2, "0")}`, cat: "kits",
+        hay: `${k.name} kit`.toLowerCase(), thumb: k.thumb ?? thumbs[`k:${k.id}`], kitId: k.id,
+      })),
+    ];
+    return q ? all.filter((e) => e.hay.includes(q)) : all.filter((e) => e.cat === tab);
+  }, [q, tab, thumbs, kits]);
+
+  return (
+    <section aria-label="Parts" className="panel flex h-full min-h-0 flex-col overflow-hidden">
+      <header className="flex items-center gap-2 px-3 pt-2.5">
+        <h2 className="text-[15px] font-bold leading-none">Parts</h2>
+        <span className="font-mono text-[10px] text-ink-3">{PREFABS.length + kits.length} in the box</span>
+        <IconButton small label="Hide parts" onClick={onClose} className="ml-auto">
+          <X size={16} />
+        </IconButton>
+      </header>
+
+      <div className="px-3 pt-2">
+        <label className="relative block">
+          <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" aria-hidden />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Find a part: tree, wall, light"
+            aria-label="Search parts"
+            className="field pl-8"
+          />
+        </label>
+      </div>
+
+      <div className="grid grid-cols-3 gap-1 px-3 pt-2" role="tablist" aria-label="Part categories">
+        {TABS.map((t) => {
+          const on = !q && tab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={on}
+              onClick={() => {
+                setTab(t.id);
+                setQuery("");
+              }}
+              className={cx(
+                "h-7 rounded-md text-xs font-semibold transition-colors",
+                on ? "bg-ink text-paper" : "bg-paper-2 text-ink-2 hover:bg-paper-3",
+              )}
+            >
+              {t.name}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="thin-scroll mt-2 min-h-0 flex-1 overflow-y-auto border-t border-ink/15 p-3">
+        {entries.length === 0 ? (
+          <div className="px-1 py-6 text-center text-[13px] leading-snug text-ink-2">
+            {q ? (
+              <>
+                <p className="font-semibold text-ink">Nothing called &ldquo;{query.trim()}&rdquo;.</p>
+                <p className="mt-1">Try a plainer word, like tree, roof or lamp.</p>
+              </>
+            ) : (
+              <>
+                <p className="font-semibold text-ink">No kits yet.</p>
+                <p className="mt-1">
+                  Build something, select its parts, then choose <span className="font-semibold">Save as kit</span>. It
+                  will wait here, ready to stamp into any world.
+                </p>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-3 gap-1.5 max-md:grid-cols-4">
+            {entries.map((e) => {
+              const on = e.key === activeKey;
+              return (
+                <div key={e.key} className="group relative">
+                  <button
+                    type="button"
+                    onClick={() => onPick(e.key)}
+                    aria-pressed={on}
+                    title={`${e.name} · ${e.code}`}
+                    className={cx(
+                      "flex w-full flex-col items-stretch rounded-lg border-[1.5px] p-1 text-center transition-colors",
+                      on ? "border-ink bg-paper-2 shadow-[2px_2px_0_0_rgb(29_27_23/0.9)]" : "border-ink/15 hover:border-ink",
+                    )}
+                  >
+                    <span className="sprue relative block aspect-square overflow-hidden rounded-md">
+                      {e.thumb ? (
+                        <img src={e.thumb} alt="" draggable={false} className="h-full w-full object-contain" />
+                      ) : (
+                        <span className="absolute inset-3 animate-pulse rounded bg-paper-3" />
+                      )}
+                      <span className="absolute left-1 top-0.5 font-mono text-[8.5px] leading-3 text-ink-3">{e.code}</span>
+                      {on && <span className="absolute bottom-1 right-1 h-2 w-2 rounded-full bg-accent" />}
+                    </span>
+                    <span className="mt-1 truncate text-[11px] font-medium leading-tight">{e.name}</span>
+                  </button>
+
+                  {e.kitId && confirm !== e.kitId && (
+                    <button
+                      type="button"
+                      aria-label={`Delete kit ${e.name}`}
+                      onClick={() => setConfirm(e.kitId)}
+                      className="absolute right-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-md border border-ink/30 bg-paper text-ink-2 opacity-0 hover:border-ink hover:text-accent-deep focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
+                  {e.kitId && confirm === e.kitId && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 rounded-lg border-[1.5px] border-ink bg-paper p-1 text-center">
+                      <span className="text-[11px] font-semibold leading-tight">Delete kit?</span>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirm(null);
+                            onDeleteKit(e.kitId as string);
+                          }}
+                          className="h-6 rounded-md bg-accent-deep px-2 text-[11px] font-semibold text-white hover:bg-accent"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirm(null)}
+                          className="h-6 rounded-md border border-ink/30 px-2 text-[11px] font-semibold hover:border-ink"
+                        >
+                          Keep
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export const Palette = memo(PaletteImpl);

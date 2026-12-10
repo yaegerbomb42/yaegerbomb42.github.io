@@ -1,0 +1,3 @@
+import { Comparison, GenerateRequest } from './types';
+
+export interface PackPair { l: string; r: string; }

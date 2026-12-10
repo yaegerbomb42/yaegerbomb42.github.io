@@ -1,0 +1,508 @@
+"use client";
+
+import React, { useEffect, useRef } from "react";
+import * as THREE from "three";
+import { cn } from "@/lib/utils";
+
+export type MascotState = "idle" | "listening" | "sorting" | "success" | "error";
+
+interface AInimaMascot3DProps {
+  state?: MascotState;
+  isSpeaking?: boolean;
+  className?: string;
+}
+
+/**
+ * AInimaMascot3D - A highly realistic 3D Gelatinous AI mascot.
+ * Employs a physical mass-spring model for inertia-driven squish-and-stretch,
+ * a friendly, non-creepy cartoon eyeball with mouse tracking, a talking mouth spline,
+ * automatic 3D eyelids that blink organically, and screen-wide roaming physics.
+ */
+export function AInimaMascot3D({
+  state = "idle",
+  isSpeaking = false,
+  className,
+}: AInimaMascot3DProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const requestRef = useRef<number | null>(null);
+
+  // Keep state in refs for animation loop
+  const stateRef = useRef<MascotState>(state);
+  const speakingRef = useRef<boolean>(isSpeaking);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  useEffect(() => {
+    speakingRef.current = isSpeaking;
+  }, [isSpeaking]);
+
+  useEffect(() => {
+    if (!containerRef.current) return;
+
+    // We render a full-screen canvas so AInima can roam across the entire screen!
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+
+    // --- 1. Scene & Render Setup ---
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
+    camera.position.z = 8;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(width, height);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.3;
+    
+    // Set style to be fixed full-screen with pointer-events: none initially
+    renderer.domElement.style.position = "fixed";
+    renderer.domElement.style.top = "0";
+    renderer.domElement.style.left = "0";
+    renderer.domElement.style.width = "100vw";
+    renderer.domElement.style.height = "100vh";
+    renderer.domElement.style.pointerEvents = "none";
+    renderer.domElement.style.zIndex = "40";
+    
+    containerRef.current.appendChild(renderer.domElement);
+
+    // --- 2. Advanced Cinematic Lighting ---
+    const ambientLight = new THREE.AmbientLight(0x0f172a, 0.5);
+    scene.add(ambientLight);
+
+    const keyLight = new THREE.DirectionalLight(0x60a5fa, 2.5); // Soft blue front-key
+    keyLight.position.set(5, 5, 5);
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0xc084fc, 3.5); // Vivid purple back-rim
+    rimLight.position.set(-5, 3, -5);
+    scene.add(rimLight);
+
+    const fillLight = new THREE.DirectionalLight(0x1e40af, 1.2); // Warm blue fill from below
+    fillLight.position.set(0, -5, 2);
+    scene.add(fillLight);
+
+    // Group to hold the entire mascot
+    const mascotGroup = new THREE.Group();
+    scene.add(mascotGroup);
+
+    // --- 3. Gelatinous Physical Body (Icosahedron for rich deforms) ---
+    const bodyGeometry = new THREE.IcosahedronGeometry(1.4, 5);
+    const posAttr = bodyGeometry.attributes.position;
+    const originalPositions = posAttr.clone();
+
+    // Material parameters for high-end glossy translucent gelatin
+    const bodyMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0x3b82f6,
+      transparent: true,
+      opacity: 0.88,
+      roughness: 0.04,
+      metalness: 0.05,
+      transmission: 0.95, // Transparent refractive body
+      ior: 1.34,         // Jelly Index of Refraction
+      thickness: 1.2,    // Refraction thickness
+      clearcoat: 1.0,    // High gloss lacquer
+      clearcoatRoughness: 0.02,
+      sheen: 1.0,
+      sheenColor: 0x60a5fa,
+    });
+
+    const bodyMesh = new THREE.Mesh(bodyGeometry, bodyMaterial);
+    mascotGroup.add(bodyMesh);
+
+    // --- 4. Friendly, Cartoon Eyeball (Floating inside gelatin) ---
+    const eyeGroup = new THREE.Group();
+    eyeGroup.position.set(0, 0.1, 0.35); // Placed slightly above center
+    mascotGroup.add(eyeGroup);
+
+    // Eyeball (Simple white sphere)
+    const eyeballGeo = new THREE.SphereGeometry(0.48, 32, 32);
+    const eyeballMat = new THREE.MeshPhongMaterial({
+      color: 0xffffff,
+      shininess: 90,
+    });
+    const eyeballMesh = new THREE.Mesh(eyeballGeo, eyeballMat);
+    eyeGroup.add(eyeballMesh);
+
+    // Iris (Vibrant sky blue iris sphere cap hugging the eyeball perfectly)
+    const irisGeo = new THREE.SphereGeometry(0.482, 32, 8, 0, Math.PI * 2, 0, 0.58);
+    const irisMat = new THREE.MeshBasicMaterial({
+      color: 0x0ea5e9, // Cute vibrant warm sky blue
+    });
+    const irisMesh = new THREE.Mesh(irisGeo, irisMat);
+    irisMesh.rotation.x = Math.PI / 2; // Face forward (+Z)
+    irisMesh.position.set(0, 0, 0); // Hug the eyeball center
+    eyeGroup.add(irisMesh);
+
+    // Friendly, cute larger pupil cap (NOT creepy, soft charcoal)
+    const pupilGeo = new THREE.SphereGeometry(0.484, 32, 8, 0, Math.PI * 2, 0, 0.35);
+    const pupilMat = new THREE.MeshBasicMaterial({
+      color: 0x0f172a, // Soft charcoal
+    });
+    const pupilMesh = new THREE.Mesh(pupilGeo, pupilMat);
+    pupilMesh.rotation.x = Math.PI / 2; // Face forward (+Z)
+    pupilMesh.position.set(0, 0, 0); // Hug the iris center
+    eyeGroup.add(pupilMesh);
+
+    // Double gloss cartoon glints floating cute and offset on the surface
+    const glint1Geo = new THREE.SphereGeometry(0.06, 16, 16);
+    const glint1Mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const glint1Mesh = new THREE.Mesh(glint1Geo, glint1Mat);
+    glint1Mesh.position.set(0.12, 0.12, 0.47);
+    eyeGroup.add(glint1Mesh);
+
+    const glint2Geo = new THREE.SphereGeometry(0.03, 16, 16);
+    const glint2Mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const glint2Mesh = new THREE.Mesh(glint2Geo, glint2Mat);
+    glint2Mesh.position.set(-0.08, -0.08, 0.47);
+    eyeGroup.add(glint2Mesh);
+
+    // --- Eyelids Setup (De-creep eye & provide blinks) ---
+    const eyelidGroup = new THREE.Group();
+    eyelidGroup.position.set(0, 0.1, 0.35); // Placed at eyeball center
+    mascotGroup.add(eyelidGroup);
+
+    const eyelidMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0x3b82f6,
+      roughness: 0.1,
+      metalness: 0.1,
+      clearcoat: 1.0,
+      transparent: true,
+      opacity: 0.95,
+    });
+
+    // Top eyelid - cover top half of eyeball
+    const topEyelidGeo = new THREE.SphereGeometry(0.5, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2);
+    const topEyelid = new THREE.Mesh(topEyelidGeo, eyelidMaterial);
+    topEyelid.rotation.x = -Math.PI / 6; // slightly open by default
+    eyelidGroup.add(topEyelid);
+
+    // Bottom eyelid - cover bottom half of eyeball
+    const bottomEyelidGeo = new THREE.SphereGeometry(0.5, 32, 16, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+    const bottomEyelid = new THREE.Mesh(bottomEyelidGeo, eyelidMaterial);
+    bottomEyelid.rotation.x = Math.PI / 6; // slightly open by default
+    eyelidGroup.add(bottomEyelid);
+
+    // --- 5. Cute, Speaking 3D Mouth Spline ---
+    const mouthGeometry = new THREE.TorusGeometry(0.18, 0.04, 8, 24, Math.PI);
+    const mouthMaterial = new THREE.MeshBasicMaterial({
+      color: 0x0f172a,
+    });
+    const mouthMesh = new THREE.Mesh(mouthGeometry, mouthMaterial);
+    mouthMesh.position.set(0, -0.38, 0.55); // Position below eyeball
+    mouthMesh.rotation.x = Math.PI; // Invert to create a smile curve
+    mascotGroup.add(mouthMesh);
+
+    // --- 6. Physics mass-spring inertia simulation variables ---
+    let mascotPos = new THREE.Vector3(0, 0, 0);
+    let mascotVelocity = new THREE.Vector3(0, 0, 0);
+    let mascotTarget = new THREE.Vector3(0, 0, 0);
+
+    // Soft-body jiggle variables
+    let jiggleImpact = 0;
+    const jiggleDecay = 0.94;
+    const jiggleFrequency = 8.0;
+    let jiggleTime = 0;
+
+    // Mouse positions
+    const mouse = new THREE.Vector2();
+    const targetEyeRotation = new THREE.Vector2();
+    const raycaster = new THREE.Raycaster();
+
+    // Helper to calculate visible boundaries in 3D world space
+    const getBounds = () => {
+      const vHeight = 2 * Math.tan((camera.fov * Math.PI) / 360) * camera.position.z;
+      const vWidth = vHeight * camera.aspect;
+      return {
+        width: vWidth,
+        height: vHeight,
+        minX: -vWidth / 2,
+        maxX: vWidth / 2,
+        minY: -vHeight / 2,
+        maxY: vHeight / 2
+      };
+    };
+
+    // Calculate initial target bottom right
+    const initialBounds = getBounds();
+    mascotPos.set(initialBounds.maxX - 1.8, initialBounds.minY + 1.8, 0);
+    mascotTarget.copy(mascotPos);
+
+    const handleMouseMove = (event: MouseEvent) => {
+      width = window.innerWidth;
+      height = window.innerHeight;
+
+      // Map to normalized device coordinates
+      mouse.x = (event.clientX / width) * 2 - 1;
+      mouse.y = -(event.clientY / height) * 2 + 1;
+
+      // Raycast to check if cursor is hovering over the mascot mesh
+      raycaster.setFromCamera(mouse, camera);
+      const intersects = raycaster.intersectObject(bodyMesh);
+      if (intersects.length > 0) {
+        renderer.domElement.style.pointerEvents = "auto";
+      } else {
+        renderer.domElement.style.pointerEvents = "none";
+      }
+
+      // Eyeball tracking
+      // Calculate local mouse position relative to mascot
+      const bounds = getBounds();
+      const mascotScreenX = ((mascotPos.x - bounds.minX) / bounds.width) * 2 - 1;
+      const mascotScreenY = ((mascotPos.y - bounds.minY) / bounds.height) * 2 - 1;
+
+      const dx = mouse.x - mascotScreenX;
+      const dy = mouse.y - mascotScreenY;
+      
+      targetEyeRotation.y = Math.max(-0.45, Math.min(0.45, dx * 0.8));
+      targetEyeRotation.x = Math.max(-0.45, Math.min(0.45, dy * 0.8));
+
+      // If mouse is extremely close to the mascot, gently play along / follow cursor
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < 0.25) {
+        const targetWorldX = bounds.minX + ((mouse.x + 1) / 2) * bounds.width;
+        const targetWorldY = bounds.minY + ((mouse.y + 1) / 2) * bounds.height;
+        mascotTarget.set(targetWorldX, targetWorldY, 0);
+      }
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+
+    // Direct click/poke to jiggle
+    const handleClick = () => {
+      jiggleImpact = 1.8;
+      // Add a happy sound or visual burst here if needed!
+    };
+    renderer.domElement.addEventListener("click", handleClick);
+
+    // --- 7. Main Rendering & Physics Loop ---
+    const clock = new THREE.Clock();
+
+    const animate = () => {
+      requestRef.current = requestAnimationFrame(animate);
+
+      const elapsedTime = clock.getElapsedTime();
+      const delta = clock.getDelta();
+
+      // State extraction
+      const currentState = stateRef.current;
+      const isSpeakingVal = speakingRef.current;
+
+      const bounds = getBounds();
+
+      // A. Mascot Scale and Color State Morphing
+      let stateColor = 0x3b82f6; // Idle blue
+      let stateScale = 1.0;
+      let floatAmp = 0.15;
+      let floatFreq = 1.6;
+
+      // Roaming state behavior positions
+      if (currentState === "listening") {
+        stateColor = 0x8b5cf6; // Alert purple
+        stateScale = 1.1;
+        floatAmp = 0.25;
+        floatFreq = 2.4;
+        
+        // Target goes bottom-center, floating near input bar
+        mascotTarget.set(0, bounds.minY + 2.0, 0);
+      } else if (currentState === "sorting") {
+        stateColor = 0xf59e0b; // Swirling orange
+        stateScale = 0.95;
+        floatAmp = 0.1;
+        floatFreq = 4.0;
+        
+        // Sorting animation: Lissajous curve flight in center screen!
+        const lissX = Math.sin(elapsedTime * 2.8) * (bounds.width * 0.22);
+        const lissY = Math.cos(elapsedTime * 1.4) * (bounds.height * 0.22);
+        mascotTarget.set(lissX, lissY, 0);
+        
+        mascotGroup.rotation.y += 0.05;
+      } else if (currentState === "success") {
+        stateColor = 0x10b981; // Success green
+        stateScale = 1.15;
+        
+        // Happy jump!
+        mascotTarget.set(bounds.maxX - 2.0, bounds.minY + 3.2, 0);
+        mascotGroup.rotation.z += 0.15;
+      } else if (currentState === "error") {
+        stateColor = 0xef4444; // Error red
+        stateScale = 0.92;
+        
+        // Shaking float near home
+        const shakeX = bounds.maxX - 1.8 + Math.sin(elapsedTime * 28) * 0.15;
+        mascotTarget.set(shakeX, bounds.minY + 1.8, 0);
+      } else {
+        // Idle - returns to bottom right home position if cursor is not pulling it
+        const dx = mouse.x - (((mascotPos.x - bounds.minX) / bounds.width) * 2 - 1);
+        const dy = mouse.y - (((mascotPos.y - bounds.minY) / bounds.height) * 2 - 1);
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        
+        if (dist >= 0.25) {
+          mascotTarget.set(bounds.maxX - 1.8, bounds.minY + 1.8, 0);
+        }
+      }
+
+      // Smooth state morphing colors
+      bodyMaterial.color.lerp(new THREE.Color(stateColor), 0.1);
+      eyelidMaterial.color.lerp(new THREE.Color(stateColor), 0.1);
+      
+      const s = mascotGroup.scale.x + (stateScale - mascotGroup.scale.x) * 0.1;
+      mascotGroup.scale.set(s, s, s);
+
+      // Restore Y/Z rotation smoothly if not actively sorting/success jump
+      if (currentState !== "sorting") {
+        mascotGroup.rotation.y += (0 - mascotGroup.rotation.y) * 0.1;
+      }
+      if (currentState !== "success") {
+        mascotGroup.rotation.z += (0 - mascotGroup.rotation.z) * 0.1;
+      }
+
+      // B. Spring Mass Position Physics (Inertia Lag)
+      const springK = 0.08;
+      const damping = 0.86;
+      const forceX = (mascotTarget.x - mascotPos.x) * springK;
+      const forceY = (mascotTarget.y - mascotPos.y) * springK;
+
+      mascotVelocity.x = (mascotVelocity.x + forceX) * damping;
+      mascotVelocity.y = (mascotVelocity.y + forceY) * damping;
+
+      mascotPos.add(mascotVelocity);
+
+      // Add gentle, organic floating behavior
+      const floatY = Math.sin(elapsedTime * floatFreq) * floatAmp;
+      mascotGroup.position.x = mascotPos.x;
+      mascotGroup.position.y = mascotPos.y + floatY;
+
+      // C. Soft-Body Jiggle & Velocity Squish-and-Stretch
+      jiggleTime += 0.1;
+      jiggleImpact *= jiggleDecay;
+
+      const velocityForce = mascotVelocity.length();
+      const squashDir = mascotVelocity.clone().normalize();
+
+      const positions = posAttr.array as Float32Array;
+      const orig = originalPositions.array as Float32Array;
+
+      for (let i = 0; i < positions.length; i += 3) {
+        const vx = orig[i];
+        const vy = orig[i + 1];
+        const vz = orig[i + 2];
+
+        const len = Math.sqrt(vx * vx + vy * vy + vz * vz);
+        const nx = vx / len;
+        const ny = vy / len;
+        const nz = vz / len;
+
+        // Base breathing waves
+        const wave = Math.sin(vx * 1.5 + elapsedTime * floatFreq) * 0.035;
+
+        // Direct click/poke jiggle waves
+        const jiggleWave =
+          Math.sin(len * 6.0 - jiggleTime * jiggleFrequency) *
+          jiggleImpact *
+          0.06;
+
+        // Inertia deformation (Deform shape opposite of velocity direction)
+        const vertexVec = new THREE.Vector3(vx, vy, vz);
+        const dotProd = vertexVec.dot(squashDir);
+        const inertiaDeform = -dotProd * velocityForce * 0.28;
+
+        const displacement = wave + jiggleWave + inertiaDeform;
+
+        positions[i] = vx + nx * displacement;
+        positions[i + 1] = vy + ny * displacement;
+        positions[i + 2] = vz + nz * displacement;
+      }
+      posAttr.needsUpdate = true;
+      bodyGeometry.computeVertexNormals();
+
+      // D. Eye cursor tracking
+      eyeGroup.rotation.y += (targetEyeRotation.y - eyeGroup.rotation.y) * 0.12;
+      eyeGroup.rotation.x += (targetEyeRotation.x - eyeGroup.rotation.x) * 0.12;
+      eyelidGroup.rotation.copy(eyeGroup.rotation);
+
+      // E. Mouth Speaking / Talking spline animation
+      if (isSpeakingVal) {
+        const speakFactor = Math.abs(Math.sin(elapsedTime * 22)) * 0.6;
+        mouthMesh.scale.set(1.0 + speakFactor * 0.2, 0.4 + speakFactor * 1.8, 1);
+        mouthMesh.rotation.x = Math.PI - speakFactor * 0.3; // Opens mouth downwards
+      } else {
+        mouthMesh.scale.lerp(new THREE.Vector3(1, 0.4, 1), 0.1);
+        mouthMesh.rotation.x = THREE.MathUtils.lerp(mouthMesh.rotation.x, Math.PI, 0.1);
+      }
+
+      // F. Eyelids Blinking Expression Logic
+      let targetTopRotation = -Math.PI / 6;
+      let targetBottomRotation = Math.PI / 6;
+
+      if (currentState === "listening") {
+        targetTopRotation = -Math.PI / 4;
+        targetBottomRotation = Math.PI / 4;
+      } else if (currentState === "sorting") {
+        targetTopRotation = -Math.PI / 12;
+        targetBottomRotation = Math.PI / 12;
+      } else if (currentState === "error") {
+        targetTopRotation = -Math.PI / 20;
+        targetBottomRotation = Math.PI / 20;
+      }
+
+      // Periodic natural blink cycle
+      const blinkCycle = elapsedTime % 4.2;
+      let pupilSquish = 1.0;
+      if (blinkCycle > 4.0) {
+        targetTopRotation = 0;
+        targetBottomRotation = 0;
+        pupilSquish = 0.15; // vertical squish for extra cuteness!
+      }
+
+      // Smoothly animate the pupil and iris squish along the screen vertical axis (local Z)
+      pupilMesh.scale.z = THREE.MathUtils.lerp(pupilMesh.scale.z, pupilSquish, 0.25);
+      irisMesh.scale.z = THREE.MathUtils.lerp(irisMesh.scale.z, pupilSquish, 0.25);
+
+      topEyelid.rotation.x = THREE.MathUtils.lerp(topEyelid.rotation.x, targetTopRotation, 0.25);
+      bottomEyelid.rotation.x = THREE.MathUtils.lerp(bottomEyelid.rotation.x, targetBottomRotation, 0.25);
+
+      renderer.render(scene, camera);
+    };
+
+    animate();
+
+    // Resize handler
+    const handleResize = () => {
+      if (!containerRef.current) return;
+      width = window.innerWidth;
+      height = window.innerHeight;
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height);
+    };
+    window.addEventListener("resize", handleResize);
+
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("resize", handleResize);
+      if (containerRef.current) {
+        try {
+          renderer.domElement.removeEventListener("click", handleClick);
+          containerRef.current.removeChild(renderer.domElement);
+        } catch (e) {
+          // Cleaned up already
+        }
+      }
+      if (requestRef.current) {
+        cancelAnimationFrame(requestRef.current);
+      }
+    };
+  }, []);
+
+  return (
+    <div
+      ref={containerRef}
+      className={cn(
+        "fixed inset-0 pointer-events-none z-40 transition-all duration-300",
+        className
+      )}
+    />
+  );
+}

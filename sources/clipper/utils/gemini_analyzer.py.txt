@@ -1,0 +1,91 @@
+import os
+import google.generativeai as genai
+from dotenv import load_dotenv
+import logging
+
+# Load environment variables
+load_dotenv()
+
+# Configure logging
+logger = logging.getLogger('youtube_clipper.gemini_analyzer')
+
+# Configure Gemini
+GEMINI_API_KEY = os.getenv('GEMINI_API_KEY')
+if not GEMINI_API_KEY:
+    raise ValueError("GEMINI_API_KEY not found in environment variables")
+
+genai.configure(api_key=GEMINI_API_KEY)
+model = genai.GenerativeModel('gemini-pro')
+
+def analyze_video_segment(transcript, start_time, end_time, video_title):
+    """
+    Analyze a video segment using Gemini to determine why it's engaging.
+    
+    Args:
+        transcript (str): The transcript of the video segment
+        start_time (float): Start time in seconds
+        end_time (float): End time in seconds
+        video_title (str): Title of the video
+    
+    Returns:
+        dict: Analysis results including title and reason
+    """
+    try:
+        prompt = f"""
+        Analyze this video segment from "{video_title}" (from {start_time:.1f}s to {end_time:.1f}s). Consider the content, potential for humor, information, or excitement.
+
+        Transcript: "{transcript}"
+
+        Please provide:
+        1. A short, engaging title for this clip (max 5 words).
+        2. A brief explanation of why this segment is potentially engaging (max 2 sentences).
+        3. An estimated engagement score from 1 (least engaging) to 10 (most engaging), based *only* on the provided transcript and context.
+
+        Format your response strictly as JSON:
+        {{
+          "title": "your title here",
+          "reason": "your explanation here",
+          "engagement_score": integer_score_1_to_10
+        }}
+        """
+        
+        response = model.generate_content(prompt)
+        analysis = response.text.strip()
+        
+        # Extract JSON from the response
+        import json
+        try:
+            # Find the JSON part in the response
+            json_start = analysis.find('{')
+            json_end = analysis.rfind('}') + 1
+            if json_start != -1 and json_end != -1:
+                analysis = analysis[json_start:json_end]
+                result = json.loads(analysis)
+                # Validate score or provide default
+                if not isinstance(result.get("engagement_score"), int) or not (1 <= result["engagement_score"] <= 10):
+                    logger.warning(f"Gemini returned invalid engagement score: {result.get('engagement_score')}. Defaulting to 5.")
+                    result["engagement_score"] = 5
+                return result
+            else:
+                 logger.error("No JSON object found in Gemini response.")
+                 # Provide default structure on failure
+                 return {
+                     "title": f"Clip {start_time:.1f}s-{end_time:.1f}s",
+                     "reason": "Analysis failed.",
+                     "engagement_score": 1 # Default to low score on failure
+                 }
+        except json.JSONDecodeError as e:
+            logger.error(f"Failed to parse Gemini JSON response: {e}. Response text: {analysis}")
+            return {
+                "title": f"Clip {start_time:.1f}s-{end_time:.1f}s",
+                "reason": "Analysis response format error.",
+                "engagement_score": 1
+            }
+
+    except Exception as e:
+        logger.error(f"Error during Gemini API call: {e}", exc_info=True)
+        return {
+            "title": f"Clip {start_time:.1f}s-{end_time:.1f}s",
+            "reason": "Could not analyze segment.",
+            "engagement_score": 1
+        }

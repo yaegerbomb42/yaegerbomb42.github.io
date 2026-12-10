@@ -1,0 +1,176 @@
+@import "tailwindcss";
+
+:root {
+  /* Roadmap.info Professional Premium Palette */
+  --slate-deep: #0f172a;
+  /* Deep slate for backgrounds */
+  --slate-card: #1e293b;
+  /* Card background */
+  --indigo-primary: #6366f1;
+  /* Primary accent */
+  --indigo-light: #818cf8;
+  /* Light accent */
+  --emerald-success: #10b981;
+  /* Success/Progress */
+  --rose-accent: #f43f5e;
+  /* Critical/Highlight */
+
+  /* Feature colors */
+  --accent-primary: var(--indigo-primary);
+  --accent-secondary: var(--indigo-light);
+  --accent-success: var(--emerald-success);
+
+  /* Mapping for existing components (compatibility) */
+  --neon-cyan: var(--indigo-primary);
+  --neon-purple: var(--indigo-light);
+  --neon-pink: var(--rose-accent);
+  --neon-blue: var(--indigo-primary);
+
+  /* Dynamic backgrounds */
+  --bg-deep: var(--slate-deep);
+  --bg-surface: #111827;
+  --bg-elevated: var(--slate-card);
+
+  /* Text colors */
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+
+  /* Subtle accent glows - refined for professionalism */
+  --glow-cyan: rgba(99, 102, 241, 0.1);
+  --glow-purple: rgba(129, 140, 248, 0.1);
+  --glow-pink: rgba(244, 63, 94, 0.1);
+  --glow-blue: rgba(99, 102, 241, 0.1);
+
+  /* Legacy mappings for compatibility */
+  --paper: var(--bg-surface);
+  --paper-2: var(--bg-elevated);
+  --ink: var(--text-primary);
+  --ink-2: var(--text-secondary);
+  --muted: var(--text-muted);
+  --brass: var(--indigo-primary);
+  --brass-2: var(--indigo-light);
+  --line: rgba(148, 163, 184, 0.1);
+  --shadow: rgba(0, 0, 0, 0.4);
+  --ring: var(--indigo-primary);
+}
+
+@theme inline {
+  --color-background: var(--bg-deep);
+  --color-foreground: var(--text-primary);
+  --font-sans: var(--font-ui);
+  --font-serif: var(--font-book);
+  --font-mono: var(--font-code);
+}
+
+html,
+body {
+  height: 100%;
+  overflow-x: hidden;
+}
+
+@keyframes mesh {
+  0% { background-position: 0% 50%, 100% 50%, 50% 100%, 0% 0%; }
+  50% { background-position: 100% 50%, 0% 50%, 50% 0%, 100% 100%; }
+  100% { background-position: 0% 50%, 100% 50%, 50% 100%, 0% 0%; }
+}
+
+body {
+  background:
+    radial-gradient(circle at 10% 20%, rgba(99, 102, 241, 0.15) 0%, transparent 40%),
+    radial-gradient(circle at 90% 80%, rgba(129, 140, 248, 0.15) 0%, transparent 40%),
+    radial-gradient(circle at 50% 50%, rgba(244, 63, 94, 0.1) 0%, transparent 50%),
+    var(--bg-deep);
+  background-size: 200% 200%;
+  animation: mesh 15s ease infinite;
+  background-attachment: fixed;
+  color: var(--text-primary);
+  font-family: var(--font-ui), system-ui, -apple-system, sans-serif;
+  position: relative;
+}
+
+/* Subtle particle overlay - static dots, no animation */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(1px 1px at 20% 30%, rgba(99, 102, 241, 0.2), transparent),
+    radial-gradient(1px 1px at 60% 70%, rgba(129, 140, 248, 0.2), transparent),
+    radial-gradient(1px 1px at 50% 50%, rgba(16, 185, 129, 0.1), transparent);
+  background-size: 200px 200px, 150px 150px, 180px 180px;
+  opacity: 0.4;
+  mix-blend-mode: screen;
+}
+
+/* Subtle ambient glow */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, rgba(99, 102, 241, 0.05) 0%, transparent 70%);
+  opacity: 0.6;
+  filter: blur(60px);
+}
+
+::selection {
+  background: var(--accent-primary);
+  color: var(--text-primary);
+}
+
+/* Refined scrollbar styling */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-surface);
+  border-radius: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, var(--electric-blue), var(--cool-violet));
+  border-radius: 10px;
+  border: 2px solid var(--bg-surface);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, var(--cool-violet), var(--soft-coral));
+}
+
+/* Zoom slider custom styling */
+.zoom-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--neon-cyan), var(--neon-purple));
+  cursor: pointer;
+  border: 2px solid var(--bg-deep);
+  box-shadow: 0 0 10px var(--glow-cyan), 0 0 20px var(--glow-purple);
+  transition: all 0.2s ease;
+}
+
+.zoom-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.2);
+  box-shadow: 0 0 15px var(--glow-cyan), 0 0 30px var(--glow-purple);
+}
+
+.zoom-slider::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--neon-cyan), var(--neon-purple));
+  cursor: pointer;
+  border: 2px solid var(--bg-deep);
+  box-shadow: 0 0 10px var(--glow-cyan), 0 0 20px var(--glow-purple);
+  transition: all 0.2s ease;
+}
+
+.zoom-slider::-moz-range-thumb:hover {
+  transform: scale(1.2);
+  box-shadow: 0 0 15px var(--glow-cyan), 0 0 30px var(--glow-purple);
+}

@@ -1,0 +1,247 @@
+// Shared data model for Kitbash worlds. Pure data, no three.js imports,
+// so it can be used by both server routes and the client engine.
+
+export type Vec3 = [number, number, number];
+export type Quat = [number, number, number, number];
+
+export const FINISHES = ["matte", "metal", "glass", "glow"] as const;
+export type Finish = (typeof FINISHES)[number];
+
+export const ENV_IDS = ["meadow", "dune", "studio", "night"] as const;
+export type EnvId = (typeof ENV_IDS)[number];
+
+/** A single placed thing in a world. */
+export interface WorldObject {
+  id: string;
+  /** Prefab id from the catalog. */
+  prefab: string;
+  p: Vec3;
+  q: Quat;
+  s: Vec3;
+  /** Primary / secondary colour overrides. */
+  c?: string;
+  c2?: string;
+  /** Shape seed for procedural prefabs. */
+  seed?: number;
+  /** Finish override. */
+  f?: Finish;
+  /** Group id: objects sharing it select and move together. */
+  g?: string;
+}
+
+/** An object relative to a stamp pivot (used for kits, copies and placement). */
+export type StampItem = Omit<WorldObject, "id" | "g">;
+
+export interface Kit {
+  id: string;
+  name: string;
+  items: StampItem[];
+  thumb: string | null;
+}
+
+export interface CameraState {
+  t: Vec3;
+  yaw: number;
+  pitch: number;
+  dist: number;
+}
+
+export interface WorldData {
+  id: string;
+  name: string;
+  env: EnvId;
+  objects: WorldObject[];
+  camera: CameraState | null;
+}
+
+export interface WorldSummary {
+  id: string;
+  name: string;
+  thumb: string | null;
+  count: number;
+  updatedAt: string;
+}
+
+export interface EnvDef {
+  name: string;
+  zenith: string;
+  horizon: string;
+  ground: string;
+  grid: string;
+  sun: string;
+  sunIntensity: number;
+  sunDir: Vec3;
+  hemiSky: string;
+  hemiGround: string;
+  hemiIntensity: number;
+  envIntensity: number;
+}
+
+export const ENVS: Record<EnvId, EnvDef> = {
+  meadow: {
+    name: "Meadow",
+    zenith: "#6fb0e4",
+    horizon: "#e6efe6",
+    ground: "#a9c389",
+    grid: "#93b074",
+    sun: "#fff1d6",
+    sunIntensity: 2.7,
+    sunDir: [0.55, 0.9, 0.4],
+    hemiSky: "#dcebff",
+    hemiGround: "#8f9c6b",
+    hemiIntensity: 0.85,
+    envIntensity: 0.35,
+  },
+  dune: {
+    name: "Dunes",
+    zenith: "#e88f5a",
+    horizon: "#fbe2bd",
+    ground: "#e2c497",
+    grid: "#cfad7d",
+    sun: "#ffc890",
+    sunIntensity: 2.6,
+    sunDir: [-0.75, 0.42, 0.35],
+    hemiSky: "#ffd9b0",
+    hemiGround: "#b98f62",
+    hemiIntensity: 0.8,
+    envIntensity: 0.3,
+  },
+  studio: {
+    name: "Studio",
+    zenith: "#d9d3c4",
+    horizon: "#f3eee3",
+    ground: "#ece6d7",
+    grid: "#b7c3cf",
+    sun: "#ffffff",
+    sunIntensity: 2.2,
+    sunDir: [0.4, 1, 0.55],
+    hemiSky: "#ffffff",
+    hemiGround: "#cfc8b8",
+    hemiIntensity: 1.0,
+    envIntensity: 0.45,
+  },
+  night: {
+    name: "Night",
+    zenith: "#070b22",
+    horizon: "#252f5c",
+    ground: "#3a4d63",
+    grid: "#4d6480",
+    sun: "#b4c8ff",
+    sunIntensity: 1.25,
+    sunDir: [-0.4, 0.8, -0.5],
+    hemiSky: "#5a6cb8",
+    hemiGround: "#1c2436",
+    hemiIntensity: 1.05,
+    envIntensity: 0.16,
+  },
+};
+
+const HEX = /^#[0-9a-f]{6}$/i;
+const SLUG = /^[a-z0-9-]{1,40}$/;
+const ID = /^[A-Za-z0-9_-]{1,40}$/;
+
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function uid(): string {
+  let out = "";
+  while (out.length < 10) out += Math.random().toString(36).slice(2);
+  return out.slice(0, 10);
+}
+
+function num(v: unknown, min: number, max: number): number | null {
+  if (typeof v !== "number" || !Number.isFinite(v)) return null;
+  return Math.min(max, Math.max(min, v));
+}
+
+function vec(v: unknown, n: number, min: number, max: number): number[] | null {
+  if (!Array.isArray(v) || v.length !== n) return null;
+  const out: number[] = [];
+  for (const x of v) {
+    const c = num(x, min, max);
+    if (c === null) return null;
+    out.push(c);
+  }
+  return out;
+}
+
+export function sanitizeItem(raw: unknown): StampItem | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.prefab !== "string" || !SLUG.test(r.prefab)) return null;
+  const p = vec(r.p, 3, -1e5, 1e5);
+  const q = vec(r.q, 4, -1, 1);
+  const s = vec(r.s, 3, 0.01, 1000);
+  if (!p || !q || !s) return null;
+  const len = Math.hypot(q[0], q[1], q[2], q[3]);
+  if (len < 1e-6) return null;
+  const item: StampItem = {
+    prefab: r.prefab,
+    p: p as Vec3,
+    q: q.map((x) => x / len) as Quat,
+    s: s as Vec3,
+  };
+  if (typeof r.c === "string" && HEX.test(r.c)) item.c = r.c.toLowerCase();
+  if (typeof r.c2 === "string" && HEX.test(r.c2)) item.c2 = r.c2.toLowerCase();
+  const seed = num(r.seed, 0, 99999);
+  if (seed !== null) item.seed = Math.floor(seed);
+  if (typeof r.f === "string" && (FINISHES as readonly string[]).includes(r.f)) item.f = r.f as Finish;
+  return item;
+}
+
+export function sanitizeItems(raw: unknown, max = 2000): StampItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: StampItem[] = [];
+  for (const r of raw) {
+    if (out.length >= max) break;
+    const item = sanitizeItem(r);
+    if (item) out.push(item);
+  }
+  return out;
+}
+
+export function sanitizeObjects(raw: unknown, max = 20000): WorldObject[] {
+  if (!Array.isArray(raw)) return [];
+  const out: WorldObject[] = [];
+  const seen = new Set<string>();
+  for (const r of raw) {
+    if (out.length >= max) break;
+    const item = sanitizeItem(r);
+    if (!item) continue;
+    const rr = r as Record<string, unknown>;
+    let id = typeof rr.id === "string" && ID.test(rr.id) ? rr.id : uid();
+    if (seen.has(id)) id = uid();
+    seen.add(id);
+    const o: WorldObject = { id, ...item };
+    if (typeof rr.g === "string" && ID.test(rr.g)) o.g = rr.g;
+    out.push(o);
+  }
+  return out;
+}
+
+export function sanitizeCamera(raw: unknown): CameraState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const t = vec(r.t, 3, -1e5, 1e5);
+  const yaw = num(r.yaw, -1e4, 1e4);
+  const pitch = num(r.pitch, 0.03, 1.55);
+  const dist = num(r.dist, 2, 600);
+  if (!t || yaw === null || pitch === null || dist === null) return null;
+  return { t: t as Vec3, yaw, pitch, dist };
+}
+
+export function sanitizeEnv(raw: unknown): EnvId | null {
+  return typeof raw === "string" && (ENV_IDS as readonly string[]).includes(raw) ? (raw as EnvId) : null;
+}
+
+export function sanitizeName(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const name = raw.replace(/\s+/g, " ").trim().slice(0, 60);
+  return name || fallback;
+}
+
+/** Thumbnails are small data-URL images; anything else is dropped. */
+export function sanitizeThumb(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  if (raw.length > 400_000) return null;
+  return /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(raw) ? raw : null;
+}

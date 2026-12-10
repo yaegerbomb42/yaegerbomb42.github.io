@@ -1,0 +1,18 @@
+/**
+ * HERCULES - Testing Module
+ * 
+ * Exports test runner and code quality analyzer for automated testing
+ * and code quality analysis.
+ */
+
+export { TestRunner, TestType, TestStatus } from './test-runner.js';
+export { CodeQualityAnalyzer, Severity, IssueCategory } from './code-quality-analyzer.js';
+
+// Re-export default classes
+import TestRunner from './test-runner.js';
+import CodeQualityAnalyzer from './code-quality-analyzer.js';
+
+export default {
+    TestRunner,
+    CodeQualityAnalyzer,
+};

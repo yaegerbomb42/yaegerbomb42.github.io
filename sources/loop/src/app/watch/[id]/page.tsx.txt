@@ -1,0 +1,104 @@
+import { Metadata } from 'next';
+import { prisma } from '@/lib/prisma';
+import PlayerWrapper from './PlayerWrapper';
+
+export async function generateMetadata({ params }: { params: { id: string } }): Promise<Metadata> {
+  const { id } = params;
+  
+  // Try to find the indexed node for rich data
+  const node = await prisma.videoNode.findUnique({ where: { id } });
+  const title = node?.title || `Loop Video ${id}`;
+  const description = `Watch highly engaging ${node?.category || 'viral'} content on Loop's infinite reality engine.`;
+  const image = node?.thumbnail || "https://loop.yaeger.info/logo.png";
+
+  return {
+    title: `${title} | The Loop`,
+    description,
+    openGraph: {
+      title,
+      description,
+      images: [image],
+      type: 'video.other',
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title,
+      description,
+      images: [image],
+    }
+  };
+}
+
+export default async function WatchPage({ params }: { params: { id: string } }) {
+  const { id } = params;
+  
+  // Try to find DB node for schema
+  const node = await prisma.videoNode.findUnique({ where: { id } });
+
+  // Fallback to purely dynamic parsing if not indexed yet
+  let sourceId = id;
+  let source = "Unknown";
+  let embed = "";
+  let thumb = node?.thumbnail || "";
+
+  if (id.startsWith("LIVE_")) {
+    const parts = id.split("_");
+    sourceId = parts[1];
+    embed = `https://www.youtube.com/embed/${sourceId}?autoplay=1&muted=1`;
+    source = "YouTube";
+  } else if (id.startsWith("ph_") || id.startsWith("pornhub_")) {
+    sourceId = id.split("_")[1];
+    embed = `https://www.pornhub.com/embed/${sourceId}?autoplay=1&muted=1`;
+    source = "Pornhub";
+  } else if (id.startsWith("xnxx_")) {
+    sourceId = id.split("_")[1];
+    embed = `https://www.xnxx.com/embedframe/${sourceId}?autoplay=1&autostart=1&muted=1`;
+    source = "XNXX";
+  } else if (id.startsWith("yp_")) {
+    sourceId = id.split("_")[1];
+    embed = `https://www.youporn.com/embed/${sourceId}?autoplay=1&muted=1&autostart=1`;
+    source = "YouPorn";
+  } else {
+    sourceId = id.replace("yt_", "");
+    embed = `https://www.youtube.com/embed/${sourceId}?autoplay=1&muted=1`;
+    source = "YouTube";
+  }
+
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "VideoObject",
+    "name": node?.title || `Loop Video ${sourceId}`,
+    "description": `Watch ${node?.category || 'trending'} content on Loop.`,
+    "thumbnailUrl": thumb || "https://loop.yaeger.info/logo.png",
+    "uploadDate": new Date().toISOString(),
+    "duration": "PT1M",
+    "embedUrl": embed,
+    "interactionStatistic": {
+      "@type": "InteractionCounter",
+      "interactionType": { "@type": "WatchAction" },
+      "userInteractionCount": node?.totalViews || 1234
+    }
+  };
+
+  const videoData = {
+    id,
+    sourceId,
+    category: node?.category || "Wildcard",
+    thumb,
+    embed,
+    source,
+    contentType: id.includes("full") ? "full" : "short"
+  };
+
+  return (
+    <main className="w-screen h-screen bg-black overflow-hidden relative">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+      />
+      
+      {/* Offload interactive routing and Player state to a Client Component wrapper */}
+      <PlayerWrapper video={videoData as any} />
+    </main>
+  );
+}

@@ -169,9 +169,45 @@
   var origFetch = window.fetch;
   if (typeof origFetch === "function") {
     window.fetch = function(input, init) {
+      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
+      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
+      rewriteUrl = function(u) {
+        if (!u || typeof u !== "string") return u;
+        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
+        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
+        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
+        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
+        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
+          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
+        }
+        return _origRewrite(u);
+      };
+      try {
+        if (window.EventSource && !window.__yaegerEsWrapped) {
+          var OrigES = window.EventSource;
+          window.EventSource = function(u, cfg) {
+            return new OrigES(rewriteUrl(String(u)), cfg);
+          };
+          window.EventSource.prototype = OrigES.prototype;
+          window.__yaegerEsWrapped = true;
+        }
+        if (window.WebSocket && !window.__yaegerWsWrapped) {
+          var OrigWS = window.WebSocket;
+          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
+          window.WebSocket = function(u, protos) {
+            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
+            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
+            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.__yaegerWsWrapped = true;
+        }
+      } catch (_e) {}
       var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
-      if (rawCheck.indexOf("socket.io") !== -1) {
-        return Promise.resolve(new Response('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}', { status: 200, headers: { "Content-Type": "text/plain" } }));
+      if (rawCheck) {
+        var nextUrl = rewriteUrl(rawCheck);
+        if (typeof input === "string") input = nextUrl;
+        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
       }
       var targetUrl = "";
       try {
@@ -216,75 +252,13 @@
       var args = Array.prototype.slice.call(arguments);
       try {
         var uStr = String(url);
-        if (uStr.indexOf("socket.io") !== -1) {
-          args[1] = "data:text/plain," + encodeURIComponent('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}');
-          args[0] = "GET";
-        } else {
-          args[1] = rewriteUrl(uStr);
-        }
+        args[1] = rewriteUrl(uStr);
       } catch (e) {}
       return origOpen.apply(this, args);
     };
   }
 })();
 </script>
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
 <!-- /YAEGER_API_BRIDGE -->
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -623,7 +597,15 @@
         }
     </style>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-    <script src="/socket.io/socket.io.js"></script>
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <script>
+      // Fallback if CDN fails or blocked
+      if (typeof io === 'undefined') {
+        const s = document.createElement('script');
+        s.src = '/socket.io/socket.io.js';
+        document.head.appendChild(s);
+      }
+    </script>
 </head>
 <body>
 
@@ -820,8 +802,19 @@ const PLAYER_COLORS = [
 ];
 
 let socket = null;
+const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+const serverOrigin = isLocal ? (window.location.port === '5173' || window.location.port === '4173' ? 'http://localhost:3003' : window.location.origin) : 'https://gamewithfam.com';
+
 if (typeof io !== 'undefined') {
-    socket = io('/bro-vs-bro');
+    try {
+        socket = io(`${serverOrigin}/bro-vs-bro`, {
+            transports: ['websocket', 'polling'],
+            timeout: 5000,
+            reconnectionAttempts: 3
+        });
+    } catch(err) {
+        console.warn('Socket init failed, running in offline skirmish mode', err);
+    }
 }
 
 // --- ENTITY FACTORIES ---
@@ -957,20 +950,66 @@ window.addEventListener('mousedown', e => {
 });
 
 // --- UI / CONNECTING ---
+let hasJoined = false;
+
+function launchSkirmishMode(name) {
+    if (hasJoined) return;
+    hasJoined = true;
+    myId = 'local_bro_' + Math.random().toString(36).substring(2, 7);
+    createShip(myId, name, Math.floor(Math.random() * PLAYER_COLORS.length), true);
+    players[myId].mesh.position.set((Math.random() - 0.5) * 60, 2, (Math.random() - 0.5) * 60);
+    document.getElementById('p1Name').innerText = name;
+    document.getElementById('screens').classList.add('hidden');
+    document.getElementById('ui-layer').classList.remove('hidden');
+    gameActive = true;
+
+    // Spawn 2 practice drone bots if offline skirmish
+    spawnPracticeBots();
+}
+
+function spawnPracticeBots() {
+    const botNames = ['BOT_BLASTER', 'GRID_HUNTER', 'NEON_VIPER'];
+    botNames.forEach((bName, idx) => {
+        const botId = 'drone_' + idx;
+        const bot = createShip(botId, bName, (idx + 1) * 2, false);
+        bot.mesh.position.set((idx - 1) * 35, 2, -40 + idx * 15);
+        bot.score = 50 * (idx + 1);
+
+        // Simple wandering drone logic
+        setInterval(() => {
+            if (!gameActive || !players[botId] || isDead) return;
+            const b = players[botId];
+            if (b.health <= 0) return;
+            // slowly face towards center or player
+            if (players[myId]) {
+                const target = players[myId].mesh.position;
+                b.mesh.lookAt(target.x, 2, target.z);
+                b.mesh.translateZ(0.25);
+            }
+        }, 100);
+    });
+}
+
 document.getElementById('joinBtn').addEventListener('click', () => {
     const name = document.getElementById('playerName').value.trim() || "BRO";
     AudioEngine.init();
     
-    if (socket) {
+    if (socket && socket.connected) {
         document.getElementById('statusText').innerText = "CALIBRATING PILOT LINK...";
         socket.emit('join', { name });
+    } else if (socket) {
+        document.getElementById('statusText').innerText = "CONNECTING TO SERVERS...";
+        socket.emit('join', { name });
+
+        // If not connected within 2.5s, fall back cleanly to local skirmish
+        setTimeout(() => {
+            if (!hasJoined && (!socket || !socket.connected)) {
+                console.log('Socket server unreachable or slow, launching skirmish mode.');
+                launchSkirmishMode(name);
+            }
+        }, 2500);
     } else {
-        // Mock fallback
-        myId = 'mock_p1';
-        createShip(myId, name, 0, true);
-        document.getElementById('screens').classList.add('hidden');
-        document.getElementById('ui-layer').classList.remove('hidden');
-        gameActive = true;
+        launchSkirmishMode(name);
     }
 });
 

@@ -1,0 +1,156 @@
+import { AnimatePresence, motion } from 'framer-motion'
+import { ArrowUpRight, Boxes, Copy, Cpu, FileText, Github, LayoutGrid, Mail, Phone, Search, TerminalSquare, User, Activity } from 'lucide-react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { profile } from '../../data/profile'
+import { projects } from '../../data/projects'
+import { copy, emit, on, scrollToId } from '../../lib/ui-events'
+
+type Item = { id: string; group: string; label: string; hint?: string; icon: ReactNode; run: () => void }
+
+export function CommandMenu() {
+  const [open, setOpen] = useState(false)
+  const [q, setQ] = useState('')
+  const [idx, setIdx] = useState(0)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  const items: Item[] = useMemo(() => {
+    const ic = 'h-4 w-4'
+    return [
+      { id: 'hire', group: 'Hire', label: 'Email James about a role', hint: profile.email, icon: <Mail className={ic} />, run: () => (window.location.href = `mailto:${profile.email}?subject=${encodeURIComponent('Hiring conversation')}`) },
+      { id: 'copy-email', group: 'Hire', label: 'Copy email address', icon: <Copy className={ic} />, run: () => copy(profile.email, 'Email copied') },
+      { id: 'copy-phone', group: 'Hire', label: 'Copy phone number', hint: profile.phone, icon: <Phone className={ic} />, run: () => copy(profile.phone, 'Phone copied') },
+      {
+        id: 'copy-card',
+        group: 'Hire',
+        label: 'Copy contact card',
+        icon: <User className={ic} />,
+        run: () => copy(`${profile.name} — ${profile.headline}\n${profile.email} · ${profile.phone}\n${profile.github} · ${profile.site}`, 'Contact card copied'),
+      },
+      { id: 'pdf', group: 'Hire', label: 'Download resume (PDF)', icon: <FileText className={ic} />, run: () => { scrollToId('resume'); setTimeout(() => window.print(), 600) } },
+      { id: 'github', group: 'Links', label: 'Open GitHub', hint: 'yaegerbomb42', icon: <Github className={ic} />, run: () => window.open(profile.github, '_blank') },
+      { id: 'nav-systems', group: 'Navigate', label: 'Production systems', icon: <Cpu className={ic} />, run: () => scrollToId('systems') },
+      { id: 'nav-metrics', group: 'Navigate', label: 'Live telemetry', icon: <Activity className={ic} />, run: () => scrollToId('metrics') },
+      { id: 'nav-resume', group: 'Navigate', label: 'Living resume', icon: <LayoutGrid className={ic} />, run: () => scrollToId('resume') },
+      { id: 'nav-store', group: 'Navigate', label: 'Asset Vault / Store', icon: <Boxes className={ic} />, run: () => scrollToId('store') },
+      { id: 'nav-forge', group: 'Navigate', label: 'D&D forge (full storefront)', icon: <Boxes className={ic} />, run: () => (window.location.href = '/DandD') },
+      { id: 'term', group: 'Navigate', label: 'Toggle terminal', hint: '~', icon: <TerminalSquare className={ic} />, run: () => emit('terminal:toggle') },
+      ...projects
+        .filter((p) => p.url)
+        .map((p) => ({ id: `p-${p.id}`, group: 'Live systems', label: p.name, hint: p.domain, icon: <ArrowUpRight className={ic} />, run: () => window.open(p.url, '_blank') })),
+    ]
+  }, [])
+
+  const filtered = useMemo(() => {
+    const s = q.trim().toLowerCase()
+    return s ? items.filter((i) => `${i.label} ${i.hint ?? ''} ${i.group}`.toLowerCase().includes(s)) : items
+  }, [q, items])
+
+  useEffect(() => {
+    const off = on('palette:open', () => setOpen(true))
+    const k = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setOpen((o) => !o)
+      }
+    }
+    window.addEventListener('keydown', k)
+    return () => {
+      off()
+      window.removeEventListener('keydown', k)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (open) {
+      setQ('')
+      setIdx(0)
+      setTimeout(() => inputRef.current?.focus(), 30)
+    }
+  }, [open])
+  useEffect(() => setIdx(0), [q])
+
+  const exec = (i: Item | undefined) => {
+    if (!i) return
+    setOpen(false)
+    // Let the palette close before scrolling/opening so focus lands correctly.
+    setTimeout(i.run, 60)
+  }
+
+  let lastGroup = ''
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.12 }}
+          className="fixed inset-0 z-[80] flex items-start justify-center bg-black/60 px-4 pt-[14vh] backdrop-blur-sm"
+          onClick={() => setOpen(false)}
+        >
+          <motion.div
+            initial={{ scale: 0.97, y: -8 }}
+            animate={{ scale: 1, y: 0 }}
+            exit={{ scale: 0.97, opacity: 0 }}
+            transition={{ type: 'spring', damping: 30, stiffness: 420 }}
+            onClick={(e) => e.stopPropagation()}
+            className="glass w-full max-w-xl overflow-hidden rounded-2xl bg-void-2/95"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Command menu"
+          >
+            <div className="flex items-center gap-3 border-b border-white/[0.06] px-4">
+              <Search className="h-4 w-4 text-zinc-500" />
+              <input
+                ref={inputRef}
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Hire, copy contact, jump to a system…"
+                className="h-12 flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
+                role="combobox"
+                aria-expanded="true"
+                aria-controls="cmdk-list"
+                aria-activedescendant={filtered[idx] ? `cmdk-${filtered[idx].id}` : undefined}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    setIdx((i) => Math.min(i + 1, filtered.length - 1))
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    setIdx((i) => Math.max(i - 1, 0))
+                  } else if (e.key === 'Enter') exec(filtered[idx])
+                  else if (e.key === 'Escape') setOpen(false)
+                }}
+              />
+              <span className="kbd">esc</span>
+            </div>
+            <ul id="cmdk-list" role="listbox" className="max-h-[50vh] overflow-y-auto p-2">
+              {filtered.length === 0 && <li className="px-3 py-6 text-center text-sm text-zinc-500">No matches.</li>}
+              {filtered.map((it, i) => {
+                const header = it.group !== lastGroup ? it.group : null
+                lastGroup = it.group
+                return (
+                  <li key={it.id}>
+                    {header && <p className="px-3 pb-1 pt-3 font-mono text-[10px] uppercase tracking-widest text-zinc-600">{header}</p>}
+                    <button
+                      id={`cmdk-${it.id}`}
+                      role="option"
+                      aria-selected={i === idx}
+                      onMouseMove={() => setIdx(i)}
+                      onClick={() => exec(it)}
+                      className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm ${i === idx ? 'bg-amber-400/10 text-white' : 'text-zinc-300'}`}
+                    >
+                      <span className={i === idx ? 'text-amber-400' : 'text-zinc-500'}>{it.icon}</span>
+                      <span className="flex-1">{it.label}</span>
+                      {it.hint && <span className="font-mono text-[11px] text-zinc-500">{it.hint}</span>}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  )
+}

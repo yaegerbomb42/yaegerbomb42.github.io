@@ -1,0 +1,40 @@
+# EVERGROVE Phase 1 Implementation Plan
+
+## 1. Goal & Scope
+Build the vertical slice foundation of **EVERGROVE** following `EVERGROVE_MASTER_PROMPT_v3.md`:
+- **Opening Onboarding Experience (§1)**: Hearth Circle spawn contract, time at 15:00 golden hour, starter satchel inventory, tool pickup, and the "axe + handful of seeds" loop.
+- **Player Controller & Camera (§3)**: Capsule collider (0.35m radius, 1.8m height), walk/sprint/crouch speeds (3.5 / 6.5 / 1.8 m/s), coyote time jump (1.1m apex), third-person camera with shoulder offset and first-person toggle (`V`).
+- **Terrain Generation & Starter Biome (§3, §11)**: Deterministic PCG32 seeded heightfield chunk generator with Sunflower Meadows & Greenwood Forest borders, gentle river spline, and spawn clearance.
+- **Starter Economy & Building Foundation (§2, §6)**: Bill of materials for the Starter Cabin (131 planks + 2 rope), building hammer ghost preview, socket snapping, and placement validation.
+- **Automated Verification (§17)**: Vitest unit test suite covering player controller physics, inventory management, building sockets, and the 10-Minute Cabin Bot logic.
+
+## 2. Directory Layout (`apps/evergrove`)
+```text
+apps/evergrove/
+├── index.html
+├── package.json
+├── vite.config.ts
+├── tsconfig.json
+├── docs/
+│   ├── EVERGROVE_MASTER_PROMPT_v3.md
+│   ├── PLAN.md
+│   ├── CHECKLIST.md
+│   └── DECISIONS.md
+├── src/
+│   ├── core/           # GameLoop, EventBus, RNG (PCG32), TimeSystem
+│   ├── world/          # ChunkManager, HeightfieldGenerator, BiomePalette
+│   ├── player/         # PlayerController, PlayerCamera, Inventory
+│   ├── gathering/      # ToolInteraction, TreeEntity, DropSystem
+│   ├── building/       # BuildingCatalog, Sockets, SnapSystem, PlacementPreview
+│   ├── ui/             # Minimal HUD, Hotbar, InteractionPrompts, Toast
+│   └── main.ts         # Bootstrapping & canvas renderer
+└── test/
+    ├── player.test.ts
+    ├── inventory.test.ts
+    ├── building.test.ts
+    └── cabin-bot.test.ts
+```
+
+## 3. Risk Classification
+- **Risk Level**: **LOW / MEDIUM**
+- **Safety**: Fully isolated in new package `apps/evergrove/`. Does not interfere with existing applications (`omnexx`, `stickshot`, `gamewithfam`).

@@ -1,0 +1,264 @@
+import express from 'express';
+import { PrismaClient } from '@prisma/client';
+import Stripe from 'stripe';
+import dotenv from 'dotenv';
+import cors from 'cors';
+import helmet from 'helmet';
+
+dotenv.config();
+
+const app = express();
+const prisma = new PrismaClient();
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || 'sk_test_REDACTED', {
+  apiVersion: '2025-01-27-acacia' as any,
+});
+
+const PRICE_ID = process.env.STRIPE_METERED_PRICE_ID;
+
+app.use(helmet());
+app.use(cors());
+app.use(express.json());
+
+// --- Auth Middleware (Simplified for Demo) ---
+const authenticate = async (req: any, res: any, next: any) => {
+  const email = req.headers['x-user-email'];
+  if (!email) return res.status(401).json({ error: 'Missing email' });
+  
+  let user = await prisma.user.findUnique({ where: { email : email as string } });
+  if (!user) {
+    user = await prisma.user.create({ data: { email: email as string } });
+  }
+  req.user = user;
+  next();
+};
+
+// --- Routes ---
+
+// Get User Status (Minutes left, Stripe state)
+app.get('/api/user/status', authenticate, async (req: any, res: any) => {
+  res.json({
+    email: req.user.email,
+    freeMinutesRemaining: req.user.freeMinutesRemaining,
+    hasCardOnFile: req.user.hasCardOnFile,
+  });
+});
+
+// Setup Payment Method (SetupIntent)
+app.post('/api/payment/setup', authenticate, async (req: any, res: any) => {
+  try {
+    let customerId = req.user.stripeCustomerId;
+    if (!customerId) {
+        const customer = await stripe.customers.create({ email: req.user.email });
+        customerId = customer.id;
+        await prisma.user.update({
+            where: { id: req.user.id },
+            data: { stripeCustomerId: customerId }
+        });
+    }
+
+    const setupIntent = await stripe.setupIntents.create({
+      customer: customerId,
+      payment_method_types: ['card'],
+    });
+
+    res.json({ clientSecret: setupIntent.client_secret });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Confirm Card Saved (Client-side callback)
+app.post('/api/payment/confirm', authenticate, async (req: any, res: any) => {
+    try {
+        await prisma.user.update({
+            where: { id: req.user.id },
+            data: { hasCardOnFile: true }
+        });
+        res.json({ success: true });
+    } catch (error: any) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+// Start Coaching Session
+app.post('/api/session/start', authenticate, async (req: any, res: any) => {
+  const { freeMinutesRemaining, hasCardOnFile, stripeCustomerId } = req.user;
+
+  // Gatekeeper: Check if they can practice
+  if (freeMinutesRemaining <= 0 && !hasCardOnFile) {
+    return res.status(402).json({ 
+        error: 'Trial exhausted', 
+        requiresPayment: true 
+    });
+  }
+
+  // If trial exhausted but card on file, ensure subscription exists
+  if (freeMinutesRemaining <= 0 && hasCardOnFile && stripeCustomerId) {
+    try {
+        if (!PRICE_ID) throw new Error('STRIPE_METERED_PRICE_ID not configured');
+
+        const subscriptions = await stripe.subscriptions.list({
+            customer: stripeCustomerId,
+            status: 'active'
+        });
+
+        // Check if our specific price is in the active subscriptions
+        const hasActiveSub = subscriptions.data.some(sub => 
+            sub.items.data.some(item => item.price.id === PRICE_ID)
+        );
+
+        if (!hasActiveSub) {
+            console.log(`Creating subscription for ${req.user.email}`);
+            await stripe.subscriptions.create({
+                customer: stripeCustomerId,
+                items: [{ price: PRICE_ID }],
+            });
+        }
+    } catch (e) {
+        console.error('Subscription management failed', e);
+        return res.status(500).json({ error: 'Billing activation failed' });
+    }
+  }
+
+  const session = await prisma.session.create({
+    data: {
+      userId: req.user.id,
+      isMetered: freeMinutesRemaining <= 0,
+    }
+  });
+
+  res.json({ sessionId: session.id, isMetered: session.isMetered });
+});
+
+// End Coaching Session & Report Usage
+app.post('/api/session/end', authenticate, async (req: any, res: any) => {
+  const { sessionId, durationSeconds } = req.body;
+  if (!sessionId) return res.status(400).json({ error: 'Missing sessionId' });
+
+  const session = await prisma.session.findUnique({ where: { id: sessionId } });
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+
+  const durationMinutes = Math.ceil(durationSeconds / 60);
+  
+  // 1. Update DB
+  await prisma.session.update({
+    where: { id: sessionId },
+    data: { 
+        endTime: new Date(),
+        duration: durationSeconds 
+    }
+  });
+
+  // 2. Handle Trial vs Metered
+  if (!session.isMetered) {
+    const newBalance = Math.max(0, req.user.freeMinutesRemaining - durationMinutes);
+    await prisma.user.update({
+        where: { id: req.user.id },
+        data: { freeMinutesRemaining: newBalance }
+    });
+    
+    // If they hit zero mid-session, we could handle the overflow, but for now we just cap it.
+  } else {
+    // Report to Stripe if metered
+    try {
+        if (req.user.stripeCustomerId && PRICE_ID) {
+            // Ideally, you'd have the Subscription Item ID stored, but we'll use Meter Events for modern Stripe Billing
+            await (stripe as any).billing.meterEvents.create({
+                event_name: 'coaching_minutes',
+                payload: {
+                    value: durationMinutes.toString(),
+                    stripe_customer_id: req.user.stripeCustomerId as string
+                }
+            });
+        }
+    } catch (e) {
+        console.error('Stripe reporting failed', e);
+    }
+  }
+
+  res.json({ success: true, minutesUsed: durationMinutes });
+});
+
+// AI Chat Interaction (Dual Routing)
+app.post('/api/chat', authenticate, async (req: any, res: any) => {
+  const { sessionId, message, geminiKey } = req.body;
+  if (!sessionId || !message) return res.status(400).json({ error: 'Missing sessionId or message' });
+
+  const session = await prisma.session.findUnique({ 
+    where: { id: sessionId },
+    include: { user: true }
+  });
+
+  if (!session) return res.status(404).json({ error: 'Session not found' });
+  if (session.endTime) return res.status(403).json({ error: 'Session already ended' });
+
+  try {
+    let aiResponse = '';
+    const systemPrompt = "You are Alex, a world-class AI Coach. You specialize in high-stakes conversations. Be professional, direct, and insightful. Help the user master their scenario.";
+
+    if (!session.isMetered) {
+        // --- PATH A: Free Trial (First 20 mins) ---
+        // Uses user's own Gemini Key via direct Google API call
+        if (!geminiKey) return res.status(400).json({ error: 'Gemini API Key required for free trial.' });
+
+        const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.0-flash-preview:generateContent?key=${geminiKey}`;
+        
+        const response = await fetch(GEMINI_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                contents: [{
+                    parts: [{ text: `${systemPrompt}\n\nUser: ${message}` }]
+                }]
+            })
+        });
+
+        const data: any = await response.json();
+        if (data.error) throw new Error(data.error.message || 'Gemini Error');
+        aiResponse = data.candidates?.[0]?.content?.parts?.[0]?.text || 'No response from Alex.';
+
+    } else {
+        // --- PATH B: Premium (Metered Billing) ---
+        // Routes through SwarmConnect Hub with yaeger token
+        const SWARM_URL = 'http://swarmconnect:3000/api/v1/chat/completions';
+        const HUB_TOKEN = 'yaeger';
+
+        const response = await fetch(SWARM_URL, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${HUB_TOKEN}`,
+                'Content-Type': 'application/json',
+                'X-App-Name': 'aicoach',
+                'X-Provider': 'gemini'
+            },
+            body: JSON.stringify({
+                model: 'gemini-3.0-flash-preview',
+                messages: [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: message }
+                ]
+            })
+        });
+
+        if (!response.ok) {
+            const errText = await response.text();
+            throw new Error(`SwarmConnect Error: ${errText}`);
+        }
+
+        const data: any = await response.json();
+        aiResponse = data.choices?.[0]?.message?.content || 'Alex is taking a moment to think...';
+    }
+
+    res.json({ response: aiResponse });
+
+  } catch (error: any) {
+    console.error('AI Routing Error:', error.message);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+
+const PORT = process.env.PORT || 3001;
+app.listen(PORT, () => {
+  console.log(`🚀 AICoach Backend active on port ${PORT}`);
+});

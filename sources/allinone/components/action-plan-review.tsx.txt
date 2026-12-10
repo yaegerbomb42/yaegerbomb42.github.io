@@ -1,0 +1,218 @@
+"use client";
+
+import React from "react";
+import { ActionPlan, Action } from "@/lib/types";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { CheckSquare, Target, Activity, Utensils, BookOpen, X, Sparkles, Navigation, Layers } from "lucide-react";
+import { motion, AnimatePresence } from "framer-motion";
+
+interface ActionPlanReviewProps {
+  prompt: string;
+  plan: ActionPlan;
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
+const itemIcons = {
+  todo: CheckSquare,
+  goal: Target,
+  habit: Activity,
+  meal: Utensils,
+  journal: BookOpen,
+  event: Activity,
+  note: BookOpen,
+};
+
+const categoryGlows = {
+  todo: "border-indigo-500/20 bg-indigo-500/[0.02] dark:bg-indigo-500/[0.04]",
+  goal: "border-amber-500/20 bg-amber-500/[0.02] dark:bg-amber-500/[0.04]",
+  habit: "border-purple-500/20 bg-purple-500/[0.02] dark:bg-purple-500/[0.04]",
+  meal: "border-emerald-500/20 bg-emerald-500/[0.02] dark:bg-emerald-500/[0.04]",
+  journal: "border-sky-500/20 bg-sky-500/[0.02] dark:bg-sky-500/[0.04]",
+  event: "border-pink-500/20 bg-pink-500/[0.02] dark:bg-pink-500/[0.04]",
+  note: "border-slate-500/20 bg-slate-500/[0.02] dark:bg-slate-500/[0.04]",
+};
+
+function ActionItem({ action }: { action: Action }) {
+  if (action.type === "create_item") {
+    const Icon = itemIcons[action.itemType] || CheckSquare;
+    const glowClass = categoryGlows[action.itemType] || "border-border bg-muted/40";
+    
+    return (
+      <div className={`flex items-start gap-4 p-4 rounded-xl border ${glowClass} shadow-sm transition-all duration-300 hover:shadow-md`}>
+        <div className="p-2 rounded-lg bg-background border flex-shrink-0">
+          <Icon className="w-4 h-4 text-primary" />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="font-semibold text-sm text-foreground leading-tight">{action.data.title}</div>
+          {action.data.body && (
+            <p className="text-xs text-muted-foreground mt-1 line-clamp-1">{action.data.body}</p>
+          )}
+          <div className="flex items-center gap-2 mt-2 flex-wrap">
+            <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-background border text-foreground/80">
+              {action.itemType}
+            </span>
+            {action.data.priority && (
+              <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-background border text-foreground/80">
+                Priority: {action.data.priority}
+              </span>
+            )}
+            {action.data.schedule?.date && (
+              <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wider bg-background border text-foreground/80">
+                Date: {action.data.schedule.date}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (action.type === "navigate") {
+    return (
+      <div className="flex items-start gap-4 p-4 rounded-xl border border-sky-500/10 bg-sky-500/[0.02] dark:bg-sky-500/[0.04] shadow-sm">
+        <div className="p-2 rounded-lg bg-background border flex-shrink-0">
+          <Navigation className="w-4 h-4 text-sky-500" />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="font-semibold text-sm text-foreground">Navigation Command</div>
+          <p className="text-xs text-muted-foreground mt-1">Redirecting path to: <span className="font-mono text-sky-500">{action.destination}</span></p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex items-start gap-4 p-4 rounded-xl border border-border bg-muted/40 shadow-sm">
+      <div className="p-2 rounded-lg bg-background border flex-shrink-0">
+        <Layers className="w-4 h-4 text-muted-foreground" />
+      </div>
+      <div className="flex-1 min-w-0">
+        <div className="font-semibold text-sm text-foreground">System Command</div>
+        <p className="text-xs text-muted-foreground mt-1">Action: <span className="font-mono">{action.type}</span></p>
+      </div>
+    </div>
+  );
+}
+
+export function ActionPlanReview({
+  prompt,
+  plan,
+  onConfirm,
+  onCancel,
+}: ActionPlanReviewProps) {
+  const percentage = Math.round(plan.confidence * 100);
+  const strokeDashoffset = 113 - (113 * percentage) / 100;
+
+  return (
+    <div
+      className="fixed inset-0 bg-black/60 backdrop-blur-md flex items-center justify-center p-4 z-50 animate-in fade-in duration-300"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="review-title"
+    >
+      <Card className="w-full max-w-2xl max-h-[85vh] overflow-hidden flex flex-col border border-white/20 dark:border-white/5 backdrop-blur-2xl bg-white/70 dark:bg-black/40 shadow-2xl rounded-3xl animate-in zoom-in-95 slide-in-from-bottom-5 duration-300">
+        <CardHeader className="pb-3 border-b border-border/40 shrink-0">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <div className="p-1.5 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
+                <Sparkles className="w-4 h-4 fill-current animate-pulse" />
+              </div>
+              <div>
+                <CardTitle id="review-title" className="text-xl font-extrabold tracking-tight">Review Action Plan</CardTitle>
+                <CardDescription className="text-xs">
+                  AInima has successfully interpreted your brain dump
+                </CardDescription>
+              </div>
+            </div>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={onCancel}
+              className="h-8 w-8 text-muted-foreground hover:text-foreground rounded-lg"
+              aria-label="Close"
+            >
+              <X className="w-4 h-4" />
+            </Button>
+          </div>
+        </CardHeader>
+        
+        <CardContent className="flex-1 overflow-y-auto p-6 space-y-6 scrollbar-thin">
+          {/* Original prompt */}
+          <div className="space-y-2">
+            <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground pl-0.5">Your brain dump</div>
+            <div className="p-4 bg-muted/50 border rounded-xl text-sm italic leading-relaxed text-foreground font-medium">
+              &ldquo;{prompt}&rdquo;
+            </div>
+          </div>
+
+          {/* Reasoning */}
+          {plan.reasoning && (
+            <div className="space-y-2">
+              <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground pl-0.5">AInima&apos;s interpretation</div>
+              <div className="p-4 bg-muted/30 border rounded-xl text-sm leading-relaxed text-muted-foreground">
+                {plan.reasoning}
+              </div>
+            </div>
+          )}
+
+          {/* Actions */}
+          <div className="space-y-3">
+            <div className="text-xs font-bold uppercase tracking-wider text-muted-foreground pl-0.5">
+              Extracted Actions ({plan.actions.length})
+            </div>
+            <div className="space-y-3">
+              {plan.actions.map((action, index) => (
+                <ActionItem key={index} action={action} />
+              ))}
+            </div>
+          </div>
+
+          {/* Confidence and mascot assessment */}
+          <div className="p-4 rounded-xl border border-white/20 dark:border-white/5 bg-white/20 dark:bg-black/20 flex items-center justify-between gap-4">
+            <div className="space-y-0.5">
+              <div className="text-xs font-bold uppercase tracking-wider text-foreground">AInima Confidence Assessment</div>
+              <p className="text-xs text-muted-foreground">Confidence indicator matches grammatical parsing accuracy</p>
+            </div>
+
+            {/* Glowing Circular Confidence */}
+            <div className="relative w-14 h-14 flex items-center justify-center flex-shrink-0">
+              <svg className="absolute w-full h-full transform -rotate-90">
+                <circle
+                  cx="28"
+                  cy="28"
+                  r="18"
+                  className="stroke-muted fill-transparent"
+                  strokeWidth="3.5"
+                />
+                <circle
+                  cx="28"
+                  cy="28"
+                  r="18"
+                  className="stroke-indigo-600 dark:stroke-indigo-400 fill-transparent transition-all duration-300"
+                  strokeWidth="3.5"
+                  strokeDasharray="113"
+                  strokeDashoffset={strokeDashoffset}
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span className="text-[10px] font-extrabold font-mono tracking-tighter">
+                {percentage}%
+              </span>
+            </div>
+          </div>
+        </CardContent>
+
+        <CardFooter className="p-4 border-t border-border/40 bg-muted/20 gap-3 shrink-0">
+          <Button variant="outline" onClick={onCancel} className="flex-1 rounded-xl">
+            Cancel
+          </Button>
+          <Button onClick={onConfirm} className="flex-1 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white rounded-xl shadow-lg shadow-indigo-600/10">
+            Confirm & Execute
+          </Button>
+        </CardFooter>
+      </Card>
+    </div>
+  );
+}

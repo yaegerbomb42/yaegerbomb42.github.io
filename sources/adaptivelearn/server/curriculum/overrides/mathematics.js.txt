@@ -1,0 +1,138 @@
+/** Hand-crafted rich lesson overrides for flagship mathematics modules. */
+
+function getMathematicsOverrides() {
+  return {
+    'math-fundamentals': {
+      sections: [
+        {
+          id: 'math-fund-1',
+          title: 'Number Systems & Operations',
+          order: 1,
+          duration: '15 min',
+          type: 'concept',
+          status: 'not-started',
+          content: {
+            introduction: 'Numbers are the language of mathematics. Fluency with operations underpins every advanced topic.',
+            mainContent: `Natural numbers (1, 2, 3…) extend to integers (…-1, 0, 1…), rationals (fractions), and reals (including irrationals like π).
+
+**Order of operations (PEMDAS):**
+1. Parentheses
+2. Exponents
+3. Multiplication & Division (left to right)
+4. Addition & Subtraction (left to right)
+
+Fractions represent parts of a whole: a/b means a parts when b makes one whole.`,
+            keyTakeaways: [
+              'PEMDAS prevents ambiguous evaluation',
+              'Fractions require common denominators for addition',
+              'Decimals and fractions are equivalent representations',
+            ],
+            practiceProblems: [
+              {
+                question: 'Evaluate: 3 + 4 × 2',
+                options: ['14', '11', '10', '24'],
+                correct: 1,
+                explanation: 'Multiply first: 4×2=8, then 3+8=11.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'math-fund-2',
+          title: 'Ratios, Proportions & Percentages',
+          order: 2,
+          duration: '20 min',
+          type: 'concept',
+          status: 'not-started',
+          content: {
+            introduction: 'Ratios compare quantities; proportions state equality of ratios; percentages scale to 100.',
+            mainContent: `Ratio a:b compares two quantities. Proportion a/b = c/d cross-multiplies to ad = bc.
+
+Percent means "per hundred": 25% = 25/100 = 0.25.
+
+Use proportions for scaling recipes, maps, and unit conversions.`,
+            keyTakeaways: ['Cross-multiply to solve proportions', 'Percent change = (new-old)/old × 100%', 'Unit analysis catches errors'],
+            practiceProblems: [
+              {
+                question: 'What is 20% of 150?',
+                options: ['20', '30', '25', '35'],
+                correct: 1,
+                explanation: '0.20 × 150 = 30.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'math-fund-3',
+          title: 'Word Problems & Problem Solving',
+          order: 3,
+          duration: '25 min',
+          type: 'walkthrough',
+          status: 'not-started',
+          content: {
+            introduction: 'Translate English statements into mathematical models.',
+            mainContent: `Polya's method:
+1. Understand — restate in your own words
+2. Plan — choose operations or variables
+3. Execute — compute carefully
+4. Review — does the answer make sense?
+
+Draw diagrams for geometry and rate problems.`,
+            keyTakeaways: ['Define variables explicitly', 'Check units in the final answer', 'Estimate before calculating'],
+            practiceProblems: [
+              {
+                question: 'A train travels 60 mph for 2.5 hours. Distance?',
+                options: ['120 mi', '150 mi', '62.5 mi', '30 mi'],
+                correct: 1,
+                explanation: 'd = rate × time = 60 × 2.5 = 150 miles.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'math-fund-4',
+          title: 'Practice Set',
+          order: 4,
+          duration: '30 min',
+          type: 'exercise',
+          status: 'not-started',
+          content: {
+            introduction: 'Mixed practice across number operations and word problems.',
+            keyTakeaways: ['Accuracy before speed', 'Show all work for partial credit'],
+            practiceProblems: [
+              {
+                question: 'Simplify: 2/3 + 1/6',
+                options: ['3/9', '5/6', '1/2', '3/6'],
+                correct: 1,
+                explanation: '4/6 + 1/6 = 5/6.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'math-fund-5',
+          title: 'Fundamentals Assessment',
+          order: 5,
+          duration: '15 min',
+          type: 'quiz',
+          status: 'not-started',
+          content: {
+            introduction: 'Summative assessment for mathematics fundamentals.',
+            passingScore: 70,
+            keyTakeaways: ['Number fluency', 'Proportional reasoning', 'Problem translation'],
+            practiceProblems: [
+              {
+                question: 'Which represents 0.375 as a fraction?',
+                options: ['3/8', '3/7', '375/10', '37/5'],
+                correct: 0,
+                explanation: '0.375 = 375/1000 = 3/8.',
+              },
+            ],
+          },
+        },
+      ],
+    },
+  };
+}
+
+module.exports = { getMathematicsOverrides };

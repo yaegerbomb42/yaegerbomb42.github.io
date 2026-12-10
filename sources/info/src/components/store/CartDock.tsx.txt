@@ -1,0 +1,118 @@
+import { AnimatePresence, motion } from 'framer-motion'
+import { Loader2, Lock, ShoppingBag, X } from 'lucide-react'
+import { useState } from 'react'
+import { type Asset, MINI_PAYMENT_LINKS, bundlePriceCents, formatCents } from '../../data/store'
+
+function checkout(ids: string[]) {
+  try {
+    localStorage.setItem('dandd_selected_models', JSON.stringify(ids))
+    localStorage.setItem('dandd_selected_count', String(ids.length))
+  } catch {
+    /* fallback to stripe session */
+  }
+  window.location.href = MINI_PAYMENT_LINKS[ids.length] ?? MINI_PAYMENT_LINKS[1]
+}
+
+export function CartDock({ items, onRemove, onClear }: { items: Asset[]; onRemove: (id: string) => void; onClear?: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [redirecting, setRedirecting] = useState(false)
+  const n = items.length
+  const total = bundlePriceCents(n)
+  const full = n * 100
+  const saved = full - total
+
+  return (
+    <>
+      <AnimatePresence>
+        {n > 0 && !open && (
+          <motion.button
+            initial={{ y: 80, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: 80, opacity: 0 }}
+            onClick={() => setOpen(true)}
+            className="fixed bottom-6 right-4 z-50 flex items-center gap-3 border-4 border-black bg-[#FFDD00] py-3 pl-5 pr-4 text-sm font-display text-black block-shadow hover:bg-[#E31E24] hover:text-white transition sm:right-8"
+          >
+            <ShoppingBag className="h-5 w-5" />
+            <span>{n} MINI{n > 1 ? 'S' : ''} · {formatCents(total)}</span>
+            <span className="border-2 border-black bg-black text-white px-2 py-0.5 text-xs">REVIEW CART</span>
+          </motion.button>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {open && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-[60] bg-black/60" onClick={() => setOpen(false)}>
+            <motion.aside
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ type: 'spring', damping: 30, stiffness: 300 }}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute inset-y-0 right-0 flex w-full max-w-md flex-col bg-white border-l-4 border-black"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Your bundle"
+            >
+              <div className="flex items-center justify-between border-b-4 border-black bg-[#E8E6E3] p-5">
+                <div>
+                  <p className="font-mono text-xs uppercase tracking-widest text-gray-700 font-bold">CHECKOUT DOCK</p>
+                  <h3 className="font-display text-2xl text-black">MINIATURE BUNDLE</h3>
+                </div>
+                <div className="flex items-center gap-2">
+                  {onClear && items.length > 0 && (
+                    <button onClick={onClear} className="font-mono text-xs underline text-gray-700 hover:text-black">
+                      CLEAR
+                    </button>
+                  )}
+                  <button onClick={() => setOpen(false)} aria-label="Close" className="w-9 h-9 border-2 border-black bg-white flex items-center justify-center font-bold hover:bg-[#E31E24] hover:text-white transition">
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-5 space-y-3">
+                {items.map((it) => (
+                  <div key={it.id} className="flex items-center justify-between border-2 border-black p-3 bg-white">
+                    <div className="min-w-0 pr-2">
+                      <div className="font-display text-sm text-black truncate">{it.name}</div>
+                      <div className="font-mono text-xs text-gray-600">{it.subtitle}</div>
+                    </div>
+                    <button
+                      onClick={() => onRemove(it.id)}
+                      className="border border-black px-2 py-1 font-mono text-[11px] font-bold text-red-600 hover:bg-black hover:text-white transition"
+                    >
+                      REMOVE
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div className="border-t-4 border-black bg-[#E8E6E3] p-5 space-y-4">
+                <div className="flex justify-between items-center font-display text-lg">
+                  <span>TOTAL ({n} ITEMS)</span>
+                  <span>{formatCents(total)}</span>
+                </div>
+                {saved > 0 && (
+                  <div className="font-mono text-xs bg-[#FFDD00] border-2 border-black p-2 font-bold text-center">
+                    BUNDLE DISCOUNT SAVINGS: {formatCents(saved)}
+                  </div>
+                )}
+                <button
+                  disabled={redirecting || n === 0}
+                  onClick={() => {
+                    setRedirecting(true)
+                    checkout(items.map((i) => i.id))
+                  }}
+                  className="w-full btn-primary py-4 font-display text-base flex items-center justify-center gap-2"
+                >
+                  {redirecting ? <Loader2 className="h-5 w-5 animate-spin" /> : <Lock className="h-5 w-5" />}
+                  <span>{redirecting ? 'REDIRECTING TO STRIPE…' : 'PROCEED TO STRIPE CHECKOUT'}</span>
+                </button>
+              </div>
+            </motion.aside>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
+  )
+}

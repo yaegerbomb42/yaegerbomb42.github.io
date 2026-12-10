@@ -1,0 +1,415 @@
+import express from 'express';
+import http from 'http';
+import { Server } from 'socket.io';
+import path from 'path';
+import cors from 'cors';
+import { fileURLToPath } from 'url';
+
+import MatchMaker from './matchMaker.js';
+import { compressSnapshot, decompressSnapshot } from './snapshotCompressor.js';
+import antiCheat from './antiCheat.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+// Serve static frontend build if present
+const staticDistPath = path.join(__dirname, '../client/dist');
+const altDistPath = path.join(__dirname, '../dist');
+
+app.use(express.static(staticDistPath));
+app.use(express.static(altDistPath));
+
+const server = http.createServer(app);
+const io = new Server(server, {
+    cors: {
+        origin: "*",
+        methods: ["GET", "POST"]
+    }
+});
+
+// Initialize MatchMaker
+const matchMaker = new MatchMaker();
+
+// Anti-spam cooldown maps
+const emoteCooldowns = new Map();
+const distractionCooldowns = new Map();
+
+// Reconnection grace tokens
+const pendingReconnections = new Map();
+
+// Health & Status endpoints
+app.get('/health', (req, res) => {
+    res.json({
+        status: 'ok',
+        service: 'STRIKE LORDS: FACTION WARS Realtime Server',
+        port: process.env.PORT || 8083,
+        queueStatus: matchMaker.getQueueStatus(),
+        uptime: process.uptime()
+    });
+});
+
+app.get('/api/status', (req, res) => {
+    res.json({
+        status: 'online',
+        activeMatches: matchMaker.activeMatches.size,
+        queueStatus: matchMaker.getQueueStatus()
+    });
+});
+
+// Room State Machine Tick (NET-010)
+setInterval(() => {
+    const now = Date.now();
+
+    const newMatches = matchMaker.processQueues();
+    newMatches.forEach(room => {
+        room.allPlayers.forEach(p => {
+            const socket = io.sockets.sockets.get(p.socketId);
+            if (socket) {
+                socket.join(room.roomId);
+            }
+        });
+        io.to(room.roomId).emit('match_found', room);
+    });
+
+    matchMaker.activeMatches.forEach((room, roomId) => {
+        if (room.phaseEndsAt && now >= room.phaseEndsAt) {
+            handlePhaseTransition(room);
+        }
+    });
+
+    pendingReconnections.forEach((entry, token) => {
+        if (now > entry.expiresAt) {
+            pendingReconnections.delete(token);
+            console.log(`[Reconnect] Reconnection window expired for token ${token}`);
+        }
+    });
+}, 1000);
+
+function handlePhaseTransition(room) {
+    const now = Date.now();
+
+    if (room.phase === 'LOBBY') {
+        room.phase = 'BUILDING_PHASE';
+        room.phaseEndsAt = now + 45000;
+    } else if (room.phase === 'BUILDING_PHASE') {
+        room.phase = 'RAID_PHASE';
+        room.phaseEndsAt = now + 120000;
+    } else if (room.phase === 'RAID_PHASE') {
+        room.phase = 'VICTORY_PHASE';
+        room.phaseEndsAt = now + 15000;
+        
+        let attackerScore = 0;
+        let defenderScore = 0;
+        room.attackers.forEach(a => attackerScore += (a.score || 0));
+        room.defenders.forEach(d => defenderScore += (d.score || 0));
+
+        room.winner = attackerScore >= defenderScore ? 'Attackers' : 'Defenders';
+    } else if (room.phase === 'VICTORY_PHASE') {
+        room.phase = 'CLOSED';
+        room.phaseEndsAt = null;
+        io.to(room.roomId).emit('room_closed', { roomId: room.roomId });
+        matchMaker.closeRoom(room.roomId);
+        return;
+    }
+
+    io.to(room.roomId).emit('phase_changed', {
+        roomId: room.roomId,
+        phase: room.phase,
+        phaseEndsAt: room.phaseEndsAt,
+        durationMs: room.phaseEndsAt ? room.phaseEndsAt - now : 0,
+        roomState: room
+    });
+    console.log(`[Lobby StateMachine] Room ${room.roomId} transitioned to phase: ${room.phase}`);
+}
+
+// Socket Connection & Event Registry
+io.on('connection', (socket) => {
+    console.log(`[Raidball Socket] Client connected: ${socket.id}`);
+
+    socket.on('request_match', (data) => {
+        const result = matchMaker.addToQueue({
+            socketId: socket.id,
+            playerId: data.playerId || socket.id,
+            playerName: data.playerName || 'RaidLord',
+            faction: data.faction,
+            mode: data.mode || '1v1'
+        }, socket);
+
+        if (result.status === 'MATCH_FOUND' && result.match) {
+            result.match.allPlayers.forEach(p => {
+                const pSocket = io.sockets.sockets.get(p.socketId);
+                if (pSocket) pSocket.join(result.match.roomId);
+            });
+            io.to(result.match.roomId).emit('match_found', result.match);
+        } else {
+            socket.emit('matchmaking_queued', result);
+        }
+    });
+
+    socket.on('cancel_match', () => {
+        matchMaker.removeFromQueue(socket.id);
+        socket.emit('matchmaking_cancelled', { socketId: socket.id });
+    });
+
+    socket.on('join_match', (data) => {
+        const roomId = data.roomId || 'ranked-league-1';
+        socket.join(roomId);
+
+        let room = matchMaker.getRoom(roomId);
+        if (!room) {
+            room = {
+                roomId: roomId,
+                mode: 'custom',
+                teamSize: 5,
+                maxPlayers: 10,
+                attackers: [],
+                defenders: [],
+                allPlayers: [],
+                phase: 'BUILDING_PHASE',
+                phaseEndsAt: Date.now() + 45000,
+                createdAt: Date.now(),
+                traps: [],
+                ballState: { x: 0, y: 1, z: 0 },
+                winner: null
+            };
+            matchMaker.activeMatches.set(roomId, room);
+        }
+
+        const role = (room.allPlayers.length % 2 === 0) ? 'Attacker' : 'Defender';
+        const playerMeta = {
+            socketId: socket.id,
+            playerId: data.playerId || socket.id,
+            playerName: data.playerName || `Player_${socket.id.substring(0, 4)}`,
+            faction: data.faction || 'CyberSaints',
+            role: role,
+            ready: true,
+            connected: true,
+            score: 0,
+            trapsPlaced: 0,
+            reconnectToken: `token_${socket.id}_${Date.now()}`
+        };
+
+        if (role === 'Attacker') room.attackers.push(playerMeta);
+        else room.defenders.push(playerMeta);
+
+        room.allPlayers.push(playerMeta);
+        io.to(roomId).emit('room_state', room);
+    });
+
+    socket.on('launch_ball', (data) => {
+        const { roomId, impulse, position, spin, timestamp } = data;
+        
+        const validation = antiCheat.validateLaunch(data, socket.id);
+        if (!validation.isValid) {
+            console.warn(`[AntiCheat] Blocked launch from ${socket.id}: ${validation.reason}`);
+            socket.emit('anti_cheat_violation', { reason: validation.reason });
+            return;
+        }
+
+        const room = matchMaker.getRoom(roomId);
+        if (room) {
+            room.ballState = { x: position.x, y: position.y, z: position.z };
+        }
+        socket.to(roomId).emit('ball_launched', {
+            playerId: socket.id,
+            impulse: impulse,
+            position: position,
+            spin: spin || { x: 0, y: 0, z: 0 },
+            timestamp: timestamp || Date.now()
+        });
+    });
+
+    socket.on('sync_snapshot', (data) => {
+        const { roomId, snapshot } = data;
+        if (!roomId || !snapshot) return;
+
+        let compressed = Array.isArray(snapshot) ? snapshot : compressSnapshot(snapshot);
+        socket.to(roomId).emit('snapshot_update', compressed);
+    });
+
+    socket.on('place_spirit_trap', (data) => {
+        const { roomId, trapId, position } = data;
+        const room = matchMaker.getRoom(roomId);
+        if (!room) return;
+
+        const player = room.allPlayers.find(p => p.socketId === socket.id);
+        if (!player) return;
+
+        if (player.role !== 'Defender') {
+            socket.emit('trap_error', { reason: 'Only defenders can place Spirit Traps' });
+            return;
+        }
+
+        if (player.trapsPlaced >= 1) {
+            socket.emit('trap_error', { reason: 'Spirit Trap allowance exceeded (max 1 per defender)' });
+            return;
+        }
+
+        player.trapsPlaced += 1;
+        const newTrap = {
+            id: trapId || `trap_${player.playerId}_${Date.now()}`,
+            defenderId: player.playerId,
+            position: position,
+            active: true,
+            createdAt: Date.now()
+        };
+
+        room.traps.push(newTrap);
+
+        room.defenders.forEach(d => {
+            const dSocket = io.sockets.sockets.get(d.socketId);
+            if (dSocket) {
+                dSocket.emit('spirit_trap_placed', newTrap);
+            }
+        });
+
+        console.log(`[SpiritTrap] Defender ${player.playerName} placed trap at (${position.x}, ${position.y}, ${position.z}) in room ${roomId}`);
+    });
+
+    socket.on('trigger_spirit_trap', (data) => {
+        const { roomId, trapId, hitPosition } = data;
+        const room = matchMaker.getRoom(roomId);
+        if (!room) return;
+
+        const trap = room.traps.find(t => t.id === trapId);
+        if (trap) {
+            trap.active = false;
+        }
+
+        io.to(roomId).emit('spirit_trap_triggered', {
+            trapId: trapId,
+            hitPosition: hitPosition,
+            revealedBy: socket.id,
+            timestamp: Date.now()
+        });
+    });
+
+    socket.on('update_camera_pov', (data) => {
+        const { roomId, cameraMode, position, target, fov } = data;
+        socket.to(roomId).emit('spectator_camera_stream', {
+            spectatorId: socket.id,
+            cameraMode: cameraMode || 'FOLLOW_BALL',
+            position: position,
+            target: target,
+            fov: fov || 60,
+            timestamp: Date.now()
+        });
+    });
+
+    socket.on('trigger_emote', (data) => {
+        const { roomId, emoteId, position } = data;
+        const now = Date.now();
+        const lastEmote = emoteCooldowns.get(socket.id) || 0;
+
+        if (now - lastEmote < 500) {
+            socket.emit('emote_rate_limited', { reason: 'Emote cooldown active (max 1 per 500ms)' });
+            return;
+        }
+
+        emoteCooldowns.set(socket.id, now);
+        io.to(roomId).emit('emote_triggered', {
+            playerId: socket.id,
+            emoteId: emoteId,
+            position: position,
+            timestamp: now
+        });
+    });
+
+    socket.on('trigger_distraction', (data) => {
+        const { roomId, distractionType, intensity, duration } = data;
+        const now = Date.now();
+        const lastDistraction = distractionCooldowns.get(socket.id) || 0;
+
+        if (now - lastDistraction < 3000) {
+            socket.emit('distraction_rate_limited', { reason: 'Distraction cooldown active (max 1 per 3s)' });
+            return;
+        }
+
+        distractionCooldowns.set(socket.id, now);
+        io.to(roomId).emit('distraction_triggered', {
+            playerId: socket.id,
+            distractionType: distractionType || 'DISCO_LIGHTS',
+            intensity: intensity || 1.0,
+            duration: duration || 2000,
+            timestamp: now
+        });
+    });
+
+    socket.on('reconnect_room', (data) => {
+        const { roomId, playerId, reconnectToken } = data;
+        const room = matchMaker.getRoom(roomId);
+
+        if (!room) {
+            socket.emit('reconnect_failed', { reason: 'Room no longer exists' });
+            return;
+        }
+
+        const player = room.allPlayers.find(p => p.playerId === playerId || p.reconnectToken === reconnectToken);
+        if (!player) {
+            socket.emit('reconnect_failed', { reason: 'Player session not found in room' });
+            return;
+        }
+
+        player.socketId = socket.id;
+        player.connected = true;
+        socket.join(roomId);
+
+        console.log(`⚡ [Reconnect] Player ${player.playerName} re-hydrated in room ${roomId}!`);
+
+        socket.emit('room_rehydrated', {
+            roomId: roomId,
+            player: player,
+            phase: room.phase,
+            phaseEndsAt: room.phaseEndsAt,
+            traps: player.role === 'Defender' ? room.traps : room.traps.filter(t => !t.active),
+            ballState: room.ballState,
+            attackers: room.attackers,
+            defenders: room.defenders,
+            roomState: room
+        });
+
+        socket.to(roomId).emit('player_reconnected', {
+            playerId: player.playerId,
+            playerName: player.playerName
+        });
+    });
+
+    socket.on('disconnect', () => {
+        console.log(`[Raidball Socket] Client disconnected: ${socket.id}`);
+
+        matchMaker.activeMatches.forEach(room => {
+            const player = room.allPlayers.find(p => p.socketId === socket.id);
+            if (player) {
+                player.connected = false;
+                player.disconnectedAt = Date.now();
+
+                pendingReconnections.set(player.reconnectToken, {
+                    roomId: room.roomId,
+                    playerId: player.playerId,
+                    expiresAt: Date.now() + 30000
+                });
+
+                io.to(room.roomId).emit('player_disconnected', {
+                    playerId: player.playerId,
+                    playerName: player.playerName,
+                    gracePeriodMs: 30000
+                });
+            }
+        });
+
+        matchMaker.removeFromQueue(socket.id);
+        emoteCooldowns.delete(socket.id);
+        distractionCooldowns.delete(socket.id);
+    });
+});
+
+const PORT = process.env.PORT || 8083;
+server.listen(PORT, () => {
+    console.log(`⚡ STRIKE LORDS: FACTION WARS Realtime Server listening on port ${PORT}`);
+});
+
+export { app, server, io, matchMaker };

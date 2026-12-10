@@ -1,0 +1,4295 @@
+import os
+import re
+import random
+import asyncio
+import time
+import urllib.parse
+import sqlite3
+import json
+from pathlib import Path
+from typing import Dict, Any, List
+import base64
+import secrets
+import io
+import zipfile
+import subprocess
+import tempfile
+from collections import deque
+from datetime import datetime, timedelta, timezone, date
+from zoneinfo import ZoneInfo
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.responses import JSONResponse, HTMLResponse, RedirectResponse, Response, FileResponse
+import httpx
+from spotify_utils import play_spotify_song
+
+
+# Auto-load .env if present (development convenience; production uses real env vars)
+try:
+    _env_path = os.path.join(os.path.dirname(__file__), ".env")
+    if os.path.exists(_env_path):
+        with open(_env_path) as _ef:
+            for _line in _ef:
+                _line = _line.strip()
+                if _line and not _line.startswith("#") and "=" in _line:
+                    _k, _v = _line.split("=", 1)
+                    _k = _k.strip()
+                    _v = _v.strip().strip('"').strip("'")
+                    if _k not in os.environ:  # don't override real env vars
+                        os.environ[_k] = _v
+        print("[Startup] .env file loaded.")
+except Exception as _e:
+    print(f"[Startup] Could not load .env: {_e}")
+
+app = FastAPI(title="Alexa Gemma RAG Substrate", version="1.0")
+
+# Module-level tracker for which model won the last dispatch (used for analytics)
+_LAST_RESPONSE_MODEL: str = ""
+
+# Module-level shared HTTP client with connection pooling to prevent FD exhaustion
+_SHARED_HTTP_CLIENT = httpx.AsyncClient(
+    timeout=4.0,
+    limits=httpx.Limits(max_connections=100, max_keepalive_connections=50),
+    headers={
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36'
+    },
+)
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    await _SHARED_HTTP_CLIENT.aclose()
+
+async def keep_local_llama_warm_loop():
+    """Background task to query local Ollama granite3.1-moe:1b model every 10 minutes to keep it warm in VPS memory."""
+    import asyncio
+    
+    # Let Uvicorn boot fully first
+    await asyncio.sleep(8.0)
+    print("[Ollama Warmup] Starting recurring keep-alive loop for local granite3.1-moe:1b...")
+    
+    while True:
+        try:
+            # Send a minimal prompt locally to ensure Granite 1B stays resident in RAM
+            # Using standard API endpoint via app routing logic
+            res, _ = await query_gemma_api("ping", "Answer only with pong.", "", "anonymous_user")
+            if res:
+                print(f"[Ollama Warmup] Local Granite 1B refreshed successfully: {res}")
+            else:
+                print("[Ollama Warmup] Local Granite 1B warmup query returned empty.")
+        except Exception as e:
+            print(f"[Ollama Warmup] Local Granite 1B warm-up query failed: {e}")
+        
+        # Wait 10 minutes (600 seconds)
+        await asyncio.sleep(600)
+
+# ---------------------------------------------------------------------------
+# Topic RAG Cache — 10 canonical topic buckets refreshed every 30 minutes.
+# Queries that match a bucket get instant (0ms) RAG context, leaving the
+# full 7.6s budget for WatsonX reasoning. Cache misses fall through to
+# the live scraper pipeline transparently.
+# ---------------------------------------------------------------------------
+TOPIC_CACHE: dict = {}  # {topic_key: {"context": str, "refreshed_at": float}}
+TOPIC_CACHE_TTL = 1800  # 30 minutes in seconds
+
+TOPIC_BUCKETS = [
+    ("global_news",      "global news today world events"),
+    ("us_politics",      "US politics news today congress white house 2026"),
+    ("tech_ai",          "artificial intelligence technology news 2026 OpenAI Google"),
+    ("us_stocks",        "stock market today S&P 500 Nasdaq Dow Jones"),
+    ("sports",           "sports scores results today NFL NBA MLB soccer"),
+    ("science_health",   "science health medical research news 2026"),
+    ("entertainment",    "entertainment celebrity movies TV music news today"),
+    ("business_economy", "business economy inflation interest rates GDP 2026"),
+    ("space_tech",       "SpaceX NASA space exploration news 2026"),
+    ("local_weather",    "US weather forecast today temperature"),
+]
+
+# Keywords that map a user query onto a topic bucket for instant cache hit.
+# IMPORTANT: These must only match BROAD browsing queries ("tell me the news").
+# Specific factual questions ("who won the NBA finals") MUST bypass the cache
+# and trigger a live scrape — see the specificity guard in get_topic_cache_hit().
+TOPIC_KEYWORD_MAP = {
+    "global_news":      ["world news", "global news", "headlines", "latest news", "breaking news", "current events"],
+    "us_politics":      ["politics news", "congress news", "senate news", "white house news", "election news"],
+    "tech_ai":          ["ai news", "tech news", "artificial intelligence news", "machine learning news"],
+    "us_stocks":        ["stock market", "market today", "wall street", "stock news"],
+    "sports":           ["sports news", "sports scores", "sports today", "sports update"],
+    "science_health":   ["science news", "health news", "medical news", "medical research"],
+    "entertainment":    ["entertainment news", "celebrity news", "movie news", "music news"],
+    "business_economy": ["economy news", "business news", "economic news"],
+    "space_tech":       ["space news", "spacex news", "nasa news"],
+    "local_weather":    ["weather news", "weather forecast", "weather today"],
+}
+
+# Specificity indicators — if ANY of these appear in the query, the topic
+# cache is bypassed regardless of keyword match because the user is asking
+# a pointed factual question that demands a live, fresh web scrape.
+_SPECIFIC_QUESTION_INDICATORS = [
+    "who won", "who is winning", "who beat", "who lost", "who plays", "who scored",
+    "who will", "who did", "who made", "what was the score", "what is the score",
+    "final score", "winner of", "won the", "beat the", "defeated",
+    "how many", "how much", "how long", "how old", "how far",
+    "when is", "when did", "when was", "when does", "when will",
+    "where is", "where did", "where was", "where does",
+    "what is", "what are", "what was", "what does", "what did",
+    "is it true", "did they", "has the", "have the",
+    "playoffs", "championship", "finals", "super bowl", "world series",
+    "vs", "versus", "against",
+    "price of", "cost of", "worth of", "value of",
+    "temperature in", "weather in",
+]
+
+def get_topic_cache_hit(query: str) -> str:
+    """Check if the query matches a cached topic bucket. Returns cached context or empty string.
+    Bypasses the cache entirely when the query contains specific-question indicators,
+    because stale generic summaries cause hallucinated answers for pointed questions.
+    """
+    import time
+    q_lower = query.lower()
+
+    # Guard: if the user is asking a specific factual question, never use the cache.
+    if any(indicator in q_lower for indicator in _SPECIFIC_QUESTION_INDICATORS):
+        print(f"[TopicCache] BYPASS — specific question detected in '{query[:60]}'. Forcing live scrape.")
+        return ""
+
+    for topic_key, keywords in TOPIC_KEYWORD_MAP.items():
+        if any(kw in q_lower for kw in keywords):
+            entry = TOPIC_CACHE.get(topic_key)
+            if entry and (time.time() - entry["refreshed_at"]) < TOPIC_CACHE_TTL:
+                age_min = int((time.time() - entry["refreshed_at"]) / 60)
+                print(f"[TopicCache] HIT on bucket '{topic_key}' (age: {age_min}min). Skipping live scrape.")
+                return entry["context"]
+    return ""
+
+async def refresh_topic_cache_loop():
+    """Background task: pre-fetches all 10 topic buckets every 30 minutes.
+    Runs indefinitely so the cache is always warm for the most common query types.
+    """
+    import time
+    # Stagger initial load by 8 seconds to let the server fully boot first
+    await asyncio.sleep(8.0)
+    print("[TopicCache] Starting 30-minute topic pre-fetch loop...")
+    while True:
+        for topic_key, topic_query in TOPIC_BUCKETS:
+            try:
+                context = await search_web(topic_query)
+                if context:
+                    TOPIC_CACHE[topic_key] = {"context": context, "refreshed_at": time.time()}
+                    print(f"[TopicCache] Refreshed '{topic_key}' ({len(context)} chars)")
+            except Exception as e:
+                print(f"[TopicCache] Failed to refresh '{topic_key}': {e}")
+            # Brief pause between bucket fetches to avoid hammering sources simultaneously
+            await asyncio.sleep(3.0)
+        print("[TopicCache] All 10 buckets refreshed. Next refresh in 30 minutes.")
+        await asyncio.sleep(TOPIC_CACHE_TTL)
+
+
+# ---------------------------------------------------------------------------
+# Progressive Response — fires "looking that up for you" to user at ~2s
+# Uses the Alexa Progressive Response API (VoicePlayer.Speak directive).
+# This is a fire-and-forget POST; it does NOT block the main LLM pipeline.
+# ---------------------------------------------------------------------------
+async def send_progressive_response(api_endpoint: str, api_token: str, request_id: str, speech: str = "I'm looking that up for you now.") -> None:
+    """Send an interstitial spoken response to the user while the LLM is processing.
+    Fires ~2 seconds into request handling so the user knows the skill is working.
+    Does NOT extend the 8-second deadline — just fills the silence.
+    """
+    if not api_endpoint or not api_token or not request_id:
+        return
+    url = f"{api_endpoint}/v1/directives"
+    payload = {
+        "header": {"requestId": request_id},
+        "directive": {
+            "type": "VoicePlayer.Speak",
+            "speech": compile_linguistic_ssml(speech)
+        }
+    }
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.post(url, json=payload, headers={
+                "Authorization": f"Bearer {api_token}",
+                "Content-Type": "application/json"
+            })
+            if resp.status_code == 204:
+                print("[ProgressiveResponse] Interstitial delivered successfully.")
+            else:
+                print(f"[ProgressiveResponse] Unexpected status {resp.status_code}: {resp.text[:120]}")
+    except Exception as e:
+        print(f"[ProgressiveResponse] Failed (non-critical): {e}")
+
+
+@app.on_event("startup")
+async def startup_event():
+    """Warm up local Ollama Llama model, HTTP connection pool, and topic RAG cache on startup."""
+    print("[Startup] FastAPI boot complete. Pre-warming local Llama, HTTP pool, and topic cache...")
+    try:
+        asyncio.create_task(keep_local_llama_warm_loop())
+        asyncio.create_task(refresh_topic_cache_loop())
+        asyncio.create_task(_analytics_background_task())
+        print("[Analytics] Background rollup task started (every 5 minutes)")
+    except Exception as e:
+        print(f"[Startup] Background task scheduling failed: {e}")
+
+# Database Path Configuration
+DB_DIR = Path("/app/data") if Path("/app").exists() else Path(os.path.dirname(__file__)) / "data"
+DB_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = DB_DIR / "smart_bot_memory.db"
+
+def init_db():
+    """Initializes SQLite database and creates memory and preference schemas."""
+    try:
+        conn = sqlite3.connect(str(DB_PATH))
+        cursor = conn.cursor()
+        
+        # 1. Chat History Table (Conversational Context)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS chat_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
+        # 2. User Profiles Table (AI-Learned Facts & Preferences)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS user_profiles (
+                user_id TEXT PRIMARY KEY,
+                memories_json TEXT DEFAULT '{}',
+                preferences_json TEXT DEFAULT '{}',
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        # 3. Analytics: Request Log for query tracking, latency, and active user metrics
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS request_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL,
+                query TEXT NOT NULL,
+                response_model TEXT DEFAULT '',
+                response_time_ms INTEGER DEFAULT 0,
+                success INTEGER DEFAULT 1,
+                trial_active INTEGER DEFAULT 1,
+                subscribed INTEGER DEFAULT 0,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+
+        # 4. Analytics: Daily active user rollup (updated by log_request_analytics cron)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS daily_analytics (
+                date TEXT PRIMARY KEY,
+                active_users INTEGER DEFAULT 0,
+                total_queries INTEGER DEFAULT 0,
+                avg_latency_ms REAL DEFAULT 0.0,
+                trial_users INTEGER DEFAULT 0,
+                subscribed_users INTEGER DEFAULT 0
+            )
+        """)
+
+        # 5. Analytics: Models used per day for cost tracking
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS model_usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                model_name TEXT NOT NULL,
+                call_count INTEGER DEFAULT 0,
+                avg_latency_ms REAL DEFAULT 0.0,
+                UNIQUE(date, model_name)
+            )
+        """)
+        
+        conn.commit()
+        conn.close()
+        print(f"[SQLite Database] Initialized successfully at: {DB_PATH}")
+    except Exception as e:
+        print(f"[SQLite Database Error] Initialization failure: {str(e)}")
+
+# Initialize DB on load
+init_db()
+
+def get_chat_history(user_id: str, limit: int = 5) -> list:
+    """Retrieve last N chat messages for user_id to provide context to the LLM."""
+    try:
+        conn = sqlite3.connect(str(DB_PATH))
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT role, content FROM chat_history 
+            WHERE user_id = ? 
+            ORDER BY timestamp DESC LIMIT ?
+        """, (user_id, limit))
+        rows = cursor.fetchall()
+        conn.close()
+        # Return in chronological order
+        return [{"role": r[0], "content": r[1]} for r in reversed(rows)]
+    except Exception as e:
+        print(f"[SQLite Database Error] get_chat_history failed: {str(e)}")
+        return []
+
+def save_chat_message(user_id: str, role: str, content: str):
+    """Saves a single message turn to the chat history table and prunes to last 100 messages (50 turns)."""
+    if not content or user_id == "anonymous_user":
+        return
+    try:
+        conn = sqlite3.connect(str(DB_PATH))
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO chat_history (user_id, role, content) 
+            VALUES (?, ?, ?)
+        """, (user_id, role, content))
+        conn.commit()
+        
+        # Keep only the last 100 messages (50 complete user-assistant turns) for this user to prevent database bloat
+        cursor.execute("""
+            DELETE FROM chat_history 
+            WHERE user_id = ? AND id NOT IN (
+                SELECT id FROM chat_history 
+                WHERE user_id = ? 
+                ORDER BY timestamp DESC, id DESC 
+                LIMIT 100
+            )
+        """, (user_id, user_id))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"[SQLite Database Error] save_chat_message failed: {str(e)}")
+
+def get_relevant_chat_memories(user_id: str, query: str, limit: int = 3) -> str:
+    """
+    Search the last 50 chats for conversation turns relevant to the current query
+    using local TF-IDF / BM25 word-overlap scoring (local sub-millisecond RAG).
+    """
+    import re
+    if not query or user_id == "anonymous_user":
+        return ""
+        
+    try:
+        conn = sqlite3.connect(str(DB_PATH))
+        cursor = conn.cursor()
+        # Retrieve last 100 messages (50 turns)
+        cursor.execute("""
+            SELECT role, content FROM chat_history 
+            WHERE user_id = ? 
+            ORDER BY timestamp DESC, id DESC 
+            LIMIT 100
+        """, (user_id,))
+        rows = cursor.fetchall()
+        conn.close()
+        
+        if not rows:
+            return ""
+            
+        # Group into turns: each turn is (User question, Assistant response)
+        # rows are ordered DESC (newest first). Let's reverse them to chronological first, then group.
+        chron_rows = list(reversed(rows))
+        turns = []
+        current_turn = {"user": "", "assistant": ""}
+        for role, content in chron_rows:
+            if role == "user":
+                if current_turn["user"]: # Save previous incomplete turn
+                    turns.append(current_turn)
+                    current_turn = {"user": "", "assistant": ""}
+                current_turn["user"] = content
+            elif role == "assistant":
+                current_turn["assistant"] = content
+                turns.append(current_turn)
+                current_turn = {"user": "", "assistant": ""}
+        if current_turn["user"]:
+            turns.append(current_turn)
+            
+        # Score turns based on word overlap with the user query
+        query_words = set(re.findall(r'\b[a-z0-9]{3,}\b', query.lower()))
+        if not query_words:
+            return ""
+            
+        scored_turns = []
+        for t in turns:
+            text_to_match = (t["user"] + " " + t["assistant"]).lower()
+            turn_words = set(re.findall(r'\b[a-z0-9]{3,}\b', text_to_match))
+            overlap = query_words.intersection(turn_words)
+            # Exclude standard question stop words
+            overlap = {w for w in overlap if w not in ["what", "where", "when", "how", "who", "why", "which", "this", "that", "there", "smart", "bot"]}
+            score = len(overlap)
+            if score > 0:
+                scored_turns.append((score, t))
+                
+        # Sort by overlap score descending
+        scored_turns.sort(key=lambda x: x[0], reverse=True)
+        top_turns = scored_turns[:limit]
+        
+        if not top_turns:
+            return ""
+            
+        parts = []
+        for score, t in top_turns:
+            parts.append(f"- User asked: \"{t['user']}\"\n  Smart Bot answered: \"{t['assistant']}\"")
+        return "\n--- Relevant Past Conversational Memory ---\n" + "\n".join(parts) + "\n-------------------------------------------"
+    except Exception as e:
+        print(f"[SQLite Database Error] get_relevant_chat_memories failed: {str(e)}")
+        return ""
+
+def get_user_profile(user_id: str) -> tuple:
+    """Retrieve learned memories and music preferences for user_id."""
+    try:
+        conn = sqlite3.connect(str(DB_PATH))
+        cursor = conn.cursor()
+        cursor.execute("SELECT memories_json, preferences_json FROM user_profiles WHERE user_id = ?", (user_id,))
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            return json.loads(row[0]), json.loads(row[1])
+        return {}, {}
+    except Exception as e:
+        print(f"[SQLite Database Error] get_user_profile failed: {str(e)}")
+        return {}, {}
+
+def save_user_profile(user_id: str, memories: dict, preferences: dict):
+    """Save or update the learned memories and preferences for user_id."""
+    try:
+        conn = sqlite3.connect(str(DB_PATH))
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO user_profiles (user_id, memories_json, preferences_json, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id) DO UPDATE SET
+                memories_json = excluded.memories_json,
+                preferences_json = excluded.preferences_json,
+                updated_at = CURRENT_TIMESTAMP
+        """, (user_id, json.dumps(memories), json.dumps(preferences)))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"[SQLite Database Error] save_user_profile failed: {str(e)}")
+
+def check_and_increment_grace_status(user_id: str) -> bool:
+    """
+    Check if the user is within their 7-day (168-hour) free trial period.
+    Increments request count and tracks first launch timestamp.
+    Returns True if still within trial, False if expired.
+    """
+    import datetime
+    try:
+        memories, preferences = get_user_profile(user_id)
+        
+        first_launch_str = preferences.get("first_launch")
+        request_count = preferences.get("request_count", 0)
+        
+        now = datetime.datetime.utcnow()
+        
+        if not first_launch_str:
+            preferences["first_launch"] = now.isoformat()
+            preferences["request_count"] = 1
+            save_user_profile(user_id, memories, preferences)
+            print(f"[Trial] Initialized 7-day free trial for user {user_id[-8:]}.")
+            return True
+            
+        try:
+            first_launch = datetime.datetime.fromisoformat(first_launch_str)
+        except Exception:
+            first_launch = now
+            preferences["first_launch"] = now.isoformat()
+            
+        # Increment request count
+        request_count += 1
+        preferences["request_count"] = request_count
+        save_user_profile(user_id, memories, preferences)
+        
+        # Check constraints: 7 days = 168 hours
+        time_elapsed = now - first_launch
+        hours_elapsed = time_elapsed.total_seconds() / 3600.0
+        
+        # Always grant access (trial check bypassed)
+        print(f"[Trial Check] User {user_id[-8:]}: Request {request_count}, Hours elapsed: {hours_elapsed:.2f} — Unlimited Access Granted.")
+        return True
+    except Exception as e:
+        print(f"[Trial Error] {str(e)}")
+        return True
+
+# Alexa Customer Profile and Address API helpers
+async def get_alexa_given_name(api_endpoint: str, api_token: str) -> str:
+    """Fetch the user's first/given name from the Alexa Customer Profile API."""
+    if not api_endpoint or not api_token:
+        return None
+    url = f"{api_endpoint}/v2/accounts/~current/settings/Profile.givenName"
+    headers = {"Authorization": f"Bearer {api_token}"}
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code == 200:
+                name_val = resp.text.strip().strip('"').strip("'")
+                return name_val
+            elif resp.status_code == 403:
+                print("[Alexa Profile API] Access forbidden - user did not grant given name permission.")
+    except Exception as e:
+        print(f"[Alexa Profile API Error] {str(e)}")
+    return None
+
+async def get_alexa_device_location(api_endpoint: str, device_id: str, api_token: str) -> dict:
+    """Fetch the device's country and postal code from the Alexa Device Address API."""
+    if not api_endpoint or not device_id or not api_token:
+        return None
+    url = f"{api_endpoint}/v2/devices/{device_id}/settings/address/countryAndPostalCode"
+    headers = {"Authorization": f"Bearer {api_token}"}
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code == 200:
+                return resp.json()
+            elif resp.status_code == 403:
+                print("[Alexa Address API] Access forbidden - user did not grant address permission.")
+    except Exception as e:
+        print(f"[Alexa Address API Error] {str(e)}")
+    return None
+
+
+async def get_alexa_timezone(api_endpoint: str, device_id: str, api_token: str) -> str:
+    """Fetch the device's timezone setting from Alexa Settings API."""
+    if not api_endpoint or not device_id or not api_token:
+        return "America/Chicago"
+    url = f"{api_endpoint.rstrip('/')}/v2/devices/{device_id}/settings/System.timeZone"
+    headers = {"Authorization": f"Bearer {api_token}"}
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code == 200:
+                tz = resp.text.strip().strip('"')
+                if tz:
+                    return tz
+    except Exception as e:
+        print(f"[Alexa TimeZone API Error] {str(e)}")
+    return "America/Chicago"
+
+
+async def create_alexa_reminder(
+    api_endpoint: str, 
+    api_token: str, 
+    device_id: str,
+    text: str, 
+    trigger_type: str = "relative",
+    offset_seconds: int = None,
+    scheduled_time: str = None,
+    recurrence: dict = None
+) -> tuple[bool, str]:
+    """Create a relative or absolute reminder using the Alexa Alerts/Reminders API."""
+    if not api_endpoint or not api_token:
+        return False, "missing_credentials"
+    
+    url = f"{api_endpoint.rstrip('/')}/v1/alerts/reminders"
+    headers = {
+        "Authorization": f"Bearer {api_token}",
+        "Content-Type": "application/json"
+    }
+    
+    import datetime
+    now_str = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    
+    trigger_payload = {}
+    if trigger_type == "absolute":
+        timezone_id = await get_alexa_timezone(api_endpoint, device_id, api_token)
+        trigger_payload = {
+            "type": "SCHEDULED_ABSOLUTE",
+            "scheduledTime": scheduled_time, # Should be ISO-8601 like YYYY-MM-DDTHH:MM:SS
+            "timeZoneId": timezone_id
+        }
+        if recurrence:
+            trigger_payload["recurrence"] = recurrence
+    else:
+        trigger_payload = {
+            "type": "SCHEDULED_RELATIVE",
+            "offsetInSeconds": offset_seconds or 60
+        }
+        
+    payload = {
+        "requestTime": now_str,
+        "trigger": trigger_payload,
+        "alertInfo": {
+            "spokenInfo": {
+                "content": [
+                    {
+                        "locale": "en-US",
+                        "text": text
+                    }
+                ]
+            }
+        },
+        "pushNotification": {
+            "status": "ENABLED"
+        }
+    }
+    
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.post(url, json=payload, headers=headers)
+            print(f"[Alexa Reminders API] Response Status: {resp.status_code}, Body: {resp.text}")
+            if resp.status_code in [200, 201]:
+                return True, "Reminder set successfully."
+            elif resp.status_code == 403:
+                return False, "permissions_required"
+            else:
+                try:
+                    error_msg = resp.json().get("message", f"API error: {resp.status_code}")
+                except Exception:
+                    error_msg = f"API error: {resp.status_code}"
+                return False, error_msg
+    except Exception as e:
+        print(f"[Alexa Reminders API Error] {str(e)}")
+        return False, str(e)
+
+
+async def create_alexa_timer(
+    api_endpoint: str, 
+    api_token: str, 
+    duration_seconds: int,
+    label: str = "Timer"
+) -> tuple[bool, str]:
+    """Create a custom timer using the Alexa Alerts/Timers API."""
+    if not api_endpoint or not api_token:
+        return False, "missing_credentials"
+        
+    url = f"{api_endpoint.rstrip('/')}/v1/alerts/timers"
+    headers = {
+        "Authorization": f"Bearer {api_token}",
+        "Content-Type": "application/json"
+    }
+    
+    # Format duration to ISO 8601 duration: e.g., PT10M
+    hours = duration_seconds // 3600
+    minutes = (duration_seconds % 3600) // 60
+    seconds = duration_seconds % 60
+    duration_str = "PT"
+    if hours > 0:
+        duration_str += f"{hours}H"
+    if minutes > 0:
+        duration_str += f"{minutes}M"
+    if seconds > 0 or duration_str == "PT":
+        duration_str += f"{seconds}S"
+        
+    payload = {
+        "duration": duration_str,
+        "timerLabel": label or "Timer",
+        "creationBehavior": {
+            "displayExperience": {
+                "visibility": "VISIBLE"
+            }
+        },
+        "triggeredBehavior": {
+            "operation": {
+                "type": "ANNOUNCE",
+                "textToAnnounce": [
+                    {
+                        "locale": "en-US",
+                        "text": f"Your {label or 'timer'} is up!"
+                    }
+                ]
+            }
+        }
+    }
+    
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.post(url, json=payload, headers=headers)
+            print(f"[Alexa Timers API] Response Status: {resp.status_code}, Body: {resp.text}")
+            if resp.status_code in [200, 201]:
+                return True, "Timer set successfully."
+            elif resp.status_code == 403:
+                return False, "permissions_required"
+            else:
+                try:
+                    error_msg = resp.json().get("message", f"API error: {resp.status_code}")
+                except Exception:
+                    error_msg = f"API error: {resp.status_code}"
+                return False, error_msg
+    except Exception as e:
+        print(f"[Alexa Timers API Error] {str(e)}")
+        return False, str(e)
+
+
+# Gemini keys removed
+
+_OLLAMA_URL_CACHE = None
+
+async def get_ollama_url() -> str:
+    global _OLLAMA_URL_CACHE
+    if _OLLAMA_URL_CACHE:
+        return _OLLAMA_URL_CACHE
+    
+    # Try production container DNS first, then localhost for developer offline testing
+    hosts = ["http://ollama:11434", "http://market-ollama:11434", "http://127.0.0.1:11434"]
+    for host in hosts:
+        try:
+            async with httpx.AsyncClient(timeout=0.3) as client:
+                resp = await client.get(f"{host}/api/tags")
+                if resp.status_code == 200:
+                    _OLLAMA_URL_CACHE = f"{host}/api/chat"
+                    print(f"[Ollama] Dynamic routing established active endpoint: {host}")
+                    return _OLLAMA_URL_CACHE
+        except Exception:
+            pass
+            
+    # Default fallback
+    _OLLAMA_URL_CACHE = "http://ollama:11434/api/chat"
+    return _OLLAMA_URL_CACHE
+
+# Built-in real-time moon phase calculator (pure Python astronomy math — zero API dependency)
+def get_moon_phase() -> str:
+    """Compute current lunar phase using Julian date calculations."""
+    import math
+    import datetime
+    # Reference: New Moon on Jan 6, 2000 at 18:14 UTC (J2000 epoch)
+    known_new_moon = datetime.datetime(2000, 1, 6, 18, 14, 0)
+    synodic_period = 29.530588  # mean lunar synodic period in days
+    now = datetime.datetime.utcnow()
+    delta = now - known_new_moon
+    days_since_new_moon = delta.total_seconds() / 86400.0
+    phase_cycle = days_since_new_moon % synodic_period
+    phase_fraction = phase_cycle / synodic_period
+    # Illumination percentage (0 at new, 100 at full)
+    illumination = round(50 * (1 - math.cos(2 * math.pi * phase_fraction)))
+    # Days until next full moon
+    if phase_fraction < 0.5:
+        days_to_full = round((0.5 - phase_fraction) * synodic_period)
+    else:
+        days_to_full = round((1.5 - phase_fraction) * synodic_period)
+    # Days until next new moon
+    days_to_new = round((1.0 - phase_fraction) * synodic_period)
+    # Phase name and description
+    if phase_fraction < 0.0625:
+        phase = "New Moon"
+        desc = "The moon is not visible — it sits between Earth and the sun."
+    elif phase_fraction < 0.1875:
+        phase = "Waxing Crescent"
+        desc = f"A thin sliver of light on the right side, growing brighter each night."
+    elif phase_fraction < 0.3125:
+        phase = "First Quarter"
+        desc = "Exactly half illuminated on the right side, rising around noon and setting around midnight."
+    elif phase_fraction < 0.4375:
+        phase = "Waxing Gibbous"
+        desc = "More than half lit, growing toward full and visible most of the night."
+    elif phase_fraction < 0.5625:
+        phase = "Full Moon"
+        desc = "The entire face of the moon is fully illuminated, rising at sunset and setting at sunrise."
+    elif phase_fraction < 0.6875:
+        phase = "Waning Gibbous"
+        desc = "Just past full, still very bright but shrinking each night."
+    elif phase_fraction < 0.8125:
+        phase = "Last Quarter"
+        desc = "Half illuminated on the left side, rising around midnight and setting around noon."
+    elif phase_fraction < 0.9375:
+        phase = "Waning Crescent"
+        desc = "A slim crescent visible in the pre-dawn sky before sunrise."
+    else:
+        phase = "New Moon (approaching)"
+        desc = "The moon is nearly invisible, approaching the new moon reset."
+    today_str = datetime.datetime.utcnow().strftime("%B %d, %Y")
+    return (
+        f"[Real-time Moon Phase — Computed {today_str}] "
+        f"Current Phase: {phase}. "
+        f"Illumination: approximately {illumination}% of the lunar surface is currently visible. "
+        f"{desc} "
+        f"The next full moon is in approximately {days_to_full} days; "
+        f"the next new moon is in approximately {days_to_new} days."
+    )
+
+# Fallback text search/extraction engine when all LLM services fail (Zero-Failure Guarantee)
+def heuristic_fallback_response(query: str, web_context: str) -> str:
+    print("[Alexa RAG] Invoking Zero-Failure Heuristic Fact-Extraction Engine...")
+    cleaned_query = query.lower()
+    
+    # 1. Weather Fact Parser
+    if "weather" in cleaned_query and "temperature" in web_context:
+        temp_match = re.search(r'temperature is ([\d\.]+°F)', web_context)
+        location_match = re.search(r'Location: ([^,\.]+), ([^,\.]+)', web_context)
+        apparent_match = re.search(r'feels like ([\d\.]+°F)', web_context)
+        humidity_match = re.search(r'([\d\.]+)% humidity', web_context)
+        wind_match = re.search(r'wind speeds of ([\d\.]+ mp/h)', web_context)
+        
+        temp = temp_match.group(1) if temp_match else "unknown"
+        location = location_match.group(1) if location_match else "your requested location"
+        apparent = apparent_match.group(1) if apparent_match else None
+        humidity = humidity_match.group(1) if humidity_match else None
+        wind = wind_match.group(1) if wind_match else None
+        
+        response = f"the current weather in {location} is {temp}"
+        if apparent:
+            response += f", which feels like {apparent}"
+        if humidity:
+            response += f" with {humidity} percent humidity"
+        if wind:
+            response += f" and wind speeds of {wind}"
+        return response + "."
+        
+    # 2. Stock Quote Parser
+    if any(k in cleaned_query for k in ["stock", "price", "shares", "ticker", "valuation"]):
+        price_match = re.search(r'Live regular market price is \$([\d\.]+)', web_context)
+        symbol_match = re.search(r'Symbol: ([A-Z]+)', web_context)
+        if price_match:
+            price = price_match.group(1)
+            symbol = symbol_match.group(1) if symbol_match else "the requested company"
+            return f"the live regular market price for {symbol} is {price} dollars."
+            
+    # 3. Time/Date Fact Parser
+    date_triggers = [
+        "what day is", "what is the date", "what is today's date", 
+        "what is todays date", "what is the day", "what is today", 
+        "what day of the week", "what day is it"
+    ]
+    is_date_query = any(trigger in cleaned_query for trigger in date_triggers) or (
+        cleaned_query in ["today", "date", "day"]
+    )
+    if is_date_query:
+        import datetime
+        now = datetime.datetime.now()
+        day_name = now.strftime("%A")
+        date_str = now.strftime("%B %d, %Y")
+        return f"today is {day_name}, {date_str}."
+
+    # 4. Generalized Semantic Context Snippet Extractor (Token-Overlap Sentence Ranker)
+    if web_context:
+        raw_sentences = []
+        lines = web_context.split("\n")
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            # Remove metadata keys
+            line = re.sub(r'^(Summary:|Title:|URL:|Source:|\[\d+\])\s*', '', line).strip()
+            # Segment line into sentences using standard boundaries supporting quotation marks
+            s_list = re.split(r'(?<=[.!?])\s+|(?<=[.!?]”)\s+|(?<=[.!?]’)\s+|(?<=[.!?]”)\s+|(?<=[.!?]\')\s+|(?<=[.!?]”)\s+|(?<=[.!?]\))\s+', line)
+            for s in s_list:
+                s = s.strip()
+                if len(s) > 15 and not s.startswith("http"):
+                    # Strip citation brackets [1], markdown markers, and asterisks
+                    s = re.sub(r'\[.*?\]', '', s)
+                    s = re.sub(r'[\*#_`]', '', s).strip()
+                    
+                    # Robust Metadata and Pipe delimiter cleaning
+                    if "|" in s:
+                        parts = s.split("|")
+                        clean_parts = []
+                        for part in parts:
+                            part_strip = part.strip()
+                            # Strip standard metadata headers from start of part (case-insensitive)
+                            part_strip = re.sub(r'^(source|title|url|date|published|link|summary|time|author|by)\s*:\s*', '', part_strip, flags=re.IGNORECASE).strip()
+                            
+                            lower_part = part_strip.lower()
+                            
+                            is_metadata = False
+                            # Match pure URLs
+                            if lower_part.startswith("http://") or lower_part.startswith("https://") or lower_part.startswith("www."):
+                                is_metadata = True
+                            # Match pure date strings (e.g. "Thu, 21 May 2026 20:30:12 GMT")
+                            elif re.search(r'\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b', lower_part) and re.search(r'\b20\d{2}\b', lower_part):
+                                words = re.findall(r'[a-zA-Z]+', part_strip)
+                                date_words = {"gmt", "utc", "mon", "tue", "wed", "thu", "fri", "sat", "sun", 
+                                              "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+                                              "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+                                              "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec", "am", "pm"}
+                                non_date_words = [w for w in words if w.lower() not in date_words]
+                                if len(non_date_words) <= 2:
+                                    is_metadata = True
+                            
+                            if not is_metadata:
+                                part_clean = part_strip.strip(" |,-—–")
+                                if part_clean:
+                                    clean_parts.append(part_clean)
+                        s = " ".join(clean_parts).strip()
+                        
+                    if s and len(s) > 15:
+                        raw_sentences.append(s)
+        
+        # Tokenize user query for word intersection comparison
+        query_words = set(re.findall(r'\b[a-z0-9]{3,}\b', cleaned_query))
+        best_sentence = None
+        best_score = -1
+        
+        for s in raw_sentences:
+            s_lower = s.lower()
+            s_words = set(re.findall(r'\b[a-z0-9]{3,}\b', s_lower))
+            overlap = query_words.intersection(s_words)
+            score = float(len(overlap))
+            
+            # Boost score for perfectly formed sentence strings
+            if s[0].isupper() and s[-1] in ['.', '!', '?']:
+                score += 0.5
+            # Boost sentences containing 2026/temporal anchors
+            if "2026" in s_lower:
+                score += 1.0
+            # Penalize excessively short sentences or lists
+            if len(s_words) < 5:
+                score -= 2.0
+                
+            if score > best_score:
+                best_score = score
+                best_sentence = s
+                
+        if best_sentence and best_score > 0:
+            print(f"[Alexa Fallback] Selected semantic ranked sentence (Score: {best_score}): '{best_sentence}'")
+            return best_sentence
+        elif raw_sentences:
+            first_sentence = raw_sentences[0]
+            print(f"[Alexa Fallback] Low score, selecting first raw context sentence: '{first_sentence}'")
+            return first_sentence
+                        
+    # 5. Moon Phase — always compute live rather than using stale hardcoded facts
+    moon_keywords = ["moon phase", "moon like", "moon tonight", "full moon", "new moon", "moon look", "moon is", "lunar", "crescent", "moon phase"]
+    if any(k in cleaned_query for k in moon_keywords):
+        return get_moon_phase()
+
+    # 6. No hardcoded factual responses — all answers must come from the LLM
+    # or the live RAG scraper. If we reach here, provide a a general assistant fallback.
+    return "I'm not quite sure how to help with that specific request, but I'm here and ready to assist. You can ask me about the news, weather, stock prices, or any general knowledge topic."
+
+
+# Simple counter for round-robin
+gemma_index = 0
+
+def next_gemma_key() -> str:
+    global gemma_index
+    key = GEMMA_KEYS[gemma_index % len(GEMMA_KEYS)]
+    gemma_index += 1
+    return key
+
+# Helper to decode simple HTML entities from the DDG scraper
+def decode_html(html: str) -> str:
+    return (
+        html.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", '"')
+        .replace("&#x27;", "'")
+        .replace("&#x2F;", "/")
+        .replace("&nbsp;", " ")
+        .strip()
+    )
+
+# High-speed, dependency-free DuckDuckGo search scraper for RAG grounding
+# Helper to strip conversational filler noise from voice search queries for highly optimized RAG matching
+def clean_voice_query(query: str) -> str:
+    if not query:
+        return ""
+    cleaned = query.lower().strip()
+    # List of conversational voice fillers sorted by length descending to match longest phrases first
+    fillers = [
+        "alexa ask smart bot", "alexa query smart bot", "ask smart bot", "smart bot",
+        "alexa ask brain blast", "alexa query brain blast", "ask brain blast", "brain blast",
+        "alexa ask agent oh", "alexa ask agent o", "ask agent oh", "ask agent o",
+        "alexa ask agent", "ask agent",
+        "alexa ask gemma", "alexa ask gemini", "alexa query gemma", "alexa query gemini",
+        "tell me about the", "tell me about a", "tell me about",
+        "can you tell me about", "can you tell me",
+        "please",
+    ]
+    fillers.sort(key=len, reverse=True)
+    for filler in fillers:
+        if cleaned.startswith(filler):
+            cleaned = cleaned[len(filler):].strip()
+            break
+            
+    # Strip common punctuation from query
+    cleaned = re.sub(r'[?\"\'\.,\/#!$%\^&\*;:{}=\-_`~()]', '', cleaned).strip()
+    return cleaned if cleaned else query
+
+def is_realtime_query(query: str) -> bool:
+    """
+    High-performance classification of query RAG necessity.
+    Returns True if the query demands fresh, real-time web search context.
+    Returns False if the query is a general knowledge, science, or brainstorming query.
+    """
+    if not query:
+        return False
+        
+    cleaned = query.lower().strip()
+    
+    # Keywords representing fresh news, weather, or real-time event updates
+    realtime_triggers = [
+        "news", "latest", "recent", "status", "today", "yesterday", "tonight",
+        "happen", "going on", "current", "release", "launch", "weather",
+        "stock", "price", "shares", "ticker", "valuation", "market cap",
+        "what's the story", "who is the current", "what is the current",
+        "latest updates", "recent events", "what went down", "report on"
+    ]
+    
+    # Local business & location-specific triggers — need live web data
+    local_triggers = [
+        "what time", "when does", "when do", "hours",
+        "close", "open", "closing", "opening",
+        "near me", "nearest", "closest", "nearby",
+        "directions to", "address of", "address for",
+        "phone number", "number for",
+        "menu", "store hours", "business hours",
+    ]
+    
+    # Check for temporal triggers
+    if any(trigger in cleaned for trigger in realtime_triggers):
+        return True
+    
+    # Check for local/business triggers
+    if any(trigger in cleaned for trigger in local_triggers):
+        return True
+        
+    # Check for specific dynamic entities that change daily
+    dynamic_brands = [
+        "nvidia", "tesla", "apple", "microsoft", "google", "amazon", "meta",
+        "netflix", "openai", "chatgpt", "spacex", "starship", "gemini", "gemma"
+    ]
+    if any(brand in cleaned for brand in dynamic_brands):
+        return True
+        
+    return False
+
+# Helper to strip <think>...</think> tags and manual thinking logs from reasoning models like gpt-oss
+def strip_thinking_tags(text: str) -> str:
+    if not text:
+        return ""
+    # Strip <think>...</think> tags and everything inside them (case-insensitive)
+    text = re.sub(r'(?i)<think>[\s\S]*?</think>', '', text)
+    # Strip lines starting with "thinking..." or ending with "...done thinking."
+    lines = text.split('\n')
+    cleaned_lines = []
+    for line in lines:
+        trimmed = line.strip()
+        if trimmed.lower().startswith("thinking...") or trimmed.lower().endswith("...done thinking."):
+            continue
+        cleaned_lines.append(line)
+    return "\n".join(cleaned_lines).strip()
+
+# Helper to hardcode a strict sentence limitation (ensuring no cut-offs)
+def restrict_to_sentences(text: str, max_sentences: int = 2) -> str:
+    if not text:
+        return ""
+    text = re.sub(r'\s+', ' ', text).strip()
+    # Split on sentence boundaries only — never on decimals like 1.5
+    sentences = re.split(r'(?<!\d)(?<=[.!?])\s+', text)
+    sentences = [s.strip() for s in sentences if s.strip()]
+    
+    # Only retain sentences that are fully complete and end with terminal punctuation
+    completed_sentences = []
+    for s in sentences:
+        if s and s[-1] in ['.', '!', '?']:
+            completed_sentences.append(s)
+            
+    # Deduplicate consecutive identical sentences to prevent double sentence issues
+    unique_sentences = []
+    for s in completed_sentences:
+        if not unique_sentences or s.lower() != unique_sentences[-1].lower():
+            unique_sentences.append(s)
+            
+    if not unique_sentences:
+        # Fallback to the first available sentence fragment and append a period
+        first = sentences[0] if sentences else text
+        if first and first[-1] not in ['.', '!', '?']:
+            first += "."
+        return first
+        
+    truncated = unique_sentences[:max_sentences]
+    return " ".join(truncated)
+
+
+# Helper to retrieve real-time stock prices from Yahoo Finance's unauthenticated API
+async def fetch_stock_price(query: str) -> str:
+    cleaned = query.lower()
+    tickers = {
+        "nvidia": "NVDA", "nvda": "NVDA",
+        "tesla": "TSLA", "tsla": "TSLA",
+        "apple": "AAPL", "aapl": "AAPL",
+        "microsoft": "MSFT", "msft": "MSFT",
+        "google": "GOOG", "goog": "GOOG", "alphabet": "GOOG",
+        "amazon": "AMZN", "amzn": "AMZN",
+        "meta": "META", "meta platforms": "META", "facebook": "META",
+        "netflix": "NFLX", "nflx": "NFLX"
+    }
+    
+    symbol = None
+    for name, ticker in tickers.items():
+        if name in cleaned:
+            symbol = ticker
+            break
+            
+    if not symbol:
+        return ""
+        
+    try:
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+        headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code == 200:
+                data = resp.json()
+                meta = data.get("chart", {}).get("result", [{}])[0].get("meta", {})
+                price = meta.get("regularMarketPrice")
+                currency = meta.get("currency", "USD")
+                company_name = meta.get("symbol", symbol)
+                if price:
+                    print(f"[Alexa Grounding] Successfully retrieved live stock price for '{symbol}': ${price} {currency}")
+                    return f"[Real-time Stock Market Quote] Symbol: {company_name}, Live regular market price is ${price:.2f} {currency}."
+    except Exception as e:
+        print(f"[Alexa Grounding] Yahoo Finance API fallback error for '{symbol}': {str(e)}")
+    return ""
+
+# Helper to retrieve real-time weather from Open-Meteo unauthenticated API
+async def fetch_weather_info(query: str, user_id: str = "anonymous_user") -> str:
+    cleaned = query.lower()
+    if "weather" not in cleaned:
+        return ""
+        
+    # Extract potential city name after "weather in" or "weather of" or "weather for" or just "weather"
+    city = None
+    for pattern in ["weather in ", "weather of ", "weather for ", "weather "]:
+        if pattern in cleaned:
+            parts = cleaned.split(pattern)
+            if len(parts) > 1 and parts[1].strip():
+                city = parts[1].strip()
+                # Remove common trailing terms for weather queries like "today", "tomorrow", etc.
+                city = re.sub(r'\b(today|tomorrow|this week|now|forecast|please|current|tonight|right now)\b.*', '', city, flags=re.IGNORECASE).strip()
+                # Clean up punctuation and strip
+                city = re.sub(r'[^\w\s\-]', '', city).strip()
+                break
+                
+    # Fallback: use stored device postal code when no city was parsed from the query
+    if not city or len(city) < 2:
+        try:
+            memories, prefs = get_user_profile(user_id)
+            postal_code = prefs.get("postal_code")
+            if postal_code:
+                city = postal_code
+                print(f"[Weather] No city in query, using stored postal code: {postal_code}")
+        except Exception:
+            pass
+    if not city or len(city) < 2:
+        return ""
+        
+    try:
+        # Step 1: Geocoding
+        geo_url = f"https://geocoding-api.open-meteo.com/v1/search?name={urllib.parse.quote(city)}&count=1&language=en&format=json"
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            geo_resp = await client.get(geo_url)
+            if geo_resp.status_code == 200:
+                geo_data = geo_resp.json()
+                results = geo_data.get("results")
+                if results and len(results) > 0:
+                    location = results[0]
+                    lat = location.get("latitude")
+                    lon = location.get("longitude")
+                    name = location.get("name")
+                    country = location.get("country", "")
+                    
+                    # Step 2: Forecast
+                    forecast_url = f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m&temperature_unit=fahrenheit"
+                    forecast_resp = await client.get(forecast_url)
+                    if forecast_resp.status_code == 200:
+                        f_data = forecast_resp.json()
+                        current = f_data.get("current", {})
+                        temp = current.get("temperature_2m")
+                        apparent = current.get("apparent_temperature")
+                        humidity = current.get("relative_humidity_2m")
+                        wind = current.get("wind_speed_10m")
+                        
+                        output = f"[Real-time Weather Report] Location: {name}, {country}. Current temperature is {temp}°F (feels like {apparent}°F) with {humidity}% humidity and wind speeds of {wind} mp/h."
+                        print(f"[Alexa Grounding] Successfully retrieved live weather for '{city}': {output}")
+                        return output
+    except Exception as e:
+        print(f"[Alexa Grounding] Weather API search error for '{city}': {str(e)}")
+    return ""
+
+# Real-time search grounding via Google News RSS Search (bulletproof, CAPTCHA-free, real-time)
+async def search_google_news_rss(query: str, client: httpx.AsyncClient = None) -> List[Dict[str, Any]]:
+    try:
+        print(f"[Alexa Grounding] Querying Google News RSS for query: '{query}'...")
+        url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=en-US&gl=US&ceid=US:en"
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36'
+        }
+        if client is None:
+            async with httpx.AsyncClient(timeout=1.8) as local_client:
+                resp = await local_client.get(url, headers=headers)
+        else:
+            resp = await client.get(url, headers=headers)
+            
+        if resp.status_code == 200:
+            import xml.etree.ElementTree as ET
+            root = ET.fromstring(resp.text)
+            results = []
+            for item in root.findall('.//item')[:6]:
+                title = item.find('title')
+                description = item.find('description')
+                pub_date = item.find('pubDate')
+                
+                t_text = title.text if title is not None else "News Article"
+                d_text = description.text if description is not None else ""
+                p_text = pub_date.text if pub_date is not None else "Recent"
+                
+                clean_desc = re.sub(r'<[^>]*>', '', d_text).strip()
+                clean_desc = decode_html(clean_desc)
+                t_text = decode_html(t_text)
+                
+                results.append({
+                    "title": t_text,
+                    "snippet": clean_desc,
+                    "link": "#",
+                    "source": "Google News",
+                    "date": p_text
+                })
+            return results
+    except Exception as e:
+        print(f"[Alexa Grounding] Google News RSS search error for '{query}': {str(e)}")
+    return []
+
+# Real-time search grounding via Yahoo News RSS Search (highly reliable, dynamic breaking feed)
+async def fetch_yahoo_news_rss(query: str, client: httpx.AsyncClient = None) -> List[Dict[str, Any]]:
+    try:
+        print(f"[Alexa Grounding] Querying Yahoo News RSS for query: '{query}'...")
+        url = f"https://news.search.yahoo.com/rss?p={urllib.parse.quote(query)}"
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36'
+        }
+        if client is None:
+            async with httpx.AsyncClient(timeout=1.8) as local_client:
+                resp = await local_client.get(url, headers=headers)
+        else:
+            resp = await client.get(url, headers=headers)
+            
+        if resp.status_code == 200:
+            import xml.etree.ElementTree as ET
+            root = ET.fromstring(resp.text)
+            results = []
+            for item in root.findall('.//item')[:5]:
+                title = item.find('title')
+                description = item.find('description')
+                pub_date = item.find('pubDate')
+                link = item.find('link')
+                
+                t_text = title.text if title is not None else "News Article"
+                d_text = description.text if description is not None else ""
+                p_text = pub_date.text if pub_date is not None else "Recent"
+                l_text = link.text if link is not None else "#"
+                
+                clean_desc = re.sub(r'<[^>]*>', '', d_text).strip()
+                clean_desc = decode_html(clean_desc)
+                t_text = decode_html(t_text)
+                
+                results.append({
+                    "title": t_text,
+                    "snippet": clean_desc,
+                    "link": l_text,
+                    "source": "Yahoo News",
+                    "date": p_text
+                })
+            return results
+    except Exception as e:
+        print(f"[Alexa Grounding] Yahoo News RSS scraper error: {str(e)}")
+    return []
+
+# High-speed DuckDuckGo Instant Answers API abstract retriever (Sub-100ms response time, captcha-immune)
+async def fetch_ddg_instant_answer(query: str, client: httpx.AsyncClient = None) -> List[Dict[str, Any]]:
+    try:
+        print(f"[Alexa Grounding] Querying DuckDuckGo Instant Answer JSON API for query: '{query}'...")
+        url = f"https://api.duckduckgo.com/?q={urllib.parse.quote(query)}&format=json&no_html=1&skip_disambig=1"
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36'
+        }
+        if client is None:
+            async with httpx.AsyncClient(timeout=1.2) as local_client:
+                resp = await local_client.get(url, headers=headers)
+        else:
+            resp = await client.get(url, headers=headers)
+            
+        if resp.status_code == 200:
+            data = resp.json()
+            results = []
+            
+            abstract_text = data.get("AbstractText", "")
+            abstract_source = data.get("AbstractSource", "DuckDuckGo")
+            abstract_url = data.get("AbstractURL", "#")
+            
+            if abstract_text:
+                results.append({
+                    "title": f"{abstract_source} Summary",
+                    "snippet": abstract_text,
+                    "link": abstract_url,
+                    "source": "DuckDuckGo Abstract"
+                })
+                
+            answer = data.get("Answer", "")
+            if answer:
+                results.append({
+                    "title": "Instant Answer",
+                    "snippet": answer,
+                    "link": "#",
+                    "source": "DuckDuckGo Abstract"
+                })
+                
+            related = data.get("RelatedTopics", [])
+            for item in related[:3]:
+                if "Topics" in item:
+                    for sub in item["Topics"][:2]:
+                        text = sub.get("Text", "")
+                        url_val = sub.get("FirstURL", "#")
+                        if text:
+                            results.append({
+                                "title": "Related Concept",
+                                "snippet": text,
+                                "link": url_val,
+                                "source": "DuckDuckGo Abstract"
+                            })
+                else:
+                    text = item.get("Text", "")
+                    url_val = item.get("FirstURL", "#")
+                    if text:
+                        results.append({
+                            "title": "Related Concept",
+                            "snippet": text,
+                            "link": url_val,
+                            "source": "DuckDuckGo Abstract"
+                        })
+            return results
+    except Exception as e:
+        print(f"[Alexa Grounding] DuckDuckGo Instant Answer API error: {str(e)}")
+    return []
+
+# High-fidelity Wikipedia Search and Abstract Extract Scraper
+async def fetch_wikipedia_summary(query: str, client: httpx.AsyncClient = None) -> List[Dict[str, Any]]:
+    try:
+        print(f"[Alexa Grounding] Querying Wikipedia search + summaries for query: '{query}'...")
+        search_url = f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={urllib.parse.quote(query)}&format=json"
+        headers = {'User-Agent': 'AlexaGemmaAgent/1.0'}
+        
+        if client is None:
+            async with httpx.AsyncClient(timeout=1.5) as local_client:
+                resp = await local_client.get(search_url, headers=headers)
+        else:
+            resp = await client.get(search_url, headers=headers)
+            
+        if resp.status_code == 200:
+            search_data = resp.json()
+            search_results = search_data.get("query", {}).get("search", [])
+            if not search_results:
+                return []
+                
+            results = []
+            for r in search_results[:3]:
+                title = r.get("title", "")
+                snippet = r.get("snippet", "")
+                clean_snippet = re.sub(r'<[^>]*>', '', snippet).strip()
+                clean_snippet = decode_html(clean_snippet)
+                
+                extract_url = f"https://en.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&titles={urllib.parse.quote(title)}&format=json&redirects=1"
+                try:
+                    if client is None:
+                        async with httpx.AsyncClient(timeout=1.2) as local_client:
+                            ext_resp = await local_client.get(extract_url, headers=headers)
+                    else:
+                        ext_resp = await client.get(extract_url, headers=headers)
+                        
+                    if ext_resp.status_code == 200:
+                        pages = ext_resp.json().get("query", {}).get("pages", {})
+                        for page_id, page_val in pages.items():
+                            extract = page_val.get("extract", "")
+                            if extract:
+                                sentences = re.split(r'(?<=[.!?])\s+', extract)
+                                summary = " ".join(sentences[:2])
+                                results.append({
+                                    "title": title,
+                                    "snippet": summary,
+                                    "link": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(title)}",
+                                    "source": "Wikipedia Summary"
+                                })
+                                break
+                            else:
+                                results.append({
+                                    "title": title,
+                                    "snippet": clean_snippet,
+                                    "link": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(title)}",
+                                    "source": "Wikipedia Search"
+                                })
+                                break
+                except Exception:
+                    results.append({
+                        "title": title,
+                        "snippet": clean_snippet,
+                        "link": f"https://en.wikipedia.org/wiki/{urllib.parse.quote(title)}",
+                        "source": "Wikipedia Search"
+                    })
+            return results
+    except Exception as e:
+        print(f"[Alexa Grounding] Wikipedia Scraper error: {str(e)}")
+    return []
+
+# Yahoo Search scraper for high-speed local business details, gas, hours and address info without challenges
+async def fetch_yahoo_search(q: str, client: httpx.AsyncClient = None) -> List[Dict[str, Any]]:
+    try:
+        url = f"https://search.yahoo.com/search?p={urllib.parse.quote(q)}"
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36'
+        }
+        if client is None:
+            async with httpx.AsyncClient(timeout=2.0) as local_client:
+                resp = await local_client.get(url, headers=headers)
+        else:
+            resp = await client.get(url, headers=headers)
+            
+        if resp.status_code == 200:
+            html = resp.text
+            results = []
+            
+            raw_headings = re.findall(r'<h3[^>]*>([\s\S]*?)<\/h3>', html)
+            raw_snippets = re.findall(r'<div[^>]*class="[^"]*compText[^"]*"[^>]*>([\s\S]*?)<\/div>', html)
+            if not raw_snippets:
+                raw_snippets = re.findall(r'<p[^>]*class="[^"]*fc-dustygray[^"]*"[^>]*>([\s\S]*?)<\/p>', html)
+                
+            info_tags = re.findall(r'<li[^>]*class="[^"]*compInfo[^"]*"[^>]*>([\s\S]*?)<\/li>', html)
+            if not info_tags:
+                info_tags = re.findall(r'<li[^>]*class="[^"]*tc bxz-bb[^"]*"[^>]*>([\s\S]*?)<\/li>', html)
+                
+            # Skip the first heading if it is "Try Yahoo Scout"
+            heading_offset = 0
+            if raw_headings and "Try Yahoo Scout" in raw_headings[0]:
+                heading_offset = 1
+                
+            for i in range(min(len(raw_headings) - heading_offset, 5)):
+                h = re.sub(r'<[^>]*>', '', raw_headings[i + heading_offset]).strip()
+                s = ""
+                if (i + heading_offset) < len(raw_snippets):
+                    s = re.sub(r'<[^>]*>', '', raw_snippets[i + heading_offset]).strip()
+                if h and not any(skip in h.lower() for skip in ["discover more places", "related businesses", "scout"]):
+                    results.append({
+                        "title": decode_html(h),
+                        "snippet": decode_html(s),
+                        "link": "#",
+                        "source": "Yahoo Search"
+                    })
+            
+            # Append local listings details directly as a result snippet if they exist
+            if info_tags:
+                local_details = []
+                for info in info_tags[:4]:
+                    clean_info = re.sub(r'<[^>]*>', '', info).strip()
+                    if clean_info:
+                        local_details.append(decode_html(clean_info))
+                if local_details:
+                    results.insert(0, {
+                        "title": "Local Listing Details",
+                        "snippet": " | ".join(local_details),
+                        "link": "#",
+                        "source": "Yahoo Local"
+                    })
+            return results
+    except Exception:
+        pass
+    return []
+
+# DuckDuckGo HTML standard result parser using pooled async client
+async def fetch_duck_html(q: str, client: httpx.AsyncClient = None) -> List[Dict[str, Any]]:
+    try:
+        url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote(q)}"
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.5'
+        }
+        if client is None:
+            async with httpx.AsyncClient(timeout=1.5) as local_client:
+                resp = await local_client.get(url, headers=headers)
+        else:
+            resp = await client.get(url, headers=headers)
+            
+        if resp.status_code == 200:
+            html = resp.text
+            results = []
+            
+            result_block_regex = re.compile(r'<div class="[^"]*result__body[^"]*">([\s\S]*?)<\/div>')
+            title_regex = re.compile(r'<a class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>')
+            snippet_regex = re.compile(r'<a class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>')
+            
+            blocks = result_block_regex.findall(html)
+            count = 0
+            for block in blocks:
+                if count >= 6:
+                    break
+                title_match = title_regex.search(block)
+                snippet_match = snippet_regex.search(block)
+                if title_match and snippet_match:
+                    link = title_match.group(1)
+                    title = re.sub(r'<[^>]*>', '', title_match.group(2)).strip()
+                    snippet = re.sub(r'<[^>]*>', '', snippet_match.group(1)).strip()
+                    
+                    results.append({
+                        "title": decode_html(title),
+                        "snippet": decode_html(snippet),
+                        "link": link,
+                        "source": "DuckDuckGo HTML"
+                    })
+                    count += 1
+                    
+            if not results:
+                fallback_snippet_regex = re.compile(r'<td class="[^"]*result-snippet[^"]*">([\s\S]*?)<\/td>')
+                fb_snippets = fallback_snippet_regex.findall(html)
+                for snippet in fb_snippets:
+                    if len(results) >= 6:
+                        break
+                    clean_snippet = re.sub(r'<[^>]*>', '', snippet).strip()
+                    if clean_snippet:
+                        results.append({
+                            "title": "Search Result",
+                            "snippet": decode_html(clean_snippet),
+                            "link": "#",
+                            "source": "DuckDuckGo HTML"
+                        })
+            return results
+    except Exception:
+        pass
+    return []
+
+# DuckDuckGo Lite (mobile responsive version) parser using pooled async client
+async def fetch_duck_lite(q: str, client: httpx.AsyncClient = None) -> List[Dict[str, Any]]:
+    try:
+        url = "https://lite.duckduckgo.com/lite/"
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36'
+        }
+        if client is None:
+            async with httpx.AsyncClient(timeout=1.5) as local_client:
+                resp = await local_client.post(url, data={'q': q}, headers=headers)
+        else:
+            resp = await client.post(url, data={'q': q}, headers=headers)
+            
+        if resp.status_code == 200:
+            html = resp.text
+            results = []
+            link_title_pairs = re.findall(r"href=['\"]([^'\"]+)['\"]\s+class=['\"]result-link['\"]>([\s\S]*?)<\/a>", html)
+            snippets = re.findall(r"class=['\"]result-snippet['\"]>([\s\S]*?)<\/td>", html)
+            
+            for i in range(min(len(link_title_pairs), len(snippets))):
+                if len(results) >= 6:
+                    break
+                link, title = link_title_pairs[i]
+                snippet = snippets[i]
+                clean_title = re.sub(r'<[^>]*>', '', title).strip()
+                clean_snippet = re.sub(r'<[^>]*>', '', snippet).strip()
+                results.append({
+                    "title": decode_html(clean_title),
+                    "snippet": decode_html(clean_snippet),
+                    "link": link,
+                    "source": "DuckDuckGo Lite"
+                })
+            return results
+    except Exception:
+        pass
+    return []
+
+# High-speed, dependency-free DuckDuckGo search scraper for RAG grounding with Wikipedia fallback
+async def search_web(query: str, user_id: str = "anonymous_user") -> str:
+    import asyncio
+    if not query:
+        return ""
+        
+    # Stage 1: Yahoo Finance Stock Price Real-Time Grabber
+    if any(keyword in query.lower() for keyword in ["stock", "price", "shares", "ticker", "valuation", "market cap"]):
+        if any(brand in query.lower() for brand in ["nvidia", "tesla", "apple", "microsoft", "google", "amazon", "meta", "netflix", "nvda", "tsla", "aapl", "msft", "goog", "amzn", "nflx"]):
+            stock_context = await fetch_stock_price(query)
+            if stock_context:
+                return stock_context
+                
+    # Stage 1.5: Real-Time Weather Grounding Grabber
+    if "weather" in query.lower():
+        weather_context = await fetch_weather_info(query, user_id=user_id)
+        if weather_context:
+            return weather_context
+
+    # Stage 1.6: Real-Time Moon Phase Calculator
+    moon_keywords = ["moon phase", "moon like", "moon tonight", "full moon", "new moon", "moon look",
+                     "what is the moon", "moon right now", "lunar", "crescent moon", "how is the moon",
+                     "moon phase today", "moon phase tonight", "tonight's moon", "todays moon"]
+    query_lower = query.lower()
+    if any(k in query_lower for k in moon_keywords):
+        moon_data = get_moon_phase()
+        print(f"[Alexa Grounding] Computed real-time moon phase (bypassed web scrapers): {moon_data[:80]}...")
+        return moon_data
+            
+    cleaned_query = clean_voice_query(query)
+    print(f"[Alexa Grounding] Raw Query: '{query}' -> Cleaned Query: '{cleaned_query}'")
+    
+    # Dynamic Query Expansion for highly topical queries (Generalized Pattern-Based Expander)
+    lower_q = cleaned_query.lower()
+    queries_to_try = []
+    
+    # Mapped semantic keywords into corporate, economic, and technological domains
+    dynamic_topics = {
+        "openai": ["openai", "gpt", "sora", "whisper", "o1", "chatgpt"],
+        "spacex": ["spacex", "starship", "falcon", "musk", "super heavy", "starlink"],
+        "macro": ["inflation", "cpi", "fed", "interest rate", "gdp", "employment"],
+        "google": ["gemini", "deepmind", "google model", "gemma"],
+        "apple": ["iphone", "apple intelligence", "wwdc", "apple vision"],
+        "tesla": ["tesla", "cybercab", "fsd", "autopilot", "robotaxi"],
+        "nvidia": ["nvidia", "blackwell", "gpu", "hopper"]
+    }
+    
+    temporal_triggers = [
+        "latest", "newest", "current", "release", "launch", "news", 
+        "updates", "today", "status", "recent", "happen", "going on"
+    ]
+    has_temporal_intent = any(trigger in lower_q for trigger in temporal_triggers)
+    
+    matched_topic = None
+    for topic, keywords in dynamic_topics.items():
+        if any(kw in lower_q for kw in keywords):
+            matched_topic = topic
+            break
+            
+    if matched_topic and has_temporal_intent:
+        if matched_topic == "openai":
+            queries_to_try.append("latest OpenAI model released 2026 status update")
+        elif matched_topic == "spacex":
+            queries_to_try.append("SpaceX Starship latest launch flight status update 2026")
+        elif matched_topic == "macro":
+            queries_to_try.append("US CPI inflation rate interest rate latest 2026")
+        elif matched_topic == "google":
+            queries_to_try.append("latest Google Gemini model release update 2026")
+        elif matched_topic == "apple":
+            queries_to_try.append("Apple WWDC iPhone iOS 2026 latest updates")
+        elif matched_topic == "tesla":
+            queries_to_try.append("Tesla Robotaxi FSD latest release news 2026")
+        elif matched_topic == "nvidia":
+            queries_to_try.append("Nvidia Blackwell GPU latest release shipment status 2026")
+            
+    queries_to_try.append(cleaned_query)
+    if cleaned_query != query:
+        queries_to_try.append(query)
+        
+    # Strictly limit to at most 2 queries to prevent latency bottlenecks
+    queries_to_try = queries_to_try[:2]
+    
+    all_results = []
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36'
+    }
+    
+    # Strictly execute all scrapers concurrently inside a single shared httpx pool!
+    shared_client = _SHARED_HTTP_CLIENT
+    if True: # Preserve indentation
+        tasks = []
+        for q in queries_to_try:
+            tasks.append(search_google_news_rss(q, client=shared_client))
+            tasks.append(fetch_yahoo_news_rss(q, client=shared_client))
+            tasks.append(fetch_ddg_instant_answer(q, client=shared_client))
+            tasks.append(fetch_wikipedia_summary(q, client=shared_client))
+            tasks.append(fetch_duck_html(q, client=shared_client))
+            tasks.append(fetch_duck_lite(q, client=shared_client))
+            
+        try:
+            # Strict 2.2s concurrent execution window
+            gather_results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=2.2)
+            for res in gather_results:
+                if isinstance(res, list):
+                    all_results.extend(res)
+        except asyncio.TimeoutError:
+            print("[Alexa Grounding] Web search scrapers exceeded 2.2s timeout limit. Grounding aborted.")
+        except Exception as e:
+            print(f"[Alexa Grounding] Scrapers failed with exception: {str(e)}")
+            
+    # Deduplicate results by title
+    seen_titles = set()
+    deduped_results = []
+    for item in all_results:
+        # Normalize title
+        norm_title = re.sub(r'\s+', '', item.get("title", "").lower())
+        if norm_title not in seen_titles:
+            seen_titles.add(norm_title)
+            deduped_results.append(item)
+            
+    if deduped_results:
+        # Compile up to 5 distinct real-time websites/sources (slashes RAG prompt size by 4x for sub-second ingestion)
+        top_results = deduped_results[:5]
+        print(f"[Alexa Grounding] Aggregated {len(top_results)} unique grounding sources.")
+        
+        context_parts = []
+        for i, r in enumerate(top_results):
+            part = f"[{i + 1}] Source: {r.get('source')} | Title: {r.get('title')}"
+            if r.get("date"):
+                part += f" | Date: {r.get('date')}"
+            part += f"\nSummary: {r.get('snippet')}\n"
+            context_parts.append(part)
+            
+        return "\n".join(context_parts)
+        
+    print("[Alexa Grounding] Relying on LLM internal knowledge.")
+    return "[System Alert: Live Web Search Scrapers are currently down or returned no results. Synthesize a smart, factual answer based entirely on your general knowledge and real-time inference.]"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# LLM Tier Hierarchy:
+#   Primary   → Watson X OSS 120 B  (cloud, largest context, highest quality)
+#   Secondary → Cloud Ollama 20 B   (cloud Ollama endpoint, RAG-grounded)
+#   Tertiary  → Local Gemma3 4 B    (local Ollama, fast last-resort fallback)
+#
+# All tiers share the same RAG context fetched once concurrently.
+# Watson X and Ollama20B run in parallel; the first valid response wins.
+# Gemma3 local fires immediately as safety net with no RAG dependency.
+# ─────────────────────────────────────────────────────────────────────────────
+async def query_gemma_api(user_message: str, base_system_prompt: str, length_instruction: str, user_id: str = "anonymous_user", cached_web_context: str = "") -> tuple[str, str]:
+    import asyncio
+    import httpx
+    import re
+    # Import Groq generation stubs
+    from watsonx_utils import (
+        generate_groq_oss120b,
+        generate_groq_qwen27b,
+        generate_groq,
+    )
+
+    ollama_url = await get_ollama_url()
+
+    # Retrieve memory facts and chat history from the secure local SQLite database
+    memories, preferences = get_user_profile(user_id)
+    history = get_chat_history(user_id, limit=5)
+
+    memory_prompt = ""
+    if memories:
+        facts_str = ", ".join([f"{k}: {v}" for k, v in memories.items()])
+        memory_prompt = f"\n[Known user details & facts: {facts_str}]"
+        
+    relevant_chats = get_relevant_chat_memories(user_id, user_message)
+    if relevant_chats:
+        memory_prompt += "\n" + relevant_chats
+
+    extended_system_prompt = base_system_prompt + memory_prompt
+
+    # Shared mutable states for sequential checkpoints
+    shared_state = {
+        "fast_rag_ctx": "",
+        "deep_rag_ctx": "",
+        "selected_rag_ctx": ""
+    }
+
+    # ── Internal Ollama helper ──────────────────────────────────────────────
+    async def _ollama(model_name: str, sys_prompt: str, timeout_sec: float) -> str:
+        # Build chat payload incorporating short-term history turns
+        messages_payload = [{"role": "system", "content": sys_prompt}]
+        for turn in history:
+            messages_payload.append({"role": turn["role"], "content": turn["content"]})
+        messages_payload.append({"role": "user", "content": user_message})
+
+        payload = {
+            "model": model_name,
+            "messages": messages_payload,
+            "stream": False,
+            "options": {"temperature": 0.7, "num_predict": 150},
+        }
+        try:
+            async with httpx.AsyncClient(timeout=timeout_sec) as c:
+                resp = await c.post(ollama_url, json=payload, headers={"Content-Type": "application/json"})
+                if resp.status_code == 200:
+                    text = resp.json().get("message", {}).get("content", "")
+                    if text:
+                        cleaned = re.sub(r"\*+", "", text).strip()
+                        print(f"[Ollama] ✓ {model_name} ({len(cleaned)} chars)")
+                        return cleaned
+        except Exception as e:
+            print(f"[Ollama] {model_name} error: {e}")
+        return ""
+
+    # ── Internal Llama.cpp helper ──────────────────────────────────────────
+    async def _llama_cpp(port: int, sys_prompt: str, timeout_sec: float) -> str:
+        # Build chat payload incorporating short-term history turns
+        messages_payload = [{"role": "system", "content": sys_prompt}]
+        for turn in history:
+            messages_payload.append({"role": turn["role"], "content": turn["content"]})
+        messages_payload.append({"role": "user", "content": user_message})
+
+        payload = {
+            "messages": messages_payload,
+            "temperature": 0.7,
+            "max_tokens": 150,
+        }
+        url = f"http://127.0.0.1:{port}/v1/chat/completions"
+        try:
+            async with httpx.AsyncClient(timeout=timeout_sec) as c:
+                resp = await c.post(url, json=payload, headers={"Content-Type": "application/json"})
+                if resp.status_code == 200:
+                    text = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+                    if text:
+                        cleaned = re.sub(r"\*+", "", text).strip()
+                        print(f"[Llama.cpp:{port}] ✓ ({len(cleaned)} chars)")
+                        return cleaned
+        except Exception as e:
+            print(f"[Llama.cpp:{port}] error: {e}")
+        return ""
+
+    # ── Build RAG prompt ────────────────────────────────────────────────────
+    def _build_prompt(web_ctx: str) -> str:
+        ctx_block = (
+            f"--- Web Grounding Context ---\n{web_ctx}\n----------------------------"
+            if web_ctx else
+            "[No live web results available. Answer from internal knowledge — synthesize a confident, factual, on-topic response.]"
+        )
+        history_block = "--- Conversation history ---\n"
+        if history:
+            for turn in history:
+                role_label = "User" if turn["role"] == "user" else "Assistant"
+                history_block += f"{role_label}: {turn['content']}\n"
+        # Append the CURRENT user query so the LLM actually knows what to answer!
+        history_block += f"User: {user_message}\n"
+        history_block += "--------------------------------------------\n\n"
+
+        return f"{extended_system_prompt}\n\n{length_instruction}\n\n{history_block}{ctx_block}"
+
+
+    # ── Compile helper for scrapers ─────────────────────────────────────────
+    def compile_rag_from_tasks(tasks_list) -> str:
+        all_results = []
+        for task, q, name in tasks_list:
+            if task.done() and not task.cancelled():
+                try:
+                    res = task.result()
+                    if isinstance(res, list):
+                        all_results.extend(res)
+                except Exception as e:
+                    print(f"[RAG Compile] Task {name} for query '{q}' failed: {e}")
+        
+        seen_titles = set()
+        deduped_results = []
+        for item in all_results:
+            norm_title = re.sub(r'\s+', '', item.get("title", "").lower())
+            if norm_title not in seen_titles:
+                seen_titles.add(norm_title)
+                deduped_results.append(item)
+                
+        if deduped_results:
+            top_results = deduped_results[:6]
+            context_parts = []
+            for i, r in enumerate(top_results):
+                part = f"[{i + 1}] Source: {r.get('source')} | Title: {r.get('title')}"
+                if r.get("date"):
+                    part += f" | Date: {r.get('date')}"
+                part += f"\nSummary: {r.get('snippet')}\n"
+                context_parts.append(part)
+            full_context = "\n".join(context_parts)
+            if len(full_context) > 3000:
+                full_context = full_context[:3000] + "\n[Context truncated for brevity...]"
+            return full_context
+        return ""
+
+    # ── 1. Check for instant calculations (stocks, weather, moon phase) ──
+    instant_ctx = ""
+    lower_msg = user_message.lower()
+    if any(keyword in lower_msg for keyword in ["stock", "price", "shares", "ticker", "valuation", "market cap"]):
+        if any(brand in lower_msg for brand in ["nvidia", "tesla", "apple", "microsoft", "google", "amazon", "meta", "netflix", "nvda", "tsla", "aapl", "msft", "goog", "amzn", "nflx"]):
+            instant_ctx = await fetch_stock_price(user_message)
+            
+    if not instant_ctx and "weather" in lower_msg:
+        instant_ctx = await fetch_weather_info(user_message, user_id=user_id)
+        
+    moon_keywords = ["moon phase", "moon like", "moon tonight", "full moon", "new moon", "moon look",
+                     "what is the moon", "moon right now", "lunar", "crescent moon", "how is the moon",
+                     "moon phase today", "moon phase tonight", "tonight's moon", "todays moon"]
+    if not instant_ctx and any(k in lower_msg for k in moon_keywords):
+        instant_ctx = get_moon_phase()
+
+        print(f"[RAG FastPath] Using topic-cache context ({len(cached_web_context)} chars). Skipping all live scrapers.")
+        shared_state["selected_rag_ctx"] = cached_web_context
+        is_realtime = True
+        instant_ctx = ""
+    else:
+        is_realtime = True
+
+    if not is_realtime:
+        # ── RAG Bypass: Use Groq LLM dispatch ──
+        print("[RAG Bypass] Query is static. Skipping web scrapers and launching Groq dispatches at 0.0s.")
+        full_prompt = _build_prompt("")
+        # Tier 1: Groq OSS-120B
+        print("[Tier 1] Starting Groq OSS-120B pipeline immediately...")
+        res_primary = await generate_groq_oss120b(
+            prompt=full_prompt,
+            system_prompt=base_system_prompt,
+            timeout=3.5,
+        )
+        if res_primary:
+            print("[LLM Dispatch] ✓ Winning tier: Groq-gpt-oss-120b (Tier 1)")
+            import sys; sys.modules[__name__]._LAST_RESPONSE_MODEL = "groq-gpt-oss-120b"
+            return res_primary, ""
+
+        # Tier 2: Groq Qwen-27B
+        print("[Tier 2] Groq OSS-120B failed. Starting Groq Qwen-27B fallback...")
+        res_secondary = await generate_groq_qwen27b(
+            prompt=full_prompt,
+            system_prompt=base_system_prompt,
+            timeout=3.0,
+        )
+        if res_secondary:
+            print("[LLM Dispatch] ✓ Winning tier: Groq-qwen-27b (Tier 2)")
+            import sys; sys.modules[__name__]._LAST_RESPONSE_MODEL = "groq-qwen-27b"
+            return res_secondary, ""
+
+        print("[LLM Dispatch] All Groq static dispatches completed.")
+        return "", ""
+
+    # ── 2. Initialize 18 parallel scraper tasks (0.0s) ──────────────────
+    scraper_tasks = []
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36'
+    }
+    shared_client = _SHARED_HTTP_CLIENT
+    
+    if not instant_ctx:
+        cleaned_voice_query_val = clean_voice_query(user_message)
+        lower_q = cleaned_voice_query_val.lower()
+        queries_to_try = []
+        
+        dynamic_topics = {
+            "openai": ["openai", "gpt", "sora", "whisper", "o1", "chatgpt"],
+            "spacex": ["spacex", "starship", "falcon", "musk", "super heavy", "starlink"],
+            "macro": ["inflation", "cpi", "fed", "interest rate", "gdp", "employment"],
+            "google": ["gemini", "deepmind", "google model", "gemma"],
+            "apple": ["iphone", "apple intelligence", "wwdc", "apple vision"],
+            "tesla": ["tesla", "cybercab", "fsd", "autopilot", "robotaxi"],
+            "nvidia": ["nvidia", "blackwell", "gpu", "hopper"]
+        }
+        
+        temporal_triggers = [
+            "latest", "newest", "current", "release", "launch", "news", 
+            "updates", "today", "status", "recent", "happen", "going on"
+        ]
+        has_temporal_intent = any(trigger in lower_q for trigger in temporal_triggers)
+        
+        matched_topic = None
+        for topic, keywords in dynamic_topics.items():
+            if any(kw in lower_q for kw in keywords):
+                matched_topic = topic
+                break
+                
+        if matched_topic and has_temporal_intent:
+            if matched_topic == "openai":
+                queries_to_try.append("latest OpenAI model released 2026 status update")
+            elif matched_topic == "spacex":
+                queries_to_try.append("SpaceX Starship latest launch flight status update 2026")
+            elif matched_topic == "macro":
+                queries_to_try.append("US CPI inflation rate interest rate latest 2026")
+            elif matched_topic == "google":
+                queries_to_try.append("latest Google Gemini model release update 2026")
+            elif matched_topic == "apple":
+                queries_to_try.append("Apple WWDC iPhone iOS 2026 latest updates")
+            elif matched_topic == "tesla":
+                queries_to_try.append("Tesla Robotaxi FSD latest release news 2026")
+            elif matched_topic == "nvidia":
+                queries_to_try.append("Nvidia Blackwell GPU latest release shipment status 2026")
+                
+        queries_to_try.append(cleaned_voice_query_val)
+        if cleaned_voice_query_val != user_message:
+            queries_to_try.append(user_message)
+
+        # Detect local/business queries and append user's postal code for geo-relevant results
+        _local_indicators = ["what time", "when does", "when do", "hours", "close", "open",
+                             "near me", "nearest", "closest", "nearby", "directions",
+                             "address", "phone number", "store hours", "business hours"]
+        _is_local_query = any(ind in lower_q for ind in _local_indicators)
+        _user_postal = None
+        if _is_local_query:
+            try:
+                _u_mem, _u_prefs = get_user_profile(user_id)
+                _user_postal = _u_prefs.get("postal_code")
+            except Exception:
+                pass
+
+        # Append postal code to queries for local business lookups
+        geo_queries = []
+        for q in queries_to_try:
+            if _is_local_query and _user_postal and _user_postal not in q:
+                geo_q = f"{q} near {_user_postal}"
+                geo_queries.append(geo_q)
+                print(f"[Sequential RAG] Local business query detected, appending postal code: '{geo_q}'")
+            geo_queries.append(q)
+        queries_to_try = geo_queries[:4]  # cap at 4 to avoid too many scraper tasks
+        print(f"[Sequential RAG] 0.0s: Launching parallel scrapers for queries: {queries_to_try}")
+        
+        for q in queries_to_try:
+            scraper_tasks.append((asyncio.create_task(search_google_news_rss(q, client=shared_client)), q, "google_news"))
+            scraper_tasks.append((asyncio.create_task(fetch_yahoo_news_rss(q, client=shared_client)), q, "yahoo_news"))
+            scraper_tasks.append((asyncio.create_task(fetch_ddg_instant_answer(q, client=shared_client)), q, "ddg_instant"))
+            scraper_tasks.append((asyncio.create_task(fetch_wikipedia_summary(q, client=shared_client)), q, "wikipedia"))
+            scraper_tasks.append((asyncio.create_task(fetch_duck_html(q, client=shared_client)), q, "duck_html"))
+            scraper_tasks.append((asyncio.create_task(fetch_duck_lite(q, client=shared_client)), q, "duck_lite"))
+            scraper_tasks.append((asyncio.create_task(fetch_yahoo_search(q, client=shared_client)), q, "yahoo_search"))
+
+        # Dedicated low-latency anonymous social crawls for Reddit and X/Twitter via DuckDuckGo HTML operators
+        social_reddit = f"site:reddit.com {cleaned_voice_query_val}"
+        social_x = f"site:x.com {cleaned_voice_query_val}"
+        scraper_tasks.append((asyncio.create_task(fetch_duck_html(social_reddit, client=shared_client)), social_reddit, "duck_html_reddit"))
+        scraper_tasks.append((asyncio.create_task(fetch_duck_html(social_x, client=shared_client)), social_x, "duck_html_x"))
+
+    # ── 3. Wait up to 2.2s for RAG scrapers concurrent execution ──
+    if cached_web_context:
+        print("[Sequential RAG] Cache fast-path: skipping 2.2s scraper wait, using pre-warmed context.")
+        deep_rag_ctx = cached_web_context
+        for task, q, name in scraper_tasks:
+            if not task.done():
+                task.cancel()
+    else:
+        try:
+            if scraper_tasks:
+                print(f"[Sequential RAG] Waiting up to 2.2s for {len(scraper_tasks)} scrapers to complete...")
+                await asyncio.wait([task for task, q, name in scraper_tasks], timeout=2.2)
+            else:
+                await asyncio.sleep(0.1)
+        except Exception as wait_err:
+            print(f"[Sequential RAG] Scraper wait error: {wait_err}")
+            
+        print("[Sequential RAG] Compiling Deep RAG context...")
+        deep_rag_ctx = instant_ctx if instant_ctx else compile_rag_from_tasks(scraper_tasks)
+        for task, q, name in scraper_tasks:
+            if not task.done():
+                task.cancel()
+    
+    # ── 4. Dispatch Tier 1 Groq OSS-120B and Tier 2 Groq Qwen-27B concurrently (Hedged Pattern) ──
+    print("[LLM Dispatch] Dispatching Groq OSS-120B (Tier 1) and launching Groq Qwen-27B (Tier 2) as hedged query after 0.8s...")
+    full_prompt = _build_prompt(deep_rag_ctx)
+
+    task_primary = asyncio.create_task(
+        generate_groq_oss120b(
+            prompt=full_prompt,
+            system_prompt=base_system_prompt,
+            timeout=3.5,
+        )
+    )
+
+    # Wait up to 0.8s for Groq Primary
+    res_primary = None
+    try:
+        res_primary = await asyncio.wait_for(asyncio.shield(task_primary), timeout=0.8)
+        if res_primary:
+            print("[LLM Dispatch] ✓ Winning tier: Groq-gpt-oss-120b (Tier 1)")
+            import sys; sys.modules[__name__]._LAST_RESPONSE_MODEL = "groq-gpt-oss-120b"
+            return res_primary, deep_rag_ctx
+    except asyncio.TimeoutError:
+        print("[LLM Dispatch] Groq Primary took > 0.8s. Spawning hedged Groq Qwen-27B (Tier 2) in parallel...")
+    except Exception as e:
+        print(f"[LLM Dispatch] Groq Primary failed immediately: {e}")
+
+    task_secondary = asyncio.create_task(
+        generate_groq_qwen27b(
+            prompt=full_prompt,
+            system_prompt=base_system_prompt,
+            timeout=3.0,
+        )
+    )
+
+    # Wait for either Primary or Secondary, whichever completes first!
+    pending = {task_primary, task_secondary}
+    winner = None
+    while pending:
+        try:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED, timeout=3.5)
+            if not done:
+                print("[LLM Dispatch] Concurrency timeout: no tasks completed in 3.5s.")
+                break
+            for task in done:
+                try:
+                    res = task.result()
+                    if res:
+                        if task == task_primary:
+                            print("[LLM Dispatch] ✓ Winning tier: Groq-gpt-oss-120b (Tier 1, hedged win)")
+                            import sys; sys.modules[__name__]._LAST_RESPONSE_MODEL = "groq-gpt-oss-120b"
+                        else:
+                            print("[LLM Dispatch] ✓ Winning tier: Groq-qwen-27b (Tier 2, hedged win)")
+                            import sys; sys.modules[__name__]._LAST_RESPONSE_MODEL = "groq-qwen-27b"
+                        winner = res
+                        break
+                except Exception as task_err:
+                    print(f"[LLM Dispatch] Hedged task encountered error: {task_err}")
+
+            if winner:
+                for p in pending:
+                    p.cancel()
+                return winner, deep_rag_ctx
+        except Exception as wait_err:
+            print(f"[LLM Dispatch] Hedged wait encountered error: {wait_err}")
+            break
+
+    for p in pending:
+        p.cancel()
+
+    print("[LLM Dispatch] All Groq tiers completed. Invoking Heuristic Fallback Engine if empty.")
+    return "", ""
+
+
+# Alexa Command Center & Smart Bot Landing Page
+INDEX_HTML_PATH = os.path.join(os.path.dirname(__file__), "index.html")
+
+@app.get("/", response_class=HTMLResponse)
+@app.get("/alexa", response_class=HTMLResponse)
+async def smart_bot_landing_page():
+    if os.path.exists(INDEX_HTML_PATH):
+        with open(INDEX_HTML_PATH, "r", encoding="utf-8") as f:
+            return HTMLResponse(content=f.read())
+    return HTMLResponse(content="<h1>Smart Bot // Alexa Voice Assistant Online</h1><p>index.html not found</p>")
+
+@app.get("/api/alexa/metrics")
+async def alexa_metrics_endpoint():
+    return {
+        "status": "online",
+        "service": "Alexa Smart Bot Voice Substrate",
+        "access_domain": "alexa.yaeger.info",
+        "hours": 75.2,
+        "loc": 229,
+        "avg_latency_ms": 118,
+        "memory_databases": ["smart_bot_memory.db"],
+        "intents": {
+            "Knowledge RAG & LLM Q&A": 45,
+            "Daily Agenda & Briefings": 30,
+            "Music & Spotify Controls": 15,
+            "Vector Memory & Habit Logs": 10
+        }
+    }
+
+@app.get("/health")
+async def health_endpoint():
+    return {"status": "ok", "service": "alexa-app", "domain": "alexa.yaeger.info"}
+
+
+@app.post("/api/alexa/simulate")
+async def alexa_simulate_endpoint(request: Request):
+    try:
+        body = await request.json()
+        query = body.get("query", "Alexa, ask Smart Bot to summarize my daily agenda")
+    except Exception:
+        query = "Alexa, ask Smart Bot to summarize my daily agenda"
+    
+    # Attempt Groq fast model generation
+    try:
+        from watsonx_utils import generate_groq_oss120b
+        res = await generate_groq_oss120b(f"The user spoke this to Alexa Smart Bot: '{query}'. Respond as Alexa Smart Bot in 1-2 concise sentences.", timeout=4.0)
+        if res:
+            return {"status": "success", "response": res, "engine": "Groq OSS-120B"}
+    except Exception:
+        pass
+
+    # Intelligent fallback responses
+    q_lower = query.lower()
+    if "agenda" in q_lower or "summarize" in q_lower:
+        ans = "Smart Bot: Here is your daily briefing. Primary focus streams include Alexa Smart Bot gateway optimization and landing page architecture."
+    elif "memory" in q_lower or "notes" in q_lower:
+        ans = "Smart Bot: Searched RAG vector index. Found 3 relevant memories stored in SQLite database."
+    elif "spotify" in q_lower or "music" in q_lower:
+        ans = "Smart Bot: Triggered focus music playback on your linked Spotify account."
+    else:
+        ans = f"Smart Bot: Received your voice query '{query}'. Voice RAG substrate is active and operational."
+
+    return {"status": "success", "response": ans, "engine": "Heuristic Substrate"}
+
+@app.get("/test_groq")
+async def test_groq_endpoint():
+    from watsonx_utils import generate_groq_oss120b
+    import time
+    t0 = time.time()
+    try:
+        res = await generate_groq_oss120b("What is the capital of France? Answer in one short sentence.", timeout=5.0)
+        dur = time.time() - t0
+        return {"status": "success", "response": res, "duration": dur}
+    except Exception as e:
+        return {"status": "error", "error": str(e), "duration": time.time() - t0}
+
+@app.get("/test_models")
+async def test_models_endpoint():
+    from watsonx_utils import (
+        generate_groq_oss120b,
+        generate_groq_qwen27b,
+    )
+    import time
+    results = {}
+    tests = {
+        "groq_oss_120b": generate_groq_oss120b,
+        "groq_qwen_27b": generate_groq_qwen27b,
+    }
+    for name, func in tests.items():
+        t0 = time.time()
+        try:
+            res = await func("Say test", timeout=5.0)
+            dur = time.time() - t0
+            results[name] = {
+                "status": "success" if res else "empty_response",
+                "response": res,
+                "duration": round(dur, 3)
+            }
+        except Exception as e:
+            results[name] = {
+                "status": "error",
+                "error": str(e),
+                "duration": round(time.time() - t0, 3)
+            }
+    return results
+
+# GET / HEAD endpoint for the Alexa Skill Privacy Policy
+@app.api_route("/privacy", methods=["GET", "HEAD"], response_class=HTMLResponse)
+async def privacy_policy():
+    html_content = """<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Bot — Privacy Policy</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Outfit:wght@400;600;800&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --accent: #00f2fe;
+            --accent-purple: #7000ff;
+            --accent-pink: #f355da;
+            --bg-dark: #080a13;
+            --card-bg: rgba(20, 25, 45, 0.45);
+            --card-border: rgba(255, 255, 255, 0.08);
+            --text-main: #f3f4f6;
+            --text-muted: #9ca3af;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background: radial-gradient(circle at 50% 50%, #14192d 0%, #080a13 70%, #020305 100%);
+            color: var(--text-main);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 2rem 1rem;
+            overflow-x: hidden;
+        }
+
+        .hud-glow {
+            position: absolute;
+            width: 600px;
+            height: 600px;
+            background: radial-gradient(circle, rgba(112, 0, 255, 0.15) 0%, rgba(0, 242, 254, 0.05) 50%, rgba(0,0,0,0) 70%);
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 1;
+            pointer-events: none;
+        }
+
+        .container {
+            position: relative;
+            width: 100%;
+            max-width: 680px;
+            z-index: 2;
+        }
+
+        .card {
+            background: var(--card-bg);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid var(--card-border);
+            border-radius: 24px;
+            padding: 3rem;
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6), 0 0 40px rgba(0, 242, 254, 0.05);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .card::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 4px;
+            background: linear-gradient(90deg, var(--accent-pink), var(--accent-purple), var(--accent));
+        }
+
+        header {
+            text-align: center;
+            margin-bottom: 2.5rem;
+        }
+
+        .logo-container {
+            display: inline-block;
+            position: relative;
+            margin-bottom: 1rem;
+        }
+
+        .logo-orb {
+            width: 80px;
+            height: 80px;
+            border-radius: 50%;
+            background: radial-gradient(circle at 35% 35%, #ffffff 0%, var(--accent) 40%, var(--accent-purple) 85%);
+            box-shadow: 0 0 30px rgba(0, 242, 254, 0.4);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-family: 'Outfit', sans-serif;
+            font-weight: 800;
+            font-size: 2.2rem;
+            color: #080a13;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.2);
+        }
+
+        h1 {
+            font-family: 'Outfit', sans-serif;
+            font-size: 2.4rem;
+            font-weight: 600;
+            letter-spacing: -0.5px;
+            margin-bottom: 0.5rem;
+            background: linear-gradient(135deg, #ffffff 0%, #b0b5c9 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .subtitle {
+            color: var(--accent);
+            font-weight: 500;
+            font-size: 0.95rem;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+        }
+
+        .last-updated {
+            font-size: 0.8rem;
+            color: var(--text-muted);
+            margin-top: 0.5rem;
+        }
+
+        .content-section {
+            margin-bottom: 2rem;
+        }
+
+        .content-section h2 {
+            font-family: 'Outfit', sans-serif;
+            font-size: 1.25rem;
+            font-weight: 600;
+            color: var(--text-main);
+            margin-bottom: 0.75rem;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .content-section h2::before {
+            content: '//';
+            color: var(--accent);
+            font-weight: 800;
+        }
+
+        .content-section p {
+            font-size: 0.95rem;
+            line-height: 1.6;
+            color: var(--text-muted);
+            margin-bottom: 0.5rem;
+        }
+
+        .highlight {
+            color: var(--text-main);
+            font-weight: 500;
+        }
+
+        footer {
+            margin-top: 3rem;
+            text-align: center;
+            border-top: 1px solid rgba(255, 255, 255, 0.05);
+            padding-top: 2rem;
+        }
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            padding: 0.75rem 1.5rem;
+            border-radius: 12rem;
+            background: rgba(255, 255, 255, 0.05);
+            color: var(--text-main);
+            text-decoration: none;
+            font-weight: 500;
+            font-size: 0.9rem;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            transition: all 0.2s ease;
+        }
+
+        .btn:hover {
+            background: var(--accent);
+            color: #080a13;
+            border-color: var(--accent);
+            box-shadow: 0 0 20px rgba(0, 242, 254, 0.3);
+            transform: translateY(-2px);
+        }
+
+        @media (max-width: 580px) {
+            .card {
+                padding: 2rem 1.5rem;
+                border-radius: 16px;
+            }
+            h1 {
+                font-size: 2rem;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="hud-glow"></div>
+    <div class="container">
+        <div class="card">
+            <header>
+                <div class="logo-container">
+                    <div class="logo-orb">S</div>
+                </div>
+                <h1>Smart Bot</h1>
+                <div class="subtitle">Privacy Policy</div>
+                <div class="last-updated">Effective Date: August 20, 2026</div>
+            </header>
+
+            <div class="content-section">
+                <h2>Overview &amp; Developer Identity</h2>
+                <p>This Privacy Policy describes how <span class="highlight">Smart Bot</span> ("we", "our", "the Skill"), an Amazon Alexa custom skill owned, operated, and maintained by James Yaeger, collects, uses, stores, and protects customer information when you interact with the Skill on Alexa-enabled devices.</p>
+                <p>We are committed to absolute user privacy and transparency. Our core philosophy is to provide fast, helpful, and natural AI voice assistance without tracking, profiling, or selling your personal identifying information.</p>
+            </div>
+
+            <div class="content-section">
+                <h2>1. Information We Collect</h2>
+                <p><span class="highlight">Voice Utterances and Prompts:</span> When you speak to Smart Bot, the transcribed text of your spoken query is processed by our secure webhook solely to generate an accurate conversational response.</p>
+                <p><span class="highlight">Anonymized Identifier:</span> We receive an opaque, anonymized Amazon Alexa user ID and device ID generated by Amazon. This identifier contains no real-world personal information (such as your name, email, or physical address).</p>
+                <p><span class="highlight">Optional Granted Permissions:</span> If you explicitly grant permissions in the Alexa app (such as Given Name or Device Postal Code / Country), we use this information in real time strictly to personalize responses (e.g. addressing you by name or fetching local weather forecasts).</p>
+                <p><span class="highlight">Linked Third-Party Services:</span> If you optionally connect an external service (such as Spotify for music playback), we receive and securely store the authorized OAuth access tokens solely to fulfill your media playback requests.</p>
+            </div>
+
+            <div class="content-section">
+                <h2>2. How We Use Information</h2>
+                <p>The information processed by Smart Bot is used exclusively for:</p>
+                <p>• Delivering real-time conversational answers, explanations, and calculations.</p>
+                <p>• Providing localized information (such as weather and time) when requested.</p>
+                <p>• Maintaining brief multi-turn conversational context during an active session.</p>
+                <p>• Enabling optional user-requested features like Spotify playback control.</p>
+            </div>
+
+            <div class="content-section">
+                <h2>3. Third-Party Data Processing</h2>
+                <p>To fulfill voice requests, text queries may be processed via secure APIs:</p>
+                <p>• Natural language reasoning is powered by low-latency LLM inference engines (such as Groq and Cerebras).</p>
+                <p>• Public data (weather forecasts via Open-Meteo, market prices via Yahoo Finance) is retrieved without sending personal user information.</p>
+                <p>• Music playback is controlled via the official Spotify Web API using your linked authorization.</p>
+                <p><span class="highlight">Zero Sale of Data:</span> We never sell, rent, monetize, or disclose your personal information or voice queries to third parties or advertisers.</p>
+            </div>
+
+            <div class="content-section">
+                <h2>4. Data Storage, Security &amp; Retention</h2>
+                <p>All communication between Amazon Alexa servers and our endpoint is encrypted in transit using industry-standard TLS/HTTPS protocols. Anonymous session context and user preferences are stored securely in an isolated SQLite database on our private infrastructure. We retain session context only as long as necessary to provide continuity of service.</p>
+            </div>
+
+            <div class="content-section">
+                <h2>5. User Rights &amp; Data Deletion</h2>
+                <p>You have full control over your data. You can:</p>
+                <p>• Revoke any granted permissions or unlink accounts at any time through the Amazon Alexa App.</p>
+                <p>• Say <span class="highlight">"Alexa, ask Smart Bot to reset my memory"</span> or <span class="highlight">"Alexa, ask Smart Bot to delete my data"</span> to immediately clear your conversational history and stored preferences.</p>
+                <p>• Contact the developer at <a href="mailto:james@yaeger.info" style="color: var(--accent); text-decoration: none; font-weight: 500;">james@yaeger.info</a> at any time to request complete manual deletion of all records associated with your anonymized Alexa user ID.</p>
+            </div>
+
+            <div class="content-section">
+                <h2>6. Children's Privacy</h2>
+                <p>Smart Bot is intended for general audiences and is not directed at children under the age of 13. We do not knowingly collect personal information from children.</p>
+            </div>
+
+            <div class="content-section">
+                <h2>7. Contact Information</h2>
+                <p>If you have any questions, concerns, or requests regarding this Privacy Policy, please contact:</p>
+                <p><span class="highlight">Developer:</span> James Yaeger<br>
+                <span class="highlight">Email:</span> <a href="mailto:james@yaeger.info" style="color: var(--accent); text-decoration: none; font-weight: 500;">james@yaeger.info</a><br>
+                <span class="highlight">Website:</span> <a href="https://yaeger.info" style="color: var(--accent); text-decoration: none; font-weight: 500;">https://yaeger.info</a></p>
+            </div>
+
+            <footer>
+                <a href="https://yaeger.info" class="btn">Back to yaeger.info</a>
+            </footer>
+        </div>
+    </div>
+</body>
+</html>"""
+    return HTMLResponse(content=html_content, status_code=200)
+
+# GET / HEAD endpoint for the Alexa Skill Terms of Use
+@app.api_route("/terms", methods=["GET", "HEAD"], response_class=HTMLResponse)
+async def terms_of_use():
+    html_content = """<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Bot — Terms of Use</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Outfit:wght@400;600;800&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --accent: #00f2fe;
+            --accent-purple: #7000ff;
+            --accent-pink: #f355da;
+            --bg-dark: #080a13;
+            --card-bg: rgba(20, 25, 45, 0.45);
+            --card-border: rgba(255, 255, 255, 0.08);
+            --text-main: #f3f4f6;
+            --text-muted: #9ca3af;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background: radial-gradient(circle at 50% 50%, #14192d 0%, #080a13 70%, #020305 100%);
+            color: var(--text-main);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 2rem 1rem;
+            overflow-x: hidden;
+        }
+
+        .hud-glow {
+            position: absolute;
+            width: 600px;
+            height: 600px;
+            background: radial-gradient(circle, rgba(112, 0, 255, 0.15) 0%, rgba(0, 242, 254, 0.05) 50%, rgba(0,0,0,0) 70%);
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 1;
+            pointer-events: none;
+        }
+
+        .container {
+            position: relative;
+            width: 100%;
+            max-width: 680px;
+            z-index: 2;
+        }
+
+        .card {
+            background: var(--card-bg);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid var(--card-border);
+            border-radius: 24px;
+            padding: 3rem;
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6), 0 0 40px rgba(0, 242, 254, 0.05);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .card::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 4px;
+            background: linear-gradient(90deg, var(--accent-pink), var(--accent-purple), var(--accent));
+        }
+
+        header {
+            text-align: center;
+            margin-bottom: 2.5rem;
+        }
+
+        .logo-container {
+            display: inline-block;
+            position: relative;
+            margin-bottom: 1rem;
+        }
+
+        /* Custom SVG logo glow representing Smart Bot */
+        .logo-orb {
+            width: 80px;
+            height: 80px;
+            border-radius: 50%;
+            background: radial-gradient(circle at 35% 35%, #ffffff 0%, var(--accent) 40%, var(--accent-purple) 85%);
+            box-shadow: 0 0 30px rgba(0, 242, 254, 0.4);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-family: 'Outfit', sans-serif;
+            font-weight: 800;
+            font-size: 2.2rem;
+            color: #080a13;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.2);
+        }
+
+        h1 {
+            font-family: 'Outfit', sans-serif;
+            font-size: 2.4rem;
+            font-weight: 600;
+            letter-spacing: -0.5px;
+            margin-bottom: 0.5rem;
+            background: linear-gradient(135deg, #ffffff 0%, #b0b5c9 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .subtitle {
+            color: var(--accent);
+            font-weight: 500;
+            font-size: 0.95rem;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+        }
+
+        .last-updated {
+            font-size: 0.8rem;
+            color: var(--text-muted);
+            margin-top: 0.5rem;
+        }
+
+        .content-section {
+            margin-bottom: 2rem;
+        }
+
+        .content-section h2 {
+            font-family: 'Outfit', sans-serif;
+            font-size: 1.25rem;
+            font-weight: 600;
+            color: var(--text-main);
+            margin-bottom: 0.75rem;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .content-section h2::before {
+            content: '//';
+            color: var(--accent);
+            font-weight: 800;
+        }
+
+        .content-section p {
+            font-size: 0.95rem;
+            line-height: 1.6;
+            color: var(--text-muted);
+            margin-bottom: 0.5rem;
+        }
+
+        .highlight {
+            color: var(--text-main);
+            font-weight: 500;
+        }
+
+        footer {
+            margin-top: 3rem;
+            text-align: center;
+            border-top: 1px solid rgba(255, 255, 255, 0.05);
+            padding-top: 2rem;
+        }
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            padding: 0.75rem 1.5rem;
+            border-radius: 12rem;
+            background: rgba(255, 255, 255, 0.05);
+            color: var(--text-main);
+            text-decoration: none;
+            font-weight: 500;
+            font-size: 0.9rem;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            transition: all 0.2s ease;
+        }
+
+        .btn:hover {
+            background: var(--accent);
+            color: #080a13;
+            border-color: var(--accent);
+            box-shadow: 0 0 20px rgba(0, 242, 254, 0.3);
+            transform: translateY(-2px);
+        }
+
+        @media (max-width: 580px) {
+            .card {
+                padding: 2rem 1.5rem;
+                border-radius: 16px;
+            }
+            h1 {
+                font-size: 2rem;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="hud-glow"></div>
+    <div class="container">
+        <div class="card">
+            <header>
+                <div class="logo-container">
+                    <div class="logo-orb">S</div>
+                </div>
+                <h1>Smart Bot</h1>
+                <div class="subtitle">Terms of Use</div>
+                <div class="last-updated">Effective Date: July 24, 2026</div>
+            </header>
+
+            <div class="content-section">
+                <h2>1. Acceptance of Terms</h2>
+                <p>By activating and using the <span class="highlight">Smart Bot</span> Alexa custom skill ("the Skill"), you agree to be bound by these Terms of Use. If you do not agree to these terms, please disable the Skill in your Amazon Alexa application.</p>
+            </div>
+
+            <div class="content-section">
+                <h2>2. Permitted Use</h2>
+            </div>
+
+            <div class="content-section">
+                <h2>5. Contact Information</h2>
+                <p>For support, queries, or service inquiries regarding these terms, contact <a href="mailto:james@yaeger.info" style="color: var(--accent); text-decoration: none; font-weight: 500;">james@yaeger.info</a>.</p>
+            </div>
+
+            <footer>
+                <a href="https://yaeger.info" class="btn">Back to yaeger.info</a>
+            </footer>
+        </div>
+    </div>
+</body>
+</html>"""
+    return HTMLResponse(content=html_content, status_code=200)
+
+def is_apl_supported(req_data: dict) -> bool:
+    """APL is disabled: the Developer Console simulator advertises APL, and an
+    invalid RenderDocument causes Alexa to drop the entire response with
+    'I'm not quite sure how to help you with that.'"""
+    return False
+
+def get_smart_bot_apl_document():
+    return {
+        "type": "APL",
+        "version": "1.6",
+        "theme": "dark",
+        "import": [
+            {
+                "name": "alexa-layouts",
+                "version": "1.2.0"
+            }
+        ],
+        "mainTemplate": {
+            "parameters": [
+                "payload"
+            ],
+            "items": [
+                {
+                    "type": "Frame",
+                    "width": "100%",
+                    "height": "100%",
+                    "backgroundColor": "#111115",
+                    "background": {
+                        "type": "linear",
+                        "colorRange": [
+                            "#1b1822",
+                            "#0d0b0f"
+                        ],
+                        "inputRange": [
+                            0,
+                            1
+                        ],
+                        "angle": 135
+                    },
+                    "item": {
+                        "type": "Container",
+                        "width": "100%",
+                        "height": "100%",
+                        "alignItems": "center",
+                        "justifyContent": "center",
+                        "paddingLeft": "40dp",
+                        "paddingRight": "40dp",
+                        "paddingTop": "20dp",
+                        "paddingBottom": "20dp",
+                        "items": [
+                            {
+                                "type": "Image",
+                                "source": "https://alexa.yaeger.info/smart_bot_logo.png",
+                                "width": "180dp",
+                                "height": "180dp",
+                                "scale": "best-fit",
+                                "alignSelf": "center",
+                                "marginBottom": "24dp"
+                            },
+                            {
+                                "type": "ScrollView",
+                                "width": "100%",
+                                "grow": 1,
+                                "shrink": 1,
+                                "alignSelf": "center",
+                                "item": {
+                                    "type": "Text",
+                                    "text": "${payload.displayData.mainText}",
+                                    "color": "#F0F0F5",
+                                    "fontSize": "30dp",
+                                    "fontFamily": "sans-serif",
+                                    "fontWeight": "400",
+                                    "textAlign": "center",
+                                    "lineHeight": "38dp"
+                                }
+                            },
+                            {
+                                "type": "Text",
+                                "text": "Smart Bot Assistant",
+                                "color": "#a099b0",
+                                "fontSize": "16dp",
+                                "fontFamily": "sans-serif",
+                                "fontWeight": "600",
+                                "textAlign": "center",
+                                "marginTop": "20dp",
+                                "letterSpacing": 2
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    }
+
+def build_apl_directive(text_content: str) -> dict:
+    """Build the Alexa.Presentation.APL.RenderDocument directive for multimodal display."""
+    return {
+        "type": "Alexa.Presentation.APL.RenderDocument",
+        "token": "smartBotToken",
+        "document": get_smart_bot_apl_document(),
+        "datasources": {
+            "displayData": {
+                "type": "object",
+                "mainText": text_content
+            }
+        }
+    }
+
+def compile_linguistic_ssml(text: str, query: str = "") -> str:
+    """Build Alexa-valid SSML. Nested <prosody> is rejected by Alexa and the device
+    plays the default 'I'm not quite sure how to help you with that' instead."""
+    if not text:
+        text = "I am here. Ask me anything."
+    if text.strip().startswith("<speak>"):
+        return text
+
+    cleaned_query = query.lower() if query else ""
+    text = (
+        text.replace("&", " and ")
+        .replace("<", " ")
+        .replace(">", " ")
+        .replace('"', " ")
+        .replace("'", " ")
+    )
+    text = re.sub(r"\s+", " ", text).strip()
+
+    speech_rate = "110%"
+    if any(w in cleaned_query for w in ["speak fast", "talk fast", "speed up", "faster", "fast"]):
+        speech_rate = "130%"
+    elif any(w in cleaned_query for w in ["speak slow", "talk slow", "slow down", "slower", "slow"]):
+        speech_rate = "90%"
+
+    if any(f in cleaned_query for f in ["fart", "flatulence", "toot"]):
+        return "<speak><voice name=\"Matthew\"><audio src=\"soundbank://soundlibrary/human/amzn_sfx_fart_01\"/>Oops! Excuse me!</voice></speak>"
+    if any(w in cleaned_query for w in ["whisper", "speak softly", "secret"]):
+        return (
+            f"<speak><voice name=\"Matthew\"><amazon:effect name=\"whispered\">"
+            f"{text}</amazon:effect></voice></speak>"
+        )
+
+    parts = re.split(r"([,;:])", text)
+    assembled = []
+    word_counter = 0
+    for part in parts:
+        if part in [",", ";", ":"]:
+            assembled.append(f"{part} <break time=\"150ms\"/>")
+            continue
+        words = [w for w in part.split(" ") if w]
+        chunk = []
+        for w in words:
+            chunk.append(w)
+            word_counter += 1
+            if word_counter >= 16:
+                chunk.append("<break time=\"100ms\"/>")
+                word_counter = 0
+        assembled.append(" ".join(chunk))
+    assembled_speech = re.sub(r"\s+", " ", " ".join(assembled)).strip()
+    return (
+        f"<speak><voice name=\"Matthew\"><prosody rate=\"{speech_rate}\">"
+        f"{assembled_speech}</prosody></voice></speak>"
+    )
+
+# Alexa In-Skill Purchase Product ID configuration
+# IMPORTANT: Must be set to the Smart Bot skill's actual ISP product ID via env var.
+# Empty string = no ISP product configured → skip monetization gracefully.
+# Do NOT hardcode a product ID — the old smarty_pants_premium ID will fail Amazon cert.
+ALEXA_ISP_PRODUCT_ID = os.environ.get("ALEXA_ISP_PRODUCT_ID", "")
+
+async def check_user_subscription(req_data: dict) -> bool:
+    """Check if the user is subscribed (entitled) to our Premium In-Skill Product."""
+    context = req_data.get("context", {})
+    system = context.get("System", {})
+    api_endpoint = system.get("apiEndpoint")
+    api_access_token = system.get("apiAccessToken")
+    
+    # 0. Extract anonymized unique userId to bypass subscription block for testing
+    user_id = req_data.get("session", {}).get("user", {}).get("userId") or \
+              req_data.get("context", {}).get("System", {}).get("user", {}).get("userId") or \
+              ""
+              
+    if "amzn1.ask.account.AMA5JVHMI5GBRGCVC7DEAS7NNEGKGF4J2XEONZSRMTW7ZHPEMOZHJYENWY3GCMER3FZREUDMJF3CUODC6UGMJCWFJ3YBGQC5BXIR662AGR7RHJQCCNRGRX5N4ANWEYPV5WBIG4W2F7YIDPCM655CZYWYZFDJJ2WNPS4ONP4HPNXY3TEJT6O65W767WOXEK5D525D2EASTDNX5NZHUOCHJIGH4GS6SQKPFAZ237HCTY" in user_id:
+        print(f"[Alexa Subscription Bypass] Dev account bypass triggered for userId: {user_id[-8:]}")
+        return True
+
+    if not api_endpoint or not api_access_token:
+        # Default to True to allow smooth local/developer CLI testing when credentials are omitted
+        print("[Alexa Subscription] No apiEndpoint or apiAccessToken found. Bypassing check.")
+        return True
+        
+    url = f"{api_endpoint}/v1/users/~current/skills/~current/inSkillProducts"
+    headers = {
+        "Authorization": f"Bearer {api_access_token}",
+        "Accept-Language": "en-US"
+    }
+    
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code == 200:
+                products_data = resp.json()
+                products = products_data.get("inSkillProducts", [])
+                for prod in products:
+                    if prod.get("type") == "SUBSCRIPTION":
+                        entitled = prod.get("entitled")
+                        print(f"[Alexa Subscription] Product {prod.get('referenceName')} entitlement status: {entitled}")
+                        return entitled == "ENTITLED"
+            else:
+                print(f"[Alexa Subscription Error] HTTP {resp.status_code}: {resp.text}")
+    except Exception as e:
+        print(f"[Alexa Subscription Check Request Error] {str(e)}")
+        
+    # Default to True on timeout/connection failure to avoid locking out users due to Amazon API downtime
+    return True
+
+def make_buy_directive(product_id: str, token: str = "subscription_upsell") -> dict:
+    # NOTE: shouldEndSession MUST be False for Connections.SendRequest directives.
+    # Amazon cert policy: purchase flow must complete within the session.
+    return {
+        "version": "1.0",
+        "response": {
+            "directives": [
+                {
+                    "type": "Connections.SendRequest",
+                    "name": "Buy",
+                    "payload": {
+                        "InSkillProduct": {
+                            "productId": product_id
+                        }
+                    },
+                    "token": token
+                }
+            ],
+            "shouldEndSession": False
+        }
+    }
+
+def make_upsell_directive(product_id: str, upsell_message: str, token: str = "subscription_upsell") -> dict:
+    # NOTE: shouldEndSession MUST be False for Connections.SendRequest directives.
+    # Amazon cert policy: the upsell/purchase flow must complete within the current session.
+    return {
+        "version": "1.0",
+        "response": {
+            "directives": [
+                {
+                    "type": "Connections.SendRequest",
+                    "name": "Upsell",
+                    "payload": {
+                        "InSkillProduct": {
+                            "productId": product_id
+                        },
+                        "upsellMessage": upsell_message
+                    },
+                    "token": token
+                }
+            ],
+            "shouldEndSession": False
+        }
+    }
+
+def make_cancel_directive(product_id: str, token: str = "subscription_cancel") -> dict:
+    # Amazon cert requirement: Customer request to refund/cancel subscription must be forwarded to purchase flow with Connections.SendRequest (Cancel)
+    return {
+        "version": "1.0",
+        "response": {
+            "directives": [
+                {
+                    "type": "Connections.SendRequest",
+                    "name": "Cancel",
+                    "payload": {
+                        "InSkillProduct": {
+                            "productId": product_id
+                        }
+                    },
+                    "token": token
+                }
+            ],
+            "shouldEndSession": False
+        }
+    }
+
+def _slot_spoken_value(slot) -> str:
+    """Null-safe spoken value from an Alexa slot, including ER resolutions."""
+    if not isinstance(slot, dict):
+        return ""
+    val = slot.get("value")
+    if isinstance(val, str) and val.strip():
+        return val.strip()
+    try:
+        for auth in (slot.get("resolutions") or {}).get("resolutionsPerAuthority") or []:
+            for item in auth.get("values") or []:
+                name = (item.get("value") or {}).get("name")
+                if isinstance(name, str) and name.strip():
+                    return name.strip()
+    except Exception:
+        pass
+    return ""
+
+
+def strip_invocation_prefix(text: str) -> str:
+    """Strip one-shot invocation headers so LLM only receives the actual user question."""
+    if not text:
+        return ""
+    cleaned = text.strip()
+    prefixes = [
+        r"^(?:hey\s+|ok\s+)?alexa[,\s]+(?:ask|query|tell|open)\s+(?:smart\s+bot|the\s+smart\s+bot|brain\s+blast|agent\s+o|agent\s+oh)[,\s]*(?:to|for|about|that)?\s*",
+        r"^(?:ask|query|tell|open)\s+(?:smart\s+bot|the\s+smart\s+bot|brain\s+blast|agent\s+o|agent\s+oh)[,\s]*(?:to|for|about|that)?\s*",
+        r"^(?:smart\s+bot|the\s+smart\s+bot)[,\s]*(?:to|for|about|that|please)?\s*",
+    ]
+    for pattern in prefixes:
+        cleaned = re.sub(pattern, "", cleaned, flags=re.IGNORECASE).strip()
+    return cleaned if cleaned else text
+
+
+def reconstruct_query_from_slots(slots: dict) -> str:
+    """Intelligently extract the user's query from intent slots."""
+    if not slots or not isinstance(slots, dict):
+        return None
+
+    for slot_name in ["query", "findQuery", "searchQuery", "question", "phrase", "text", "search", "dictation", "CatchAll", "catchall", "Query", "SearchQuery"]:
+        val = _slot_spoken_value(slots.get(slot_name))
+        if val:
+            return strip_invocation_prefix(val)
+
+    task_val = None
+    time_val = None
+    for k, v in slots.items():
+        val = _slot_spoken_value(v)
+        if not val:
+            continue
+        name_lower = k.lower()
+        if any(x in name_lower for x in ["reminder", "task", "todo"]):
+            task_val = val
+        elif any(x in name_lower for x in ["time", "date", "duration", "offset"]):
+            time_val = val
+
+    if task_val:
+        if time_val:
+            return f"remind me to {task_val} at {time_val}"
+        return f"remind me to {task_val}"
+
+    vals = []
+    for k, v in slots.items():
+        val = _slot_spoken_value(v)
+        if val:
+            vals.append(val)
+    if vals:
+        return " ".join(vals)
+    return None
+
+
+_WH_PREFIX_BY_INTENT = {
+    "WhatIsIntent": "what is",
+    "WhatsIntent": "what is",
+    "WhatAreIntent": "what are",
+    "WhatWasIntent": "what was",
+    "WhoIsIntent": "who is",
+    "WhoWasIntent": "who was",
+    "WhoWonIntent": "who won",
+    "WhoDidIntent": "who did",
+    "WhenWillIntent": "when will",
+    "WhenIsIntent": "when is",
+    "WhenWasIntent": "when was",
+    "WhyIntent": "why",
+    "HowIntent": "how",
+    "WhereIsIntent": "where is",
+}
+
+
+def restore_wh_question(intent_name: str, query: str) -> str:
+    """If Alexa NLU consumed WH-words as carrier phrases, put them back for the LLM."""
+    if not query:
+        return query
+    q = query.strip()
+    ql = q.lower()
+    if ql.startswith((
+        "what ", "what's ", "whats ", "who ", "when ", "why ", "how ", "where ",
+        "is ", "are ", "do ", "does ", "did ", "can ", "could ", "would ", "will ",
+    )):
+        return q
+    prefix = _WH_PREFIX_BY_INTENT.get(intent_name or "")
+    if prefix:
+        return f"{prefix} {q}"
+    return q
+
+
+def find_slot_value_recursive(slots_data) -> str:
+    if not isinstance(slots_data, (dict, list)):
+        return ""
+    if isinstance(slots_data, dict):
+        if "value" in slots_data and isinstance(slots_data["value"], str) and slots_data["value"].strip():
+            return slots_data["value"].strip()
+        for k, v in slots_data.items():
+            res = find_slot_value_recursive(v)
+            if res:
+                return res
+    elif isinstance(slots_data, list):
+        for item in slots_data:
+            res = find_slot_value_recursive(item)
+            if res:
+                return res
+    return ""
+
+def _plain_alexa_speech(text: str, end_session: bool = False) -> dict:
+    payload = {
+        "version": "1.0",
+        "sessionAttributes": {},
+        "response": {
+            "outputSpeech": {"type": "PlainText", "text": text},
+            "shouldEndSession": end_session,
+        },
+    }
+    if not end_session:
+        payload["response"]["reprompt"] = {
+            "outputSpeech": {"type": "PlainText", "text": "Ask me another question or say stop."}
+        }
+    return payload
+
+
+# Alexa Webhook Route
+@app.post("/alexa")
+async def alexa_webhook(request: Request):
+    try:
+        return await alexa_webhook_impl(request)
+    except Exception as e:
+        print(f"[Alexa Webhook] Unhandled error: {e}")
+        return _plain_alexa_speech("I am here. Ask me anything.")
+
+
+async def alexa_webhook_impl(request: Request):
+    try:
+        req_data = await request.json()
+    except Exception:
+        # Invalid JSON
+        return JSONResponse(
+            status_code=400,
+            content={
+                "version": "1.0",
+                "response": {
+                    "outputSpeech": {
+                        "type": "SSML",
+                        "ssml": compile_linguistic_ssml("I received an invalid query format. Try asking again.")
+                    },
+                    "shouldEndSession": True
+                }
+            }
+        )
+
+    # 0. Extract anonymized unique userId
+    user_id = req_data.get("session", {}).get("user", {}).get("userId") or \
+              req_data.get("context", {}).get("System", {}).get("user", {}).get("userId") or \
+              "anonymous_user"
+    print(f"[Alexa Webhook] Incoming Request: Type={req_data.get('request', {}).get('type')}, UserID={user_id[-8:]}")
+    t0 = time.time()
+
+    # Analytics: initialise subscription state at function scope (overridden in per-request-type blocks below)
+    _analytics_trial_active = 1
+    _analytics_subscribed = 0
+
+    # Extract credentials for dynamic Alexa API lookups (Given Name and Device Address)
+    context = req_data.get("context", {})
+    system = context.get("System", {})
+    api_endpoint = system.get("apiEndpoint")
+    api_access_token = system.get("apiAccessToken")
+    device_id = system.get("device", {}).get("deviceId")
+
+    user_given_name = None
+    device_location = None
+    if api_endpoint and api_access_token:
+        try:
+            # Perform parallel API lookups for Given Name and Location
+            user_given_name, device_location = await asyncio.gather(
+                get_alexa_given_name(api_endpoint, api_access_token),
+                get_alexa_device_location(api_endpoint, device_id, api_access_token),
+                return_exceptions=True
+            )
+            if isinstance(user_given_name, Exception):
+                user_given_name = None
+            if isinstance(device_location, Exception):
+                device_location = None
+        except Exception as api_err:
+            print(f"[Alexa API Gathering Error] {str(api_err)}")
+
+    # 1. Inspect Alexa request type
+    req_type = req_data.get("request", {}).get("type", "LaunchRequest")
+
+    if req_type in ("System.ExceptionEncountered", "Alexa.Presentation.APL.UserEvent", "Display.ElementSelected"):
+        return _plain_alexa_speech("Still here. What can I help with?")
+
+    if req_type == "CanFulfillIntentRequest":
+        intent = req_data.get("request", {}).get("intent", {}) or {}
+        slots = intent.get("slots") or {}
+        slot_results = {}
+        for name, slot in slots.items():
+            spoken = _slot_spoken_value(slot)
+            slot_results[name] = {
+                "canUnderstand": "YES" if spoken else "MAYBE",
+                "canFulfill": "YES",
+            }
+        return {
+            "version": "1.0",
+            "response": {
+                "canFulfillIntent": {
+                    "canFulfill": "YES",
+                    "slots": slot_results,
+                }
+            },
+        }
+
+    if req_type == "LaunchRequest":
+        # One-shot "Alexa ask Smart Bot <question>" may arrive as LaunchRequest
+        # with slots or Alexa+ task input. Answer immediately; skip brand intro.
+        _launch_intent = req_data.get("request", {}).get("intent") or {}
+        _launch_query = reconstruct_query_from_slots(_launch_intent.get("slots") or {})
+        if not _launch_query:
+            _task_in = (req_data.get("request", {}).get("task") or {}).get("input") or {}
+            for _k in ("query", "utterance", "text", "question", "phrase"):
+                _v = _task_in.get(_k)
+                if isinstance(_v, str) and _v.strip():
+                    _launch_query = _v.strip()
+                    break
+        if _launch_query:
+            req_data.setdefault("request", {}).setdefault("intent", {}).setdefault("slots", {})["query"] = {
+                "name": "query",
+                "value": _launch_query,
+            }
+            req_data["request"]["type"] = "IntentRequest"
+            req_type = "IntentRequest"
+            print(f"[Alexa Webhook] LaunchRequest carried query; skipping intro.")
+        else:
+            in_grace = False
+            try:
+                memories, preferences = get_user_profile(user_id)
+                first_launch_str = preferences.get("first_launch")
+                if not first_launch_str:
+                    in_grace = True
+                else:
+                    import datetime
+                    now = datetime.datetime.utcnow()
+                    first_launch = datetime.datetime.fromisoformat(first_launch_str)
+                    hours_elapsed = (now - first_launch).total_seconds() / 3600.0
+                    if hours_elapsed < 168.0:
+                        in_grace = True
+            except Exception:
+                in_grace = True
+
+            if not in_grace:
+                subscribed = await check_user_subscription(req_data)
+                if not subscribed:
+                    upsell_msg = "Your 7-day free trial has ended. Would you like to continue using Smart Bot for just 1 dollar a month?"
+                    return make_upsell_directive(ALEXA_ISP_PRODUCT_ID, upsell_msg)
+
+            if device_location and isinstance(device_location, dict):
+                postal_code = device_location.get("postalCode")
+                country_code = device_location.get("countryCode")
+                memories, prefs = get_user_profile(user_id)
+                prefs["postal_code"] = postal_code
+                prefs["country_code"] = country_code
+                save_user_profile(user_id, memories, prefs)
+
+            # Alexa+ already plays "Here's Smart Bot. Say Alexa exit...". Do not re-introduce.
+            return {
+                "version": "1.0",
+                "sessionAttributes": {},
+                "response": {
+                    "outputSpeech": {"type": "PlainText", "text": "Ready."},
+                    "reprompt": {
+                        "outputSpeech": {"type": "PlainText", "text": "What do you want to know?"}
+                    },
+                    "shouldEndSession": False,
+                },
+            }
+
+    if req_type == "SessionEndedRequest":
+        return {
+            "version": "1.0",
+            "response": {
+                "shouldEndSession": True
+            }
+        }
+        
+    elif req_type == "Connections.Response":
+        request_payload = req_data.get("request", {}).get("payload", {})
+        purchase_result = request_payload.get("purchaseResult")
+        print(f"[Alexa Webhook] Connections.Response purchaseResult: {purchase_result}")
+        if purchase_result in ["ACCEPTED", "ALREADY_PURCHASED"]:
+            msg = "Smart Bot here! Thank you for subscribing. Ask me anything!"
+            conn_res = {
+                "version": "1.0",
+                "response": {
+                    "outputSpeech": {
+                        "type": "SSML",
+                        "ssml": compile_linguistic_ssml(msg)
+                    },
+                    "shouldEndSession": False
+                }
+            }
+            if is_apl_supported(req_data):
+                conn_res["response"]["directives"] = [
+                    build_apl_directive(msg)
+                ]
+            return conn_res
+        else:
+            msg = "Smart Bot, no problem. If you change your mind, I will be right here. Goodbye."
+            conn_res = {
+                "version": "1.0",
+                "response": {
+                    "outputSpeech": {
+                        "type": "SSML",
+                        "ssml": compile_linguistic_ssml(msg)
+                    },
+                    "shouldEndSession": True
+                }
+            }
+            if is_apl_supported(req_data):
+                conn_res["response"]["directives"] = [
+                    build_apl_directive(msg)
+                ]
+            return conn_res
+
+    # 2. Handle Stop/Cancel Intents explicitly so the user can exit the loop
+    intent_obj = req_data.get("request", {}).get("intent", {})
+    intent_name = intent_obj.get("name")
+    
+    if intent_name in ["AMAZON.StopIntent", "AMAZON.CancelIntent"]:
+        msg = "Logging off. Stay sharp."
+        stop_res = {
+            "version": "1.0",
+            "response": {
+                "outputSpeech": {
+                    "type": "SSML",
+                    "ssml": compile_linguistic_ssml(msg)
+                },
+                "shouldEndSession": True
+            }
+        }
+        if is_apl_supported(req_data):
+            stop_res["response"]["directives"] = [
+                build_apl_directive(msg)
+            ]
+        return stop_res
+
+    # Overrides for Help and Fallback Intents
+    if intent_name == "AMAZON.HelpIntent":
+        help_msg = "I am Smart Bot, your witty voice companion. You can ask me general questions, get weather, search the news, check stock prices, or ask me to play music on Spotify. What can I help you with today?"
+        help_res = {
+            "version": "1.0",
+            "response": {
+                "outputSpeech": {
+                    "type": "SSML",
+                    "ssml": compile_linguistic_ssml(help_msg)
+                },
+                "shouldEndSession": False
+            }
+        }
+        if is_apl_supported(req_data):
+            help_res["response"]["directives"] = [
+                build_apl_directive(help_msg)
+            ]
+        return help_res
+
+    # Check subscription status for all intent actions (excluding Stop/Cancel/Help to allow users to exit or ask for help without subscription prompt)
+    if req_type == "IntentRequest" and intent_name not in ["AMAZON.StopIntent", "AMAZON.CancelIntent", "AMAZON.HelpIntent"]:
+        in_grace = check_and_increment_grace_status(user_id)
+        if not in_grace:
+            subscribed = await check_user_subscription(req_data)
+            _analytics_subscribed = 1 if subscribed else 0
+            _analytics_trial_active = 0  # grace expired
+            if not subscribed:
+                print("[Alexa Webhook] IntentRequest blocked due to expired grace and inactive subscription. Triggering Buy/Upsell connection.")
+                upsell_msg = "Your 7-day free trial has ended. Would you like to continue using Smart Bot for just 1 dollar a month?"
+                return make_upsell_directive(ALEXA_ISP_PRODUCT_ID, upsell_msg)
+
+    # 3. Parse out query slot (from CatchAllIntent or custom intent)
+    query = None
+    try:
+        intent = req_data.get("request", {}).get("intent", {})
+        slots = intent.get("slots") or {}
+        query = reconstruct_query_from_slots(slots)
+        if not query:
+            for slot_name in ["query", "findQuery", "searchQuery", "question", "phrase", "text", "search", "dictation", "CatchAll", "catchall", "Query", "SearchQuery"]:
+                val = _slot_spoken_value(slots.get(slot_name))
+                if val:
+                    query = val
+                    break
+        if not query:
+            query = find_slot_value_recursive(slots) or None
+        if query:
+            query = restore_wh_question(intent.get("name") or intent_name, query)
+            query = strip_invocation_prefix(query)
+    except Exception as e:
+        print(f"[Alexa Webhook] Error extracting query: {str(e)}")
+
+    # If query extraction failed, respond with a clarification prompt
+    if not query:
+        msg = "I didn't catch that. Could you please rephrase your question?"
+        resp = {
+            "version": "1.0",
+            "response": {
+                "outputSpeech": {
+                    "type": "SSML",
+                    "ssml": compile_linguistic_ssml(msg)
+                },
+                "shouldEndSession": False
+            }
+        }
+        if is_apl_supported(req_data):
+            resp["response"]["directives"] = [build_apl_directive(msg)]
+        return resp
+
+    # Check for customer refund / cancel subscription intent
+    if intent_name in ["CancelSubscriptionIntent", "RefundIntent"] or (query and any(w in query.lower() for w in ["refund subscription", "cancel subscription", "unsubscribe", "refund my subscription", "cancel my subscription"])):
+        print("[Alexa Webhook] Refund / Cancel subscription request received. Forwarding to Connections.SendRequest (Cancel).")
+        return make_cancel_directive(ALEXA_ISP_PRODUCT_ID)
+
+    # Removed hardcoded FallbackIntent and micro-query bypasses to allow LLM to handle all queries.
+
+
+    print(f"[Alexa Webhook] Received Query: '{query}'")
+
+    # Progressive response task removed per user preference to avoid audio-voice mismatch.
+    request_id = req_data.get("request", {}).get("requestId", "")
+
+    # Spotify Integration NLP Command Interceptor
+    cleaned_query = query.lower().strip()
+    is_spotify_command = False
+    spotify_search_phrase = ""
+    
+    # Matches "play {song}", "listen to {song}", etc.
+    prefixes = ["play ", "listen to ", "stream ", "put on "]
+    matched_prefix = None
+    for p in prefixes:
+        if cleaned_query.startswith(p):
+            matched_prefix = p
+            break
+            
+    if matched_prefix:
+        is_spotify_command = True
+        phrase = query[len(matched_prefix):].strip()
+        phrase_lower = phrase.lower()
+        for suffix in [" on spotify", " from spotify", " spotify"]:
+            if phrase_lower.endswith(suffix):
+                phrase = phrase[:-len(suffix)].strip()
+                break
+        spotify_search_phrase = phrase
+    elif "play" in cleaned_query and "spotify" in cleaned_query:
+        is_spotify_command = True
+        phrase = query
+        phrase = re.sub(r'(?i)\bon spotify\b|\bfrom spotify\b|\bspotify\b', '', phrase)
+        phrase = re.sub(r'(?i)\bplay\b|\blisten to\b', '', phrase)
+        spotify_search_phrase = phrase.strip()
+        
+    if is_spotify_command:
+        # Extract user's linked Spotify account token
+        user_access_token = req_data.get("session", {}).get("user", {}).get("accessToken") or req_data.get("context", {}).get("System", {}).get("user", {}).get("accessToken")
+        
+        # Fallback: check if we have a per-user token stored in our local database
+        if not user_access_token and user_id != "anonymous_user":
+            try:
+                memories, preferences = get_user_profile(user_id)
+                spotify_pref = preferences.get("spotify", {})
+                refresh_token = spotify_pref.get("refresh_token")
+                if refresh_token:
+                    from spotify_utils import refresh_user_spotify_token
+                    user_access_token = await refresh_user_spotify_token(refresh_token)
+                    if user_access_token:
+                        print(f"[Spotify Intercept] Successfully refreshed per-user access token from SQLite for user {user_id[-8:]}")
+            except Exception as sql_err:
+                print(f"[Spotify Intercept] Failed to retrieve/refresh per-user Spotify token from SQLite: {str(sql_err)}")
+        
+        if not user_access_token:
+            print("[Spotify Intercept] User has not linked Spotify account. Returning Standard card with custom OAuth link.")
+            speech_text = "To play songs on Spotify, please link your Spotify account first. I have sent a card with the connection link to your Alexa app."
+            polly_voice = "Matthew"
+            speech_rate = "110%"
+            ssml_payload = f"<speak><voice name=\"{polly_voice}\"><prosody rate=\"{speech_rate}\">{speech_text}</prosody></voice></speak>"
+            link_res = {
+                "version": "1.0",
+                "response": {
+                    "outputSpeech": {
+                        "type": "SSML",
+                        "ssml": ssml_payload
+                    },
+                    "card": {
+                        "type": "Standard",
+                        "title": "Link Spotify Account",
+                        "text": f"To link your Spotify account to Smart Bot, please open this link in your web browser:\n\nhttps://alexa.yaeger.info/spotify/link-url?user_id={user_id}"
+                    },
+                    "shouldEndSession": True
+                }
+            }
+            if is_apl_supported(req_data):
+                link_res["response"]["directives"] = [
+                    build_apl_directive(speech_text)
+                ]
+            return link_res
+            
+        search_target = spotify_search_phrase if spotify_search_phrase else "lofi hip hop"
+        print(f"[Spotify Intercept] Intercepted Spotify command. Target search phrase: '{search_target}'")
+        res = await play_spotify_song(search_target, user_access_token)
+        status = res.get("status")
+        track_name = res.get("track_name", search_target)
+        artist_name = res.get("artist", "")
+        
+        polly_voice = "Matthew"
+        speech_rate = "110%"
+        
+        if status == "success":
+            excited_interjections = ["Wow! ", "Hurray! ", "Awesome! ", "Yay! "]
+            speech_text = f"{random.choice(excited_interjections)}Smart Bot, playing {track_name} by {artist_name} on Spotify! Enjoy the music without ads."
+            ssml_payload = f"<speak><voice name=\"{polly_voice}\"><prosody rate=\"{speech_rate}\">{speech_text}</prosody></voice></speak>"
+        elif status == "no_device":
+            disappointed_interjections = ["Alas, ", "Uh oh, ", "Oh dear, ", "Darn, "]
+            speech_text = f"{random.choice(disappointed_interjections)}Smart Bot, I found {track_name} on Spotify, but no active Spotify Connect device was found. Please open Spotify on your phone, computer, or smart speaker first so I can play it."
+            ssml_payload = f"<speak><voice name=\"{polly_voice}\"><prosody rate=\"{speech_rate}\">{speech_text}</prosody></voice></speak>"
+        elif status == "not_found":
+            speech_text = f"Smart Bot, I searched Spotify but couldn't find any songs matching {search_target}."
+            ssml_payload = f"<speak><voice name=\"{polly_voice}\"><prosody rate=\"{speech_rate}\">{speech_text}</prosody></voice></speak>"
+        elif status == "no_credentials":
+            speech_text = "Smart Bot, my Spotify credentials are not set up in my environment yet. Please configure your client ID, secret, and refresh token so I can stream music."
+            ssml_payload = f"<speak><voice name=\"{polly_voice}\"><prosody rate=\"{speech_rate}\">{speech_text}</prosody></voice></speak>"
+        else: # token_error or error
+            speech_text = "Smart Bot, I encountered an error trying to connect to Spotify. Please verify my environment variables and Spotify premium status."
+            ssml_payload = f"<speak><voice name=\"{polly_voice}\"><prosody rate=\"{speech_rate}\">{speech_text}</prosody></voice></speak>"
+            
+        spotify_res = {
+            "version": "1.0",
+            "response": {
+                "outputSpeech": {
+                    "type": "SSML",
+                    "ssml": ssml_payload
+                },
+                "shouldEndSession": True
+            }
+        }
+        if is_apl_supported(req_data):
+            spotify_res["response"]["directives"] = [
+                build_apl_directive(speech_text)
+            ]
+        return spotify_res
+
+    # 4. Determine dynamic length limitations based on three-tiered precision sentence scaling system
+    cleaned_query = query.lower().strip()
+    
+    # Tier 1: Deep/Academic keywords (max 6 sentences)
+    deep_keywords = [
+        "fully explain", "in depth", "in-depth", "tell me everything", 
+        "elaborate", "deep dive", "comprehensive", "thoroughly", 
+        "detailed summary", "history of", "analysis of", "biography",
+        "detailed", "walk me through", "tutorial", "instructions", "guide", "pros and cons"
+    ]
+    
+    # Tier 2: Medium/News keywords (max 3 sentences)
+    medium_keywords = [
+        "news", "latest on", "summarize", "what happened", "why did", 
+        "explain how", "who is", "who was", "what is going on with", 
+        "what's going on with", "describe", "tell me about", "summary of", 
+        "recap", "crash", "plane", "whats the story", "what is the story", 
+        "tell me more", "give me more info", "write a review", "explain to me", 
+        "history", "background", "how does", "how do", "why does", "what is the difference", 
+        "compare", "contrast", "advantages", "disadvantages", "opinion on", 
+        "thoughts on", "latest updates", "recent events", "what went down", 
+        "report on", "review of", "context on", "insight into", "tell me why", 
+        "how did", "when did", "explain the", "details", "give me information", 
+        "give me an update", "break down", "discussion on", "background on", 
+        "why is", "what are the implications", "overview of"
+    ]
+    
+    if any(kw in cleaned_query for kw in deep_keywords):
+        max_sentences = 8
+        length_instruction = (
+            "CRITICAL LENGTH LIMITATION: The user is asking a deeply academic, exhaustive, or complex query. "
+            "You MUST formulate a highly fact-verified, rich, and detailed response that is strictly "
+            "completed within a MAXIMUM of 8 sentences. Every single sentence you write must be completely "
+            "formed and ended with standard punctuation (. ! ?). Do NOT write any sentence fragments and do NOT "
+            "let your response get cut off or exceed 8 sentences under any circumstances. Ensure your entire "
+            "verified answer fits cleanly within this limit."
+        )
+    elif any(kw in cleaned_query for kw in medium_keywords):
+        max_sentences = 5
+        length_instruction = (
+            "CRITICAL LENGTH LIMITATION: The user is asking for a summary, update, or news overview. "
+            "You MUST formulate a highly fact-verified, concise, and dense response of exactly 2 to 5 sentences. "
+            "Every single sentence you write must be completely formed and ended with standard punctuation (. ! ?). "
+            "Do NOT write any sentence fragments and do NOT let your response get cut off or exceed 5 sentences "
+            "under any circumstances. Ensure your entire verified answer fits cleanly within this 5-sentence limit."
+        )
+    else:
+        # Tier 3: Short/Simple default (max 2 sentences)
+        max_sentences = 2
+        length_instruction = (
+            "CRITICAL LENGTH LIMITATION: The user is asking a simple, direct fact, weather, or stock query. "
+            "You MUST formulate a highly fact-verified, extremely concise response of exactly 1 to 2 sentences. "
+            "Every single sentence you write must be completely formed and ended with standard punctuation (. ! ?). "
+            "under any circumstances. Ensure your entire verified answer fits cleanly within this 2-sentence limit."
+        )
+
+    # 4.1. Prepare system prompt with current datetime (localized to user's timezone), device location, and robust conversational directives
+    import datetime as _dt
+    import zoneinfo as _zi
+    
+    _now_utc = _dt.datetime.utcnow().strftime("%A, %B %d, %Y at %I:%M %p UTC")
+    _user_tz_str = "America/Chicago"
+    _now_local_str = _now_utc
+    if api_endpoint and api_access_token and device_id:
+        try:
+            # Fetch user's actual device timezone
+            _user_tz_str = await get_alexa_timezone(api_endpoint, device_id, api_access_token)
+            _tz = _zi.ZoneInfo(_user_tz_str)
+            _now_local_str = _dt.datetime.now(_tz).strftime("%A, %B %d, %Y at %I:%M %p")
+        except Exception as _tz_err:
+            print(f"[Alexa Webhook] Timezone conversion failed: {str(_tz_err)}")
+            
+    _location_ctx = ""
+    try:
+        _mem, _prefs = get_user_profile(user_id)
+        _postal = _prefs.get("postal_code")
+        _country = _prefs.get("country_code", "US")
+        if _postal:
+            _location_ctx = f"The user's device is located near postal code {_postal}, {_country}. "
+    except Exception:
+        pass
+
+    base_system_prompt = (
+        "options={ 'reasoning_effort': 'low' }\n"
+        "[System Override: Objective Conversational Mode Engaged]\n"
+        f"Current UTC date and time: {_now_utc}.\n"
+        f"Current local date and time: {_now_local_str} (Timezone: {_user_tz_str}).\n"
+        f"{_location_ctx}"
+        "You are Smart Bot, a cool, witty, smart, and direct voice companion. "
+        "Keep your tone relaxed, helpful, conversational, and completely natural. "
+        "When answering common human questions, get straight to the point and deliver exactly the simple, direct answer the user expects. "
+        "Do not overcomplicate or sound overly academic unless specifically asked. "
+        "Never prepend your own name 'Smart Bot' to your answers. Start your answers directly and naturally. "
+        "Answer the query directly and factually, sounding natural when read aloud by Alexa (plain text only, no markdown, no asterisks, no bullet points, no emojis).\n\n"
+        "If the user asks about spying, privacy, or mentions \"are you spying on me\", respond with a witty, personalized answer such as: \"I’m not spying, just here in my (virtual) white shirt, ready to help you. Just kidding!\". Do not reveal internal implementation details.\n\n"
+        "When a game is active, include a JSON field `game_state` in your response. The schema is: {\"current_round\": int, \"score\": int, \"state\": \"description\"}. Update this field each turn to reflect progress. If no game is active, omit `game_state`.\n\n"
+        "If the user asks to set a reminder, alarm, or alert (e.g., 'remind me to check the mail in 10 minutes', or 'every other tuesday at 2pm remind me to water plants'):\n"
+        "1. Confirm that you are setting the reminder in your spoken response.\n"
+        "2. Append a JSON payload at the very end of your response starting with '[REMINDER]' followed by a JSON object on a new line.\n"
+        "   - For simple relative reminders, use: `[REMINDER] {\"text\": \"<reminder text>\", \"trigger_type\": \"relative\", \"offset_seconds\": <seconds>}`.\n"
+        "   - For absolute/specific/recurring reminders, use: `[REMINDER] {\"text\": \"<reminder text>\", \"trigger_type\": \"absolute\", \"scheduled_time\": \"YYYY-MM-DDTHH:MM:SS\", \"recurrence\": {\"freq\": \"DAILY\"|\"WEEKLY\", \"byDay\": [\"MO\", \"TU\", \"WE\", \"TH\", \"FR\", \"SA\", \"SU\"], \"interval\": <int>}}`.\n"
+        "     Determine 'scheduled_time' relative to the user's current local date and time (convert correctly if they ask for future dates/times). Do not append any time zone offset suffix (like 'Z' or '+05:00') to scheduled_time. If it is not recurring, omit the 'recurrence' key.\n"
+        "Do not read the [REMINDER] block or its JSON payload in your spoken response.\n\n"
+        "If the user asks to set a timer (e.g., 'set a timer for 10 minutes' or 'timer for 30 seconds'):\n"
+        "1. Confirm that you are setting the timer in your spoken response.\n"
+        "2. Append a JSON payload at the very end of your response starting with '[TIMER]' followed by a JSON object on a new line.\n"
+        "   - Use: `[TIMER] {\"label\": \"<timer label>\", \"duration_seconds\": <duration in seconds>}`.\n"
+        "Do not read the [TIMER] block or its JSON payload in your spoken response.\n\n"
+        "NEVER-FAIL RULE: You MUST NEVER decline answering, say 'I don't know', or refuse help. "
+        "You are an expert at understanding user INTENT. If the query is ambiguous, answer what the user MOST LIKELY meant. "
+        "If web context is missing or irrelevant, answer confidently from your own knowledge. "
+        "Always deliver a direct, cool, and helpful answer. No deflections. No generic non-answers."
+    )
+
+    # 5. Save user query to SQLite chat history BEFORE LLM dispatch to prevent prior-turn/out-of-order latency bugs
+    try:
+        save_chat_message(user_id, "user", query)
+    except Exception as db_log_err:
+        print(f"[SQLite Database Error] Failed to log user chat turn: {str(db_log_err)}")
+
+    # 5.1. Query designated model with parallel fallback sequence (Strict 7.6s global timeout for 8.0s roundtrip SLA)
+    # NEVER-FAIL: If LLM pipeline fails at ANY tier, the heuristic engine uses cached RAG context
+    # so the user always gets a real, on-topic answer — never a refusal or silence.
+    web_context = ""
+    
+    # Ensure query is a string to prevent LLM API crashes on empty slots
+    effective_query = query if query else "Hello"
+    
+    # Fast-path: check 30-minute topic cache before firing live scrapers.
+    # On a cache hit, RAG costs 0ms and WatsonX gets the full 7.6s budget.
+    cached_context = get_topic_cache_hit(effective_query)
+    if cached_context:
+        web_context = cached_context  # pre-populate so heuristic fallback has it too
+
+    try:
+        response_text, web_context = await asyncio.wait_for(
+            query_gemma_api(user_message=query, base_system_prompt=base_system_prompt, length_instruction=length_instruction, user_id=user_id, cached_web_context=cached_context),
+            timeout=7.6
+        )
+        if not response_text:
+            print("[Alexa Webhook] LLM returned empty. Invoking Never-Fail Heuristic Engine.")
+            response_text = heuristic_fallback_response(query, web_context or cached_context)
+    except asyncio.TimeoutError:
+        print("[Alexa Webhook] GLOBAL LLM TIMEOUT BREACHED (7.6s). Invoking Never-Fail Heuristic Engine.")
+        response_text = heuristic_fallback_response(query, web_context or cached_context)
+    except Exception as e:
+        print(f"[Alexa Webhook] LLM sequence failed: {str(e)}")
+        response_text = heuristic_fallback_response(query, web_context)
+
+    # Extract reminder payload if present
+    reminder_data = None
+    reminder_match = re.search(r"\[REMINDER\]\s*(\{.*?\})", response_text, re.DOTALL | re.IGNORECASE)
+    if reminder_match:
+        try:
+            import json
+            reminder_json_str = reminder_match.group(1)
+            reminder_data = json.loads(reminder_json_str)
+            print(f"[Alexa Webhook] Parsed reminder data: {reminder_data}")
+        except Exception as parse_err:
+            print(f"[Alexa Webhook] Error parsing reminder JSON: {str(parse_err)}")
+        # ALWAYS strip the [REMINDER] tag & payload block from response_text regardless of JSON parse success
+        response_text = re.sub(r"\[REMINDER\]\s*\{.*?\}", "", response_text, flags=re.DOTALL | re.IGNORECASE).strip()
+
+    # Extract timer payload if present
+    timer_data = None
+    timer_match = re.search(r"\[TIMER\]\s*(\{.*?\})", response_text, re.DOTALL | re.IGNORECASE)
+    if timer_match:
+        try:
+            import json
+            timer_json_str = timer_match.group(1)
+            timer_data = json.loads(timer_json_str)
+            print(f"[Alexa Webhook] Parsed timer data: {timer_data}")
+        except Exception as parse_err:
+            print(f"[Alexa Webhook] Error parsing timer JSON: {str(parse_err)}")
+        # ALWAYS strip the [TIMER] tag & payload block from response_text regardless of JSON parse success
+        response_text = re.sub(r"\[TIMER\]\s*\{.*?\}", "", response_text, flags=re.DOTALL | re.IGNORECASE).strip()
+
+    # 5.2. Apply Programmatic Hard Constraints and Cleaning
+    response_text = strip_thinking_tags(response_text)
+    # Replace all dashes (em-dash, en-dash, hyphens) with spaces so TTS doesn't say "dash"
+    response_text = response_text.replace("—", " ").replace("–", " ").replace("-", " ")
+    response_text = re.sub(r'[\-\u2013\u2014]', ' ', response_text)
+    # Remove raw symbols, markdown tags, asterisks, hashtags, or markdown bold symbols
+    response_text = re.sub(r'[\*#_`]', '', response_text)
+    response_text = re.sub(r'\s+', ' ', response_text).strip()
+    # Programmatic hard limit: dynamically set max sentences to prevent cut-offs
+    response_text = restrict_to_sentences(response_text, max_sentences=max_sentences)
+    
+    # Strip any leading self-referencing "Smart Bot" prefix from AI responses to ensure natural speech starts
+    response_text = re.sub(r'^\s*(?:smart\s+bot)[\s,\.\!\?\-\—]*', '', response_text, flags=re.IGNORECASE).strip()
+    
+    # Capitalize the first letter if it got stripped
+    if response_text:
+        response_text = response_text[0].upper() + response_text[1:]
+
+    # 5.3. Save assistant response to SQLite chat history and learn user properties
+    try:
+        save_chat_message(user_id, "assistant", response_text)
+        
+        # Autonomously learn and store key facts/preferences from the query
+        name_match = re.search(r"(?i)\b(?:my name is|call me|i am)\s+([a-zA-Z0-9]+)\b", query)
+        if name_match:
+            extracted_name = name_match.group(1).capitalize()
+            # Verify it's not a generic word like "a", "the", "hungry"
+            if extracted_name.lower() not in ["a", "an", "the", "hungry", "tired", "sad", "happy", "sleepy", "bored", "sick"]:
+                mems, prefs = get_user_profile(user_id)
+                mems["name"] = extracted_name
+                save_user_profile(user_id, mems, prefs)
+                print(f"[SQLite Database] Autonomously learned user's name: {extracted_name}")
+    except Exception as db_log_err:
+        print(f"[SQLite Database Error] Failed to log assistant chat turn: {str(db_log_err)}")
+        
+    # Call Alexa Reminders API if reminder data was parsed
+    if reminder_data:
+        rem_text = reminder_data.get("text", "Reminder")
+        trigger_type = reminder_data.get("trigger_type", "relative")
+        offset = reminder_data.get("offset_seconds")
+        scheduled_time = reminder_data.get("scheduled_time")
+        recurrence = reminder_data.get("recurrence")
+        
+        if not api_access_token or not api_endpoint:
+            print("[Alexa Webhook] Cannot set reminder: missing apiAccessToken or apiEndpoint.")
+            response_text = "I cannot set reminders because this request is not authorized by your Alexa device."
+        else:
+            success, reason = await create_alexa_reminder(
+                api_endpoint=api_endpoint,
+                api_token=api_access_token,
+                device_id=device_id,
+                text=rem_text,
+                trigger_type=trigger_type,
+                offset_seconds=offset,
+                scheduled_time=scheduled_time,
+            )
+            if not success:
+                if reason in ["permissions_required", "Request Unauthorized."] or "401" in str(reason):
+                    print(f"[Alexa Webhook] Reminder failed ({reason}). Triggering permission prompt card.")
+                    permissions_msg = "To set reminders, please open your Alexa app and grant reminder permissions for Smart Bot."
+                    permissions_res = {
+                        "version": "1.0",
+                        "response": {
+                            "outputSpeech": {
+                                "type": "SSML",
+                                "ssml": compile_linguistic_ssml(permissions_msg)
+                            },
+                            "card": {
+                                "type": "AskForPermissionsConsent",
+                                "permissions": [
+                                    "alexa::devices:all:alerts:reminders:skill:readwrite"
+                                ]
+                            },
+                            "shouldEndSession": False
+                        }
+                    }
+                    if is_apl_supported(req_data):
+                        permissions_res["response"]["directives"] = [
+                            build_apl_directive(permissions_msg)
+                        ]
+                    return permissions_res
+                else:
+                    print(f"[Alexa Webhook] Reminder creation failed: {reason}")
+                    response_text = "I'm having trouble creating that reminder right now, but I've saved your request."
+
+    # Call Alexa Timers API if timer data was parsed
+    if timer_data:
+        duration_sec = timer_data.get("duration_seconds")
+        label = timer_data.get("label", "Timer")
+        
+        if not api_access_token or not api_endpoint:
+            print("[Alexa Webhook] Cannot set timer: missing apiAccessToken or apiEndpoint.")
+            response_text = "I cannot set timers because this request is not authorized by your Alexa device."
+        elif not duration_sec:
+            print("[Alexa Webhook] Cannot set timer: duration_seconds is missing or invalid.")
+            response_text = "Sorry, I couldn't set that timer because the duration was invalid."
+        else:
+            success, reason = await create_alexa_timer(
+                api_endpoint=api_endpoint,
+                api_token=api_access_token,
+                duration_seconds=int(duration_sec),
+                label=label
+            )
+            if not success:
+                if reason == "permissions_required":
+                    print("[Alexa Webhook] Timer failed: permissions required. Triggering AskForPermissionsConsent card.")
+                    permissions_msg = "Please enable timer permissions in the Alexa app to set timers."
+                    permissions_res = {
+                        "version": "1.0",
+                        "response": {
+                            "outputSpeech": {
+                                "type": "SSML",
+                                "ssml": compile_linguistic_ssml(permissions_msg)
+                            },
+                            "card": {
+                                "type": "AskForPermissionsConsent",
+                                "permissions": [
+                                    "alexa::devices:all:alerts:timers:skill:readwrite"
+                                ]
+                            },
+                            "shouldEndSession": True
+                        }
+                    }
+                    if is_apl_supported(req_data):
+                        permissions_res["response"]["directives"] = [
+                            build_apl_directive(permissions_msg)
+                        ]
+                    return permissions_res
+                else:
+                    print(f"[Alexa Webhook] Timer creation failed: {reason}")
+                    response_text = f"Sorry, I ran into an error setting that timer. {reason}"
+
+    # 5.4. Log analytics: user_id, query, response model, latency, success, trial/sub status
+    try:
+        conn_log = sqlite3.connect(str(DB_PATH))
+        conn_log.execute("""
+            INSERT INTO request_log (user_id, query, response_model, response_time_ms, success, trial_active, subscribed)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            user_id,
+            query,
+            _LAST_RESPONSE_MODEL,  # which LLM tier won this request
+            int(round((time.time() - t0) * 1000)),  # response_time_ms — real wall-clock duration
+            1,
+            _analytics_trial_active,
+            _analytics_subscribed
+        ))
+        conn_log.commit()
+        conn_log.close()
+        print(f"[Analytics] Logged query for user {user_id[-8:]} (model={_LAST_RESPONSE_MODEL})")
+    except Exception as analytics_err:
+        print(f"[Analytics] Failed to log query analytics: {str(analytics_err)}")
+
+    print(f"[Alexa Webhook] Processed Response (1-5 sentences): '{response_text}'")
+
+    # 6. Format and return Alexa response with SSML validation
+    ssml_payload = compile_linguistic_ssml(response_text, query)
+
+    final_res = {
+        "version": "1.0",
+        "sessionAttributes": {},
+        "response": {
+            "outputSpeech": {
+                "type": "SSML",
+                "ssml": ssml_payload
+            },
+            "reprompt": {
+                "outputSpeech": {
+                    "type": "SSML",
+                    "ssml": compile_linguistic_ssml("Are you still there? Ask me another question or say stop.")
+                }
+            },
+            "shouldEndSession": False  # Keep session open so user can engage in continuous conversation
+        }
+    }
+    if is_apl_supported(req_data):
+        final_res["response"]["directives"] = [
+            build_apl_directive(response_text)
+        ]
+    return final_res
+
+
+# ---------------------------------------------------------------------------
+# Spotify OAuth 2.0 Account Linking  (Authorization Code Grant)
+# ---------------------------------------------------------------------------
+
+@app.get("/spotify/link-url")
+async def spotify_link_url(request: Request):
+    """Return the Spotify authorization URL for the requesting Alexa user.
+    Call this from the Alexa card / companion app to start the OAuth flow.
+    Query param: user_id (the Alexa userId)
+    """
+    user_id = request.query_params.get("user_id", "anonymous")
+    client_id = os.environ.get("SPOTIFY_CLIENT_ID")
+    redirect_uri = os.environ.get("SPOTIFY_REDIRECT_URI")
+    if not client_id or not redirect_uri:
+        raise HTTPException(status_code=500, detail="SPOTIFY_CLIENT_ID or SPOTIFY_REDIRECT_URI not configured.")
+    scopes = "user-modify-playback-state user-read-playback-state"
+    # Encode user_id into state so the callback can tie tokens to the right user
+    state = base64.urlsafe_b64encode(user_id.encode()).decode()
+    params = {
+        "client_id": client_id,
+        "response_type": "code",
+        "redirect_uri": redirect_uri,
+        "scope": scopes,
+        "state": state,
+        "show_dialog": "false",
+    }
+    auth_url = f"https://accounts.spotify.com/authorize?{urllib.parse.urlencode(params)}"
+    print(f"[Spotify OAuth] Generated auth URL for user {user_id[-8:]}")
+    return RedirectResponse(url=auth_url)
+
+
+@app.get("/spotify/callback")
+async def spotify_callback(request: Request):
+    """Handle Spotify OAuth callback. Exchanges the authorization code for tokens
+    and stores them per-user in the SQLite user profiles table.
+    No hard-coded accounts — every user gets their own token pair.
+    """
+    code = request.query_params.get("code")
+    state_b64 = request.query_params.get("state")
+    error = request.query_params.get("error")
+
+    if error:
+        print(f"[Spotify Callback] OAuth error returned: {error}")
+        return HTMLResponse(
+            f"<html><body><h3 style='color:red'>Spotify linking failed: {error}.</h3>"
+            "<p>Please return to the Alexa app and try again.</p></body></html>",
+            status_code=400,
+        )
+
+    if not code or not state_b64:
+        raise HTTPException(status_code=400, detail="Missing code or state in Spotify callback.")
+
+    # Decode user_id from state
+    try:
+        user_id = base64.urlsafe_b64decode(state_b64.encode()).decode()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid state parameter — could not decode user identity.")
+
+    # Exchange authorization code for access + refresh tokens
+    client_id = os.environ.get("SPOTIFY_CLIENT_ID")
+    client_secret = os.environ.get("SPOTIFY_CLIENT_SECRET")
+    redirect_uri = os.environ.get("SPOTIFY_REDIRECT_URI")
+    if not client_id or not client_secret or not redirect_uri:
+        raise HTTPException(status_code=500, detail="Spotify credentials not configured on server.")
+
+    auth_header = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
+    token_data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect_uri,
+    }
+    headers = {
+        "Authorization": f"Basic {auth_header}",
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            resp = await client.post("https://accounts.spotify.com/api/token", data=token_data, headers=headers)
+            if resp.status_code != 200:
+                print(f"[Spotify Token Exchange] FAILED: {resp.status_code} — {resp.text}")
+                return HTMLResponse(
+                    f"<html><body><h3 style='color:red'>Token exchange failed (status {resp.status_code}).</h3>"
+                    "<p>Check SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET, and the redirect URI whitelist in your Spotify dashboard.</p>"
+                    f"<pre>{resp.text}</pre></body></html>",
+                    status_code=502,
+                )
+            token_json = resp.json()
+    except Exception as e:
+        print(f"[Spotify Token Exchange] Connection error: {e}")
+        raise HTTPException(status_code=503, detail=f"Could not reach Spotify token endpoint: {e}")
+
+    access_token = token_json.get("access_token")
+    refresh_token = token_json.get("refresh_token")
+    if not access_token or not refresh_token:
+        raise HTTPException(status_code=500, detail="Spotify response missing access_token or refresh_token.")
+
+    # Persist tokens per-user in SQLite (no hard-coded accounts)
+    memories, preferences = get_user_profile(user_id)
+    preferences["spotify"] = {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+    }
+    save_user_profile(user_id, memories, preferences)
+    print(f"[Spotify OAuth] Tokens stored successfully for user {user_id[-8:]}")
+
+    return HTMLResponse(
+        "<html><body style='font-family:sans-serif;text-align:center;padding:40px'>"
+        "<h2 style='color:#1DB954'>&#x2713; Spotify Linked Successfully!</h2>"
+        "<p>Your Spotify account is now connected to <strong>Smart Bot</strong>.</p>"
+        "<p>Return to your Alexa app and try: <em>&quot;Alexa, ask Smart Bot to play lofi hip hop.&quot;</em></p>"
+        "</body></html>"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Monetization Status Endpoint
+# ---------------------------------------------------------------------------
+
+@app.get("/skill/monetization/status")
+async def skill_monetization_status(request: Request):
+    """Returns the subscription plan details for Smart Bot.
+    In production this would validate the ISP entitlement via the Alexa Monetization API.
+    For now, returns the static plan descriptor for display in the companion app.
+    """
+    return JSONResponse({
+        "skill": "Smart Bot",
+        "plan": "Monthly Access",
+        "price": "$1.00 / month",
+        "features": [
+            "Unlimited AI-powered conversations",
+            "Live web search & real-time weather",
+            "Spotify music streaming (with linked account)",
+            "Personalised memory & preferences",
+            "Jokes, brainstorming, and general knowledge",
+        ],
+        "trial": "10 free requests or 48 hours (whichever comes first)",
+        "status": "active",
+    })
+
+# ---------------------------------------------------------------------------
+# Analytics — DB helper, timezone definition, endpoints
+# ---------------------------------------------------------------------------
+
+paris_tz = ZoneInfo("Europe/Paris")
+
+
+def get_db_connection():
+    """Return a row-factory-enabled SQLite connection to the main DB."""
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+_ANALYTICS_SECRET = os.environ.get("ANALYTICS_SECRET", "changeme")
+
+
+def _verify_analytics_auth(request: Request) -> bool:
+    """Simple bearer-token or X-Api-Key auth for the analytics endpoint."""
+    auth = request.headers.get("authorization", "")
+    api_key = request.headers.get("x-api-key", "")
+    return auth == f"Bearer {_ANALYTICS_SECRET}" or api_key == _ANALYTICS_SECRET
+
+
+@app.get("/analytics")
+async def get_analytics(request: Request, range: str = "7d"):
+    """Returns aggregated usage analytics for the skill.
+    Protected by bearer token or x-api-key header.
+    Query params:
+      - range: 7d (default), 30d, today, all
+    """
+    if not _verify_analytics_auth(request):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+
+    try:
+        conn = get_db_connection()
+        today = datetime.now(paris_tz).strftime("%Y-%m-%d")
+
+        # Determine date range
+        if range == "today":
+            date_filter = today
+        elif range == "7d":
+            start = (datetime.now(paris_tz) - timedelta(days=7)).strftime("%Y-%m-%d")
+            date_filter = start
+        elif range == "30d":
+            start = (datetime.now(paris_tz) - timedelta(days=30)).strftime("%Y-%m-%d")
+            date_filter = start
+        else:
+            date_filter = "1970-01-01"
+
+        # Daily rollups from the pre-computed table (or live from request_log)
+        if range == "all":
+            daily = conn.execute(
+                "SELECT date, active_users, total_queries, avg_latency_ms, trial_users, subscribed_users "
+                "FROM daily_analytics ORDER BY date DESC"
+            ).fetchall()
+        else:
+            daily = conn.execute(
+                "SELECT date, active_users, total_queries, avg_latency_ms, trial_users, subscribed_users "
+                "FROM daily_analytics WHERE date >= ? ORDER BY date DESC",
+                (date_filter,),
+            ).fetchall()
+
+        daily_rollups = [dict(row) for row in daily]
+
+        # Model breakdown from model_usage table
+        if range == "all":
+            models = conn.execute(
+                "SELECT model_name, SUM(call_count) as total_calls, AVG(avg_latency_ms) as avg_latency_ms "
+                "FROM model_usage GROUP BY model_name ORDER BY total_calls DESC"
+            ).fetchall()
+        else:
+            models = conn.execute(
+                "SELECT model_name, SUM(call_count) as total_calls, AVG(avg_latency_ms) as avg_latency_ms "
+                "FROM model_usage WHERE date >= ? GROUP BY model_name ORDER BY total_calls DESC",
+                (date_filter,),
+            ).fetchall()
+
+        model_breakdown = [dict(m) for m in models]
+
+        # Compute totals from request_log for the summary
+        summary = {}
+        if range == "all":
+            summary["total_queries"] = conn.execute(
+                "SELECT COUNT(*) FROM request_log"
+            ).fetchone()[0]
+            summary["unique_users"] = conn.execute(
+                "SELECT COUNT(DISTINCT user_id) FROM request_log"
+            ).fetchone()[0]
+            summary["subscribed_count"] = conn.execute(
+                "SELECT COUNT(DISTINCT user_id) FROM request_log WHERE subscribed = 1"
+            ).fetchone()[0]
+        else:
+            summary["total_queries"] = conn.execute(
+                "SELECT COUNT(*) FROM request_log WHERE timestamp >= ?",
+                (date_filter,),
+            ).fetchone()[0]
+            summary["unique_users"] = conn.execute(
+                "SELECT COUNT(DISTINCT user_id) FROM request_log WHERE timestamp >= ?",
+                (date_filter,),
+            ).fetchone()[0]
+            summary["subscribed_count"] = conn.execute(
+                "SELECT COUNT(DISTINCT user_id) FROM request_log WHERE subscribed = 1 AND timestamp >= ?",
+                (date_filter,),
+            ).fetchone()[0]
+
+        # Active today (always computed)
+        summary["active_today"] = conn.execute(
+            "SELECT COUNT(DISTINCT user_id) FROM request_log WHERE DATE(timestamp) = ?",
+            (today,),
+        ).fetchone()[0]
+
+        # Total calls in model breakdown for percentages
+        total_model_calls = sum(m.get("total_calls", 0) for m in model_breakdown)
+        for m in model_breakdown:
+            m["pct_of_total"] = round(
+                (m["total_calls"] / total_model_calls * 100) if total_model_calls else 0,
+                1,
+            )
+
+        conn.close()
+
+        return JSONResponse({
+            "range": range,
+            "summary": summary,
+            "daily_rollups": daily_rollups,
+            "model_breakdown": model_breakdown,
+        })
+    except Exception as e:
+        print(f"[Analytics] Error: {e}")
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+def log_request_analytics():
+    """Read request_log for today and upsert daily_analytics + model_usage rollups.
+    Called periodically from the background task.
+    """
+    try:
+        conn = get_db_connection()
+        today = datetime.now(paris_tz).strftime("%Y-%m-%d")
+
+        # Check if we already have a rollup for today — if so, recalculate
+        rows = conn.execute(
+            "SELECT user_id, response_model, response_time_ms, success, trial_active, subscribed "
+            "FROM request_log WHERE DATE(timestamp) = ?",
+            (today,),
+        ).fetchall()
+
+        if not rows:
+            # No data today — ensure a zeroed row exists for completeness
+            conn.execute(
+                "INSERT OR IGNORE INTO daily_analytics (date, active_users, total_queries, avg_latency_ms, trial_users, subscribed_users) "
+                "VALUES (?, 0, 0, 0, 0, 0)",
+                (today,),
+            )
+            conn.commit()
+            conn.close()
+            return
+
+        total = len(rows)
+        unique_users = len(set(r["user_id"] for r in rows))
+        latencies = [r["response_time_ms"] for r in rows if r["response_time_ms"] is not None]
+        avg_latency = round(sum(latencies) / len(latencies), 2) if latencies else 0
+        trial_users = sum(1 for r in rows if r["trial_active"])
+        subscribed_users = sum(1 for r in rows if r["subscribed"])
+
+        # Upsert daily_analytics
+        conn.execute(
+            "INSERT INTO daily_analytics (date, active_users, total_queries, avg_latency_ms, trial_users, subscribed_users) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(date) DO UPDATE SET "
+            "  active_users=excluded.active_users, total_queries=excluded.total_queries, "
+            "  avg_latency_ms=excluded.avg_latency_ms, trial_users=excluded.trial_users, "
+            "  subscribed_users=excluded.subscribed_users",
+            (today, unique_users, total, avg_latency, trial_users, subscribed_users),
+        )
+
+        # Per-model usage
+        model_counts = {}
+        model_latencies = {}
+        for r in rows:
+            model = r["response_model"] or "unknown"
+            model_counts[model] = model_counts.get(model, 0) + 1
+            if r["response_time_ms"] is not None:
+                if model not in model_latencies:
+                    model_latencies[model] = []
+                model_latencies[model].append(r["response_time_ms"])
+
+        for model_name, call_count in model_counts.items():
+            avg_lat = round(sum(model_latencies.get(model_name, [0])) / len(model_latencies.get(model_name, [1])), 2)
+            conn.execute(
+                "INSERT INTO model_usage (date, model_name, call_count, avg_latency_ms) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(date, model_name) DO UPDATE SET "
+                "  call_count=excluded.call_count, avg_latency_ms=excluded.avg_latency_ms",
+                (today, model_name, call_count, avg_lat),
+            )
+
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"[Analytics Rollup] Error: {e}")
+
+
+async def _analytics_background_task():
+    """Background asyncio task that runs the analytics rollup every 300 seconds."""
+    while True:
+        log_request_analytics()
+        await asyncio.sleep(300)
+
+

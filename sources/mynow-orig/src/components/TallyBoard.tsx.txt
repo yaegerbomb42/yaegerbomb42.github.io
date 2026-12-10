@@ -1,0 +1,473 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import MangoMark from "@/components/MangoMark";
+import RibbonChart from "@/components/RibbonChart";
+import type { Stats } from "@/lib/tally-types";
+
+/* ------------------------------------------------------------------ time */
+
+function pad(n: number) {
+  return String(n).padStart(2, "0");
+}
+
+function fmtTime(t: number) {
+  const d = new Date(t);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function fmtShort(t: number) {
+  const d = new Date(t);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Renders a dash until mounted, so server and client HTML always match. */
+function Stamp({
+  t,
+  kind = "time",
+  className = "",
+}: {
+  t: number | null;
+  kind?: "time" | "short" | "ago" | "now";
+  className?: string;
+}) {
+  const [text, setText] = useState<string>("—");
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    const render = () => {
+      if (kind === "now") {
+        return setText(fmtTime(Date.now()));
+      }
+      if (t === null) return setText("—");
+      if (kind === "ago") {
+        const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+        if (s < 45) return setText("just now");
+        const m = Math.round(s / 60);
+        if (m < 60) return setText(`${m} min ago`);
+        const h = Math.floor(m / 60);
+        return setText(`${h}h ${m % 60}m ago`);
+      }
+      setText(kind === "short" ? fmtShort(t) : fmtTime(t));
+    };
+    render();
+    if (kind !== "ago" && kind !== "now") return;
+    const intervalMs = kind === "now" ? 1000 : 30000;
+    const id = setInterval(() => {
+      setTick((v) => v + 1);
+      render();
+    }, intervalMs);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [t, kind, tick]);
+
+  return <span className={`tnum ${className}`}>{text}</span>;
+}
+
+/* ------------------------------------------------------------- stat cell */
+
+function Stat({
+  label,
+  value,
+  sub,
+}: {
+  label: string;
+  value: React.ReactNode;
+  sub?: React.ReactNode;
+}) {
+  return (
+    <div className="bg-ink px-4 py-3.5">
+      <div className="caps text-paper/60">{label}</div>
+      <div className="tnum mt-1 font-mono text-[1.4rem] leading-none font-semibold text-paper">
+        {value}
+      </div>
+      {sub ? (
+        <div className="mt-1 text-[11px] leading-snug text-paper/60">{sub}</div>
+      ) : null}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------- the board */
+
+export default function TallyBoard({ initial }: { initial: Stats }) {
+  const [stats, setStats] = useState<Stats>(initial);
+  const [pending, setPending] = useState(false);
+  const [cooldownRemaining, setCooldownRemaining] = useState<number>(0);
+  const [flash, setFlash] = useState<
+    { hasTasks: boolean; at: number; id: number } | null
+  >(null);
+  const [error, setError] = useState<string | null>(null);
+  const flashId = useRef(0);
+
+  // Client-side cooldown timer from localStorage
+  useEffect(() => {
+    const checkCooldown = () => {
+      try {
+        const last = Number(localStorage.getItem("mn_last_submit") || "0");
+        const elapsed = Date.now() - last;
+        const cooldown = 5 * 60 * 1000;
+        if (elapsed < cooldown) {
+          setCooldownRemaining(Math.ceil((cooldown - elapsed) / 1000));
+        } else {
+          setCooldownRemaining(0);
+        }
+      } catch {}
+    };
+
+    checkCooldown();
+    const timer = setInterval(checkCooldown, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const res = await fetch("/api/stats", { cache: "no-store" });
+      if (!res.ok) return;
+      const next = (await res.json()) as Stats;
+      setStats(next);
+      setError(null);
+    } catch {
+      setError("Lost the board. Retrying…");
+    }
+  }, []);
+
+  useEffect(() => {
+    // Fast polling every 3 seconds for continuous live telemetry
+    const id = setInterval(refresh, 3000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [refresh]);
+
+  async function submit(hasTasks: boolean) {
+    if (pending || cooldownRemaining > 0) return;
+    setPending(true);
+    const at = Date.now();
+
+    try {
+      const res = await fetch("/api/report", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ hasTasks }),
+      });
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 429 && data.waitSeconds) {
+          localStorage.setItem("mn_last_submit", String(Date.now() - (300 - data.waitSeconds) * 1000));
+          setCooldownRemaining(data.waitSeconds);
+        }
+        throw new Error(data.error || "That filing did not reach the board.");
+      }
+
+      // Success: lock client cooldown for 5 minutes
+      localStorage.setItem("mn_last_submit", String(at));
+      setCooldownRemaining(300);
+
+      flashId.current += 1;
+      setFlash({ hasTasks, at, id: flashId.current });
+      setError(null);
+      await refresh();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "That filing did not reach the board.");
+      await refresh();
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const t = stats.totals;
+  const lh = stats.lastHour;
+  const lhTotal = lh.total;
+  const effectiveYesPct = lh.yesPct ?? t.yesPct ?? 50;
+  const lhYesPct = effectiveYesPct;
+  const lhNoPct = 100 - lhYesPct;
+  const majorityYes = lhYesPct >= 50;
+  const displayPct = majorityYes ? lhYesPct : lhNoPct;
+  const lead = Math.abs(lhYesPct - lhNoPct).toFixed(1);
+
+  const cooldownMinutes = Math.floor(cooldownRemaining / 60);
+  const cooldownSeconds = cooldownRemaining % 60;
+
+  return (
+    <>
+      {/* ------------------------------------------------------ masthead */}
+      <header className="relative isolate overflow-hidden border-b-2 border-ink/15">
+        <div className="mx-auto max-w-[1180px] px-6 pt-6 pb-6 md:pt-8 md:pb-8">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <MangoMark className="h-9 w-9 text-mango" />
+            <div className="flex items-center gap-2">
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+              </span>
+              <span className="caps text-ink font-bold tracking-wider">
+                LIVE
+              </span>
+            </div>
+            <span className="caps text-ink-soft hidden sm:inline">
+              · Multimango task availability board
+            </span>
+          </div>
+
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-6">
+            <div>
+              <div className="flex flex-wrap items-center gap-4 sm:gap-6">
+                <h1 className="text-[clamp(2.5rem,8vw,5rem)] leading-[0.82] font-black tracking-[-0.05em]">
+                  MULTI<span className="text-mango">MANGO</span>
+                </h1>
+                
+                {/* Dynamic big YES / NO badge answering "is there tasks right now" based on chart/recent data */}
+                <div
+                  className={`inline-flex items-center gap-2.5 px-4 py-1.5 sm:px-6 sm:py-2.5 rounded-sm border-2 text-[clamp(1.8rem,4vw,3rem)] font-black tracking-tight leading-none shadow-sm transition-all duration-300 ${
+                    majorityYes
+                      ? "border-yes bg-yes/10 text-yes"
+                      : "border-no bg-no/10 text-no"
+                  }`}
+                  title={majorityYes ? "Current trend: YES, tasks are available" : "Current trend: NO, no tasks reported"}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 rounded-full ${
+                      majorityYes ? "bg-yes animate-pulse" : "bg-no"
+                    }`}
+                  />
+                  <span>{majorityYes ? "YES" : "NO"}</span>
+                </div>
+              </div>
+
+              <p className="mt-2.5 max-w-[38ch] text-[clamp(1.1rem,2vw,1.35rem)] leading-[1.2] font-semibold tracking-[-0.015em]">
+                One question, answered continuously:{" "}
+                <span className="text-mango">are there tasks right now?</span>
+              </p>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* ---------------------------------------------------------- ask / buttons */}
+      <section className="mx-auto max-w-[1180px] px-6 pt-6 pb-8 md:pt-8 md:pb-10">
+        <div className="grid gap-6 md:grid-cols-12 md:gap-10 items-center">
+          <div className="md:col-span-5 flex flex-col gap-3">
+            <button
+              type="button"
+              onClick={() => void submit(true)}
+              disabled={pending || cooldownRemaining > 0}
+              className="group flex w-full items-center justify-between gap-4 border-2 border-yes bg-yes px-6 py-5 text-left text-paper shadow-md transition-[transform,background-color,box-shadow] duration-150 hover:-translate-y-0.5 hover:bg-[#245f3c] focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-ink active:translate-y-0 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none sm:px-7 sm:py-6"
+            >
+              <span>
+                <span className="block text-[1.4rem] leading-tight font-extrabold tracking-tight sm:text-[1.65rem]">
+                  Yes — I have tasks
+                </span>
+                <span className="caps mt-1 block text-paper/80">
+                  {cooldownRemaining > 0 ? "Cooldown active" : "Work is available"}
+                </span>
+              </span>
+              <span className="text-2xl transition-transform duration-150 group-hover:translate-x-1">
+                →
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void submit(false)}
+              disabled={pending || cooldownRemaining > 0}
+              className="group flex w-full items-center justify-between gap-4 border-2 border-no bg-no px-6 py-5 text-left text-paper shadow-md transition-[transform,background-color,box-shadow] duration-150 hover:-translate-y-0.5 hover:bg-[#b12a21] focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-ink active:translate-y-0 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none sm:px-7 sm:py-6"
+            >
+              <span>
+                <span className="block text-[1.4rem] leading-tight font-extrabold tracking-tight sm:text-[1.65rem]">
+                  No — I have no tasks
+                </span>
+                <span className="caps mt-1 block text-paper/80">
+                  {cooldownRemaining > 0 ? "Cooldown active" : "Nothing on the table"}
+                </span>
+              </span>
+              <span className="text-2xl transition-transform duration-150 group-hover:translate-x-1">
+                →
+              </span>
+            </button>
+
+            {cooldownRemaining > 0 && (
+              <div className="bg-amber-500/10 border border-amber-500/30 px-3.5 py-2 text-ink text-[12px] font-mono flex items-center justify-between">
+                <span>⏱ Cooldown active (1 vote per 5 min):</span>
+                <span className="font-bold text-mango">
+                  {cooldownMinutes}:{pad(cooldownSeconds)}
+                </span>
+              </div>
+            )}
+
+            {flash && (
+              <div
+                key={flash.id}
+                className="stamp-in inline-flex items-center gap-2 border-[2px] border-double px-3 py-1.5 self-start"
+                style={{
+                  borderColor: flash.hasTasks
+                    ? "var(--color-yes)"
+                    : "var(--color-no)",
+                  color: flash.hasTasks
+                    ? "var(--color-yes)"
+                    : "var(--color-no)",
+                }}
+              >
+                <span className="caps font-bold">
+                  {flash.hasTasks ? "✓ Recorded: Tasks available" : "✓ Recorded: No tasks"}
+                </span>
+                <span className="text-[11px] font-mono opacity-60">
+                  <Stamp t={flash.at} kind="time" />
+                </span>
+              </div>
+            )}
+            {error && (
+              <div className="text-xs font-mono text-rose-600 bg-rose-50 border border-rose-200 px-3 py-1.5">
+                {error}
+              </div>
+            )}
+          </div>
+
+          <div className="md:col-span-7">
+            <div className="flex items-center justify-between border-b border-ink/15 pb-2 mb-3">
+              <span className="caps text-ink-soft">Continuous Telemetry</span>
+              <div className="flex items-center gap-2 text-[11px] font-mono">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span>Streaming live updates</span>
+              </div>
+            </div>
+
+            <dl className="grid grid-cols-2 gap-px border border-ink/15 bg-ink/15 sm:grid-cols-4">
+              {[
+                { k: "Past hour filings", v: lhTotal.toLocaleString() },
+                { k: "Have tasks (1h)", v: `${lhYesPct.toFixed(1)}%` },
+                { k: "No tasks (1h)", v: `${lhNoPct.toFixed(1)}%` },
+                {
+                  k: "24h all-day",
+                  v: `${t.yesPct.toFixed(0)}%`,
+                },
+              ].map((cell) => (
+                <div key={cell.k} className="bg-paper px-3.5 py-3">
+                  <dt className="caps text-ink-soft">{cell.k}</dt>
+                  <dd className="tnum mt-1 font-mono text-xl leading-none font-bold">
+                    {cell.v}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </div>
+      </section>
+
+      {/* ------------------------------------------------------- readout / ribbon */}
+      <section className="relative isolate overflow-hidden border-y-2 border-ink bg-ink text-paper pt-8 pb-10">
+        <div className="mx-auto max-w-[1180px] px-6">
+          <div className="grid gap-6 md:grid-cols-12 md:gap-10 items-center">
+            <div className="md:col-span-5">
+              <div className="tnum font-mono text-[clamp(3.5rem,8vw,5.5rem)] leading-none font-black tracking-[-0.03em]">
+                {displayPct.toFixed(1)}
+                <span className="ml-1 text-[0.32em] align-super font-bold opacity-70">
+                  %
+                </span>
+              </div>
+              <p className="mt-3 max-w-[34ch] text-base leading-[1.4] text-paper/85">
+                of reports in the <strong className="font-extrabold text-white">past hour</strong> say{" "}
+                <strong className="font-extrabold text-white">
+                  {majorityYes ? "there are tasks" : "there are no tasks"}
+                </strong>
+                . The board leans{" "}
+                <span className={majorityYes ? "text-emerald-400 font-bold" : "text-rose-400 font-bold"}>
+                  {majorityYes ? "green (available)" : "red (empty)"}
+                </span>{" "}
+                by <span className="tnum font-mono">{lead} points</span>.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-px self-start bg-paper/12 md:col-span-7 md:grid-cols-2">
+              <Stat
+                label="Past hour filings"
+                value={lhTotal.toLocaleString()}
+                sub={`${lh.yes} with tasks · ${lh.no} without`}
+              />
+              <Stat
+                label="24h total filings"
+                value={t.total.toLocaleString()}
+                sub={`${t.yes} with tasks · ${t.no} without`}
+              />
+              <Stat
+                label="Last filing"
+                value={<Stamp t={stats.lastReportAt} kind="time" />}
+                sub={<Stamp t={stats.lastReportAt} kind="ago" />}
+              />
+              <Stat
+                label="Current Time"
+                value={<Stamp t={null} kind="now" />}
+                sub={
+                  <>
+                    from <Stamp t={stats.windowStart} kind="short" /> (24h span)
+                  </>
+                }
+              />
+            </div>
+          </div>
+
+          <div className="mt-6">
+            <RibbonChart
+              buckets={stats.buckets}
+              windowStart={stats.windowStart}
+              windowEnd={stats.windowEnd}
+              nowMs={stats.generatedAt}
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* -------------------------------------------------------- filings */}
+      <section className="mx-auto max-w-[1180px] px-6 py-10 md:py-14">
+        <div className="grid gap-8 md:grid-cols-12 md:gap-12">
+          <div className="md:col-span-4">
+            <h3 className="text-[clamp(1.5rem,2.5vw,1.9rem)] leading-tight font-extrabold tracking-[-0.02em]">
+              Latest filings
+            </h3>
+          </div>
+
+          <ul className="md:col-span-8">
+            {stats.recent.map((r, i) => (
+              <li
+                key={`${r.id}-${r.createdAt}-${i}`}
+                className="flex items-center gap-4 border-t border-paper-line py-2.5 last:border-b"
+              >
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: r.hasTasks
+                      ? "var(--color-yes)"
+                      : "var(--color-no)",
+                  }}
+                />
+                <span className="caps w-[72px] shrink-0 text-ink-soft">
+                  <Stamp t={r.createdAt} kind="short" />
+                </span>
+                <span className="flex-1 text-[14px] font-semibold tracking-tight">
+                  {r.hasTasks
+                    ? "Yes — I have tasks"
+                    : "No — I have no tasks"}
+                </span>
+                <span className="caps hidden text-ink-soft sm:block">
+                  {r.hasTasks ? "Green" : "Red"} · ref{" "}
+                  {r.id > 0 ? String(r.id).padStart(5, "0") : "pending"}
+                </span>
+              </li>
+            ))}
+            {stats.recent.length === 0 ? (
+              <li className="border-t border-paper-line py-6 text-ink-soft">
+                No filings yet. Be the first.
+              </li>
+            ) : null}
+          </ul>
+        </div>
+      </section>
+    </>
+  );
+}

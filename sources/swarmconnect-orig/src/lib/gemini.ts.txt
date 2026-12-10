@@ -1,0 +1,113 @@
+
+export interface GeminiMessage {
+  role: 'user' | 'model';
+  parts: { text: string }[];
+}
+
+export async function geminiChat(
+  messages: any[],
+  model: string = 'gemini-2.0-flash',
+  options: { grounding?: boolean; stream?: boolean } = {}
+) {
+  const geminiKeys: string[] = [];
+  for (const [envKey, val] of Object.entries(process.env)) {
+    if ((envKey.startsWith('VITE_GEMINI_API_KEY_') || envKey === 'GEMINI_API_KEY') && val) {
+      if (!geminiKeys.includes(val)) geminiKeys.push(val);
+    }
+  }
+
+  if (geminiKeys.length === 0) {
+    throw new Error('No Gemini API keys found in environment.');
+  }
+
+  // Use a random key to distribute load
+  const apiKey = geminiKeys[Math.floor(Math.random() * geminiKeys.length)];
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:${options.stream ? 'streamGenerateContent' : 'generateContent'}?key=${apiKey}`;
+
+  const formattedMessages = messages.map(m => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: m.content }]
+  }));
+
+  const body: any = {
+    contents: formattedMessages,
+    generationConfig: {
+      temperature: 0.7,
+      maxOutputTokens: 4000,
+    }
+  };
+
+  if (options.grounding) {
+    body.tools = [{ google_search_retrieval: {} }];
+  }
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Gemini API failed (${response.status}): ${errorText}`);
+  }
+
+  return response;
+}
+
+export async function* geminiChatStream(
+  messages: any[],
+  model: string = 'gemini-2.0-flash',
+  options: { grounding?: boolean } = {}
+) {
+  const response = await geminiChat(messages, model, { ...options, stream: true });
+  const reader = response.body?.getReader();
+  if (!reader) return;
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      
+      buffer += decoder.decode(value, { stream: true });
+      
+      // Gemini REST stream starts with [ and ends with ]
+      // Each chunk is a JSON object followed by a comma (except the last one)
+      let cleaned = buffer.trim();
+      if (cleaned.startsWith('[')) cleaned = cleaned.slice(1);
+      if (cleaned.endsWith(']')) cleaned = cleaned.slice(0, -1);
+
+      const parts = cleaned.split('},');
+      for (let i = 0; i < parts.length - 1; i++) {
+        try {
+          const part = parts[i] + '}';
+          const json = JSON.parse(part);
+          const content = json.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (content) yield content;
+          buffer = buffer.slice(buffer.indexOf(parts[i]) + parts[i].length + 2);
+        } catch (e) {
+          // Incomplete part, wait for more
+        }
+      }
+    }
+    
+    // Final part
+    let finalCleaned = buffer.trim();
+    if (finalCleaned.startsWith('[')) finalCleaned = finalCleaned.slice(1);
+    if (finalCleaned.endsWith(']')) finalCleaned = finalCleaned.slice(0, -1);
+    if (finalCleaned.endsWith(',')) finalCleaned = finalCleaned.slice(0, -1);
+    
+    if (finalCleaned) {
+      try {
+        const json = JSON.parse(finalCleaned);
+        const content = json.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (content) yield content;
+      } catch {}
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

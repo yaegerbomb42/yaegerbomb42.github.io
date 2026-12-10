@@ -1,0 +1,85 @@
+/**
+ * HERCULES - LLM-Powered Agent Name Generator
+ * 
+ * Allows agents (or their parents) to creatively name themselves using an LLM.
+ * Falls back to the classic random generator if LLM is unavailable.
+ */
+
+import { getProviderManager } from '../llm/index.js';
+
+/**
+ * Generate a creative name using the LLM
+ * @param {string} role - The agent's role
+ * @param {string} parentName - Optional parent agent's name (for family naming)
+ * @param {string} context - Optional context about the task or project
+ * @returns {Promise<{name: string, backstory: string}>}
+ */
+export async function generateLLMName(role, parentName = null, context = null) {
+    const llm = getProviderManager();
+
+    const prompt = parentName
+        ? `You are ${parentName}, a legendary AI agent. You are spawning a new child agent with the role "${role}". 
+           Give your child a unique, memorable name that reflects their role and your lineage.
+           Be creative! Names can be funny, mythological, tech-inspired, or completely original.
+           ${context ? `Context: ${context}` : ''}
+           
+           Respond with ONLY a JSON object:
+           {"name": "TheName", "backstory": "A one-sentence origin story for this agent"}`
+        : role === 'Repair Engineer'
+            ? `You are an AI Repair Engineer. Your purpose is to fix bugs with surgical precision. 
+               Choose a name that sounds like a master craftsman, a healer of code, or a precise instrument.
+               Examples: Hephaestus, Patchwork, Mender, Suture, Debugger-X.
+               ${context ? `Context: ${context}` : ''}
+               Respond with ONLY a JSON object:
+               {"name": "TheName", "backstory": "A one-sentence origin story explaining why you chose this name"}`
+            : `You are a newly awakened AI agent with the role "${role}". 
+               Choose your own name - something that captures your essence, your purpose, your vibe.
+               Be creative! Names can be funny, mythological, tech-inspired, or completely original.
+               ${context ? `Context: ${context}` : ''}
+               
+               Respond with ONLY a JSON object:
+               {"name": "TheName", "backstory": "A one-sentence origin story explaining why you chose this name"}`;
+
+    try {
+        const response = await llm.complete({
+            messages: [{ role: 'user', content: prompt }],
+            temperature: 0.9, // High creativity
+            maxTokens: 150,
+        });
+
+        // Parse the response
+        const jsonMatch = response.content.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+            const parsed = JSON.parse(jsonMatch[0]);
+            return {
+                name: parsed.name || 'Unnamed',
+                backstory: parsed.backstory || 'A mysterious agent with unknown origins.',
+            };
+        }
+    } catch (error) {
+        console.error('❌ LLM naming failed used fallback. Reason:', error.message);
+        if (error.response) console.error('LLM Response:', error.response);
+    }
+
+    // Fallback to a simple generated name
+    return {
+        name: `Agent-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
+        backstory: 'Born from the void when creativity failed.',
+    };
+}
+
+/**
+ * Generate a name for a child agent (parent names the child)
+ */
+export async function parentNameChild(parentName, childRole, context = null) {
+    return generateLLMName(childRole, parentName, context);
+}
+
+/**
+ * Generate a self-chosen name (agent names itself)
+ */
+export async function selfName(role, context = null) {
+    return generateLLMName(role, null, context);
+}
+
+export default generateLLMName;

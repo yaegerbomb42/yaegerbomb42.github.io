@@ -1,0 +1,1031 @@
+import { useEffect, useRef, useMemo, useState } from 'react';
+import { useGameStore } from '../store/useGameStore';
+import { saveGeneratedGame } from '../services/gameCatalog';
+import { motion, AnimatePresence } from 'framer-motion';
+import { useSound } from '../context/SoundContext';
+import { Persona } from './Persona';
+import { useNarratorStore, getJoinQuip, getGameStartQuip, getGameIntroQuip, getResultsQuip, getBetweenGameQuip } from '../store/useNarratorStore';
+import type { Player, GameState } from '../store/useGameStore';
+import { Narrator } from './Narrator';
+import { HostRecoveryBar } from './HostRecoveryBar';
+
+
+// Game Host Components
+import { HOST_COMPONENTS } from '../games/gameRegistry';
+import CategorySelector from './ui/CategorySelector';
+import GameIntro from './ui/GameIntro';
+import { GAME_INSTRUCTIONS } from '../constants/gameInstructions';
+import { LeaderboardOverlay } from './LeaderboardOverlay';
+
+const QRCode = ({ url, size = 280 }: { url: string; size?: number }) => {
+    const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&data=${encodeURIComponent(url)}&bgcolor=0d0f1a&color=00d4ff&margin=10&qzone=2`;
+    return (
+        <div className="relative group">
+            {/* Outer glow ring */}
+            <div className="absolute inset-0 rounded-[2.5rem] bg-gradient-to-r from-cyan-500/30 via-purple-500/30 to-pink-500/30 blur-xl group-hover:blur-2xl transition-all duration-500" />
+            {/* Border frame */}
+            <div className="absolute inset-0 rounded-[2.5rem] bg-gradient-to-r from-cyan-400/40 via-purple-400/40 to-pink-400/40 p-[3px]">
+                <div className="w-full h-full rounded-[2.3rem] bg-[#0d0f1a]" />
+            </div>
+            <img
+                src={qrUrl}
+                alt="QR Code"
+                className="relative rounded-[2.2rem] shadow-2xl"
+                style={{ width: size, height: size }}
+            />
+            {/* Corner accents */}
+            <div className="absolute -top-1 -left-1 w-4 h-4 border-t-2 border-l-2 border-cyan-400 rounded-tl-xl" />
+            <div className="absolute -top-1 -right-1 w-4 h-4 border-t-2 border-r-2 border-pink-400 rounded-tr-xl" />
+            <div className="absolute -bottom-1 -left-1 w-4 h-4 border-b-2 border-l-2 border-purple-400 rounded-bl-xl" />
+            <div className="absolute -bottom-1 -right-1 w-4 h-4 border-b-2 border-r-2 border-cyan-400 rounded-br-xl" />
+        </div>
+    );
+};
+
+const RANK_COLORS = ['text-yellow-400', 'text-slate-300', 'text-orange-500'];
+const RANK_GLOWS = ['shadow-[0_0_15px_rgba(234,179,8,0.3)]', 'shadow-[0_0_10px_rgba(148,163,184,0.2)]', 'shadow-[0_0_10px_rgba(249,115,22,0.2)]'];
+const RANK_BADGES = ['👑', '🥈', '🥉'];
+
+const PersistentLeaderboard = ({ gameState, players }: { gameState: GameState, players: Player[] }) => {
+    if (gameState?.status === 'LOBBY' || gameState?.status === 'GAME_SELECT') return null;
+
+    const sortedPlayers = players.filter(p => !p.isHost).sort((a, b) => b.score - a.score);
+    const maxScore = sortedPlayers[0]?.score || 1;
+
+    // Compute dense ranks (tied scores = same rank)
+    const ranks: number[] = [];
+    let currentRank = 1;
+    for (let i = 0; i < sortedPlayers.length; i++) {
+        if (i > 0 && sortedPlayers[i].score < sortedPlayers[i - 1].score) {
+            currentRank = i + 1;
+        }
+        ranks.push(currentRank);
+    }
+
+    return (
+        <motion.div
+            initial={{ x: 120, opacity: 0 }}
+            animate={{ x: 0, opacity: 1 }}
+            transition={{ type: 'spring', damping: 22, stiffness: 100 }}
+            className="fixed right-4 top-28 bottom-8 w-72 z-[60] flex flex-col overflow-hidden"
+            style={{
+                background: 'linear-gradient(180deg, rgba(10,11,20,0.85) 0%, rgba(13,15,26,0.95) 100%)',
+                backdropFilter: 'blur(40px)',
+                borderRadius: '2rem',
+                border: '1px solid rgba(255,255,255,0.06)',
+                boxShadow: '0 25px 80px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.05)',
+            }}
+        >
+            {/* Header */}
+            <div className="px-6 pt-5 pb-3 border-b border-white/5">
+                <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                        <motion.div
+                            animate={{ rotate: [0, 10, -10, 0] }}
+                            transition={{ repeat: Infinity, duration: 3 }}
+                            className="text-lg"
+                        >
+                            🏆
+                        </motion.div>
+                        <h2 className="text-[10px] font-black uppercase tracking-[0.3em] text-white/60">Global Standings</h2>
+                    </div>
+                    <div className="flex items-center gap-1">
+                        <div className="w-1.5 h-1.5 bg-cyan-400 rounded-full animate-pulse" />
+                        <span className="text-[8px] font-black text-cyan-400/60 uppercase tracking-wider">LIVE</span>
+                    </div>
+                </div>
+            </div>
+
+            {/* Player List */}
+            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2 custom-scrollbar">
+                {sortedPlayers.map((p, i) => {
+                    const barWidth = maxScore > 0 ? (p.score / maxScore) * 100 : 0;
+                    const rank = ranks[i];
+                    const isTop3 = rank <= 3;
+                    const rankIndex = Math.min(rank - 1, 2);
+
+                    return (
+                        <motion.div
+                            key={p.id}
+                            layout
+                            transition={{ type: 'spring', damping: 25, stiffness: 200 }}
+                            className={`relative flex items-center gap-3 px-3 py-2.5 rounded-xl border transition-all duration-300 ${
+                                isTop3
+                                    ? `border-white/10 ${RANK_GLOWS[rankIndex]}`
+                                    : 'border-transparent'
+                            }`}
+                            style={{
+                                background: isTop3
+                                    ? 'rgba(255,255,255,0.04)'
+                                    : 'rgba(255,255,255,0.015)',
+                            }}
+                        >
+                            {/* Score bar background */}
+                            <motion.div
+                                className="absolute inset-0 rounded-xl opacity-[0.06]"
+                                initial={{ width: '0%' }}
+                                animate={{ width: `${barWidth}%` }}
+                                transition={{ duration: 0.8, ease: 'easeOut' }}
+                                style={{
+                                    background: rank === 1
+                                        ? 'linear-gradient(90deg, rgba(234,179,8,0.4), transparent)'
+                                        : rank === 2
+                                            ? 'linear-gradient(90deg, rgba(148,163,184,0.3), transparent)'
+                                            : rank === 3
+                                                ? 'linear-gradient(90deg, rgba(249,115,22,0.3), transparent)'
+                                                : 'linear-gradient(90deg, rgba(255,255,255,0.1), transparent)',
+                                }}
+                            />
+
+                            {/* Rank */}
+                            <div className="relative w-6 text-center shrink-0">
+                                {isTop3 ? (
+                                    <motion.span
+                                        className="text-sm"
+                                        animate={rank === 1 ? { scale: [1, 1.2, 1] } : {}}
+                                        transition={{ repeat: Infinity, duration: 2 }}
+                                    >
+                                        {RANK_BADGES[rankIndex]}
+                                    </motion.span>
+                                ) : (
+                                    <span className="text-[10px] font-black text-white/20 tabular-nums">#{rank}</span>
+                                )}
+                            </div>
+
+                            {/* Avatar + Name */}
+                            <div className="flex items-center gap-2 flex-1 min-w-0">
+                                <span className="text-lg shrink-0">{p.avatar || '👤'}</span>
+                                <span className={`font-black text-[11px] uppercase tracking-wider truncate ${
+                                    isTop3 ? RANK_COLORS[rankIndex] : 'text-white/50'
+                                }`}>
+                                    {p.name}
+                                </span>
+                            </div>
+
+                            {/* Score */}
+                            <motion.span
+                                key={p.score}
+                                initial={{ scale: 1.3, color: '#22d3ee' }}
+                                animate={{ scale: 1, color: isTop3 ? '#ffffff' : 'rgba(255,255,255,0.4)' }}
+                                className="font-black text-sm tabular-nums shrink-0"
+                            >
+                                {p.score.toLocaleString()}
+                            </motion.span>
+                        </motion.div>
+                    );
+                })}
+            </div>
+
+            {/* Footer */}
+            <div className="px-6 py-3 border-t border-white/5">
+                <div className="flex items-center justify-between">
+                    <span className="text-[8px] font-black text-white/15 uppercase tracking-[0.2em]">{sortedPlayers.length} Players</span>
+                    <span className="text-[8px] font-black text-white/15 uppercase tracking-[0.2em]">gamewithfam</span>
+                </div>
+            </div>
+        </motion.div>
+    );
+};
+
+const getRatingFeedback = (val: number) => {
+    if (val <= 2) return "Complete Garbage! 🗑️";
+    if (val <= 4) return "Meh, needs work... ⚙️";
+    if (val <= 6) return "Not bad! 👍";
+    if (val <= 8) return "Super fun! 🔥";
+    return "Absolute Masterpiece! 👑";
+};
+
+const HostLogic = () => {
+    const gameState = useGameStore(s => s.gameState);
+    const createRoom = useGameStore(s => s.createRoom);
+    const setRoomName = useGameStore(s => s.setRoomName);
+    const backToLobby = useGameStore(s => s.backToLobby);
+    const startGame = useGameStore(s => s.startGame);
+    const selectGame = useGameStore(s => s.selectGame);
+    const publicRoomPreference = useGameStore(s => s.publicRoomPreference);
+    const setRole = useGameStore(s => s.setRole);
+    const continuousMode = useGameStore(s => s.continuousMode);
+    const setContinuousMode = useGameStore(s => s.setContinuousMode);
+    const [localRoomName, setLocalRoomName] = useState('');
+    const { setBGM, playClick } = useSound();
+    const { speak } = useNarratorStore();
+
+    // AI Game Rating & Persistence States
+    const [rating, setRating] = useState<number>(7);
+    const [hasRated, setHasRated] = useState<boolean>(false);
+    const [isSaving, setIsSaving] = useState<boolean>(false);
+    const [saveStatus, setSaveStatus] = useState<'IDLE' | 'SAVED' | 'DISCARDED' | 'FAILED'>('IDLE');
+
+    const handleSubmitRating = async (userRating: number) => {
+        if (hasRated || isSaving) return;
+        setIsSaving(true);
+        setRating(userRating);
+
+        const gameName = gameState?.currentGame === 'AI_MASHUP' ? 'AI Mashup' : (gameState?.currentGame === 'TRIVIA' ? 'Custom Trivia' : (gameState?.currentGame || 'AI Game'));
+        const gameDesc = gameState?.currentGame === 'AI_MASHUP' 
+            ? 'Guess the bizarre prompt that generated this AI output!' 
+            : (gameState?.currentGame === 'TRIVIA' ? 'Custom AI‑generated trivia party experience!' : 'Custom AI generated party game experience!');
+        
+        const gameDataToSave = {
+            name: gameName,
+            description: gameDesc,
+            icon: gameState?.currentGame === 'TRIVIA' ? '🔮' : '🤖',
+            minPlayers: 1,
+            rounds: gameState?.gameData?.totalRounds || 5,
+            timePerRound: 25,
+            gameType: gameState?.currentGame || 'AI_MASHUP',
+            rules: gameState?.currentGame === 'TRIVIA' ? [
+                'Test your knowledge with AI generated questions',
+                'Select the correct answer as fast as possible',
+                'Score streaks to earn maximum points!'
+            ] : [
+                'Analyze the AI‑generated prompt context',
+                'Submit your best guess of the exact keyword combination',
+                'Score points based on word overlap and closeness!'
+            ],
+            questions: gameState?.gameData?.questions || undefined,
+            prompts: gameState?.gameData?.activeMashups || undefined,
+            isAIGenerated: true as const
+        };
+
+        try {
+            const savedId = await saveGeneratedGame(gameDataToSave, userRating);
+            if (savedId) {
+                setSaveStatus('SAVED');
+            } else if (userRating < 5) {
+                setSaveStatus('DISCARDED');
+            } else {
+                setSaveStatus('FAILED');
+            }
+        } catch (e) {
+            console.error('Failed to save rated game:', e);
+            setSaveStatus('FAILED');
+        } finally {
+            setIsSaving(false);
+            setHasRated(true);
+        }
+    };
+
+    useEffect(() => {
+        (window as any).narratorStore = { speak };
+    }, [speak]);
+
+    useEffect(() => {
+        const unlockAudio = () => {
+            try {
+                playClick();
+            } catch (e) {}
+            window.removeEventListener('click', unlockAudio);
+            window.removeEventListener('keydown', unlockAudio);
+        };
+        window.addEventListener('click', unlockAudio);
+        window.addEventListener('keydown', unlockAudio);
+        return () => {
+            window.removeEventListener('click', unlockAudio);
+            window.removeEventListener('keydown', unlockAudio);
+        };
+    }, [playClick]);
+
+    const players = useMemo(
+        () => Object.values(gameState?.players || {}).filter(p => !p.isHost),
+        [gameState?.players]
+    );
+    const playerCount = players.length;
+
+    const lastBGMStatus = useRef<string | null>(null);
+    useEffect(() => {
+        const status = gameState?.status;
+        if (status === lastBGMStatus.current) return;
+        lastBGMStatus.current = status || null;
+
+        if (status === 'LOBBY' || status === 'GAME_SELECT') {
+            setBGM('LOBBY');
+        } else if (status === 'PLAYING') {
+            setBGM('GAME', gameState?.currentGame ?? undefined);
+        } else if (status === 'RESULTS') {
+            setBGM('RESULTS');
+        }
+    }, [gameState?.status, gameState?.currentGame, setBGM]);
+
+    const prevPlayerCountRef = useRef(0);
+    const hasCreatedRoom = useRef(false);
+
+    useEffect(() => {
+        if (!hasCreatedRoom.current) {
+            hasCreatedRoom.current = true;
+            createRoom('Host', publicRoomPreference, localRoomName || 'Party Lobby');
+        }
+    }, [createRoom, publicRoomPreference, localRoomName]);
+
+    // Savage narrator for player joins
+    useEffect(() => {
+        if (gameState?.status === 'LOBBY' && playerCount > prevPlayerCountRef.current) {
+            const newPlayer = players[playerCount - 1];
+            if (newPlayer) {
+                const quip = getJoinQuip(newPlayer.name);
+                speak(quip.text, quip.mood);
+            }
+        }
+        prevPlayerCountRef.current = playerCount;
+    }, [gameState?.status, playerCount, players, speak]);
+
+    // ═══ NARRATOR ENGINE — Big Personality Mode ═══
+    const prevStatusRef = useRef<string | null>(null);
+    useEffect(() => {
+        const status = gameState?.status;
+        const prev = prevStatusRef.current;
+
+        // INTRO: GameIntro owns the AI hype line. HostLogic only adds rules in category mode
+        // so continuous intros aren't cut mid-sentence by the short countdown.
+        if (status === 'INTRO' && prev !== 'INTRO' && gameState?.currentGame) {
+            const instructions = GAME_INSTRUCTIONS[gameState.currentGame];
+            const isContinuous = !!(continuousMode || gameState.continuousMode);
+            if (instructions && !isContinuous && gameState.currentGame !== 'TRIVIA') {
+                // Stagger slightly so it lands after the GameIntro opener
+                setTimeout(() => {
+                    speak(instructions.explanation, 'neutral');
+                    speak("Quick rules!", 'hype');
+                    instructions.steps.forEach((step, i) => speak(`${i + 1}. ${step}`, 'neutral'));
+                    speak("Let's GO!", 'hype');
+                }, 1800);
+            } else if (instructions && isContinuous) {
+                // One short canned closer — GameIntro already fired the opener
+                const hype = getGameIntroQuip(gameState.currentGame);
+                // Skip if GameIntro is narrating; only fire a punchy closer near end of short intro
+                setTimeout(() => speak("Let's GO!", hype.mood), 3500);
+            }
+        }
+        // PLAYING: Quick game start quip if skipped intro
+        else if (status === 'PLAYING' && prev !== 'PLAYING' && prev !== 'INTRO') {
+            const quip = getGameStartQuip();
+            speak(quip.text, quip.mood);
+        }
+        // RESULTS: Announce winner + roast loser
+        else if (status === 'RESULTS' && prev !== 'RESULTS') {
+            const sorted = Object.values(gameState?.players || {})
+                .filter(p => !p.isHost)
+                .sort((a, b) => b.score - a.score);
+            
+            if (sorted.length > 0) {
+                // Winner announcement
+                const winQuip = getResultsQuip('winner', sorted[0].name);
+                speak(winQuip.text, winQuip.mood);
+                
+                // Roast last place if more than 2 players
+                if (sorted.length >= 3) {
+                    const lastPlayer = sorted[sorted.length - 1];
+                    const loseQuip = getResultsQuip('loser', lastPlayer.name);
+                    speak(loseQuip.text, loseQuip.mood);
+                }
+                
+                // Close game or between-game banter
+                const betweenQuip = getBetweenGameQuip();
+                speak(betweenQuip.text, betweenQuip.mood);
+            }
+        }
+        // GAME_SELECT: Vault opening commentary
+        else if (status === 'GAME_SELECT' && prev === 'RESULTS') {
+            speak("The VAULT is OPEN! What are we playing next? Choose wisely... or don't! I don't care!", 'hype');
+        }
+
+        prevStatusRef.current = status || null;
+    }, [gameState?.status, gameState?.currentGame, gameState?.players, speak]);
+
+    if (!gameState) return (
+        <div className="flex h-screen items-center justify-center bg-[#0d0f1a]">
+            <motion.div
+                animate={{ rotate: 360 }}
+                transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
+                className="w-16 h-16 border-4 border-cyan-500 border-t-transparent rounded-full"
+            />
+        </div>
+    );
+
+    const joinUrl = `${window.location.origin}?code=${gameState.roomCode}`;
+
+    return (
+        <div className="h-screen flex flex-col bg-[#0d0f1a] text-white overflow-hidden font-['Outfit']">
+            <Narrator />
+            <Persona />
+            <HostRecoveryBar />
+            
+            {/* DEV SIMULATION TOOLS */}
+            {import.meta.env.DEV && (
+                <div className="fixed bottom-4 left-4 z-[100] flex gap-2">
+                    <button 
+                        onClick={() => {
+                            const code = gameState.roomCode;
+                            for (let i = 1; i <= 3; i++) {
+                                window.open(`${window.location.origin}/?code=${code}&bot=true&botId=${i}`, '_blank');
+                            }
+                        }}
+                        className="px-4 py-2 bg-purple-600 rounded-full text-[10px] font-black uppercase tracking-widest border border-white/20 shadow-2xl hover:bg-purple-500 transition-colors pointer-events-auto"
+                    >
+                        Spawn 3 Bots
+                    </button>
+                    <button 
+                        onClick={() => setContinuousMode(!continuousMode)}
+                        className={`px-4 py-2 ${continuousMode ? 'bg-cyan-600' : 'bg-white/10'} rounded-full text-[10px] font-black uppercase tracking-widest border border-white/20 shadow-2xl transition-colors pointer-events-auto`}
+                    >
+                        Auto: {continuousMode ? 'ON' : 'OFF'}
+                    </button>
+                </div>
+            )}
+
+            <PersistentLeaderboard gameState={gameState} players={players} />
+            <main className="flex-1 relative flex flex-col z-10 min-h-0 overflow-hidden">
+                <AnimatePresence mode="wait">
+                    {gameState.status === 'LOBBY' && (
+                        <motion.div 
+                            key="lobby" 
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            exit={{ opacity: 0 }}
+                            className="w-full h-full flex"
+                        >
+                            <motion.aside
+                                initial={{ x: -100, opacity: 0 }}
+                                animate={{ x: 0, opacity: 1 }}
+                                className="w-[320px] bg-black/30 border-r border-cyan-500/20 p-8 flex flex-col gap-10 items-center z-20"
+                            >
+                                <div className="text-center">
+                                    <h1 className="text-4xl font-black mb-1">
+                                        <span className="text-cyan-400">FAM</span>
+                                        <span className="text-pink-500">GAME</span>
+                                    </h1>
+                                    <p className="text-[10px] font-bold text-white/20 uppercase tracking-[0.4em]">Party Time</p>
+                                </div>
+
+                                <div className="rounded-3xl bg-gradient-to-br from-cyan-500/10 to-pink-500/10 backdrop-blur-sm border border-cyan-500/30 shadow-[0_0_30px_rgba(34,211,238,0.3)] p-6 w-full flex flex-col items-center gap-4">
+                                    <div className="bg-white p-2 rounded-2xl">
+                                        <QRCode url={joinUrl} size={180} />
+                                    </div>
+                                    <div className="text-center">
+                                        <p className="text-[10px] font-bold text-white/40 uppercase tracking-widest mb-1">Scan to Join</p>
+                                        <p className="text-4xl font-black tabular-nums tracking-tighter text-cyan-400">{gameState.roomCode}</p>
+                                    </div>
+                                </div>
+
+                                {/* Room Name */}
+                                <div className="w-full flex flex-col gap-2">
+                                    <span className="text-[10px] font-black uppercase tracking-widest text-white/30">Room Name</span>
+                                    <input
+                                        type="text"
+                                        value={gameState.roomName || localRoomName || 'Party Lobby'}
+                                        onChange={(e) => {
+                                            const v = e.target.value;
+                                            setLocalRoomName(v);
+                                            setRoomName(v);
+                                        }}
+                                        maxLength={24}
+                                        className="w-full h-12 bg-white/[0.03] text-center text-lg font-black text-white rounded-xl border border-white/10 focus:border-cyan-500 focus:bg-cyan-500/5 outline-none transition-all"
+                                    />
+                                </div>
+
+                                <div className="w-full">
+                                    <div className="flex items-center justify-between mb-2">
+                                        <span className="text-xs font-bold text-white/60 uppercase tracking-wider">Game Mode</span>
+                                        <span className="text-xs font-bold text-cyan-400">{continuousMode ? 'Continuous' : 'Category'}</span>
+                                    </div>
+                                    <button
+                                        onClick={() => setContinuousMode(!continuousMode)}
+                                        className={`w-full py-3 rounded-2xl font-bold text-sm uppercase tracking-wider transition-all ${continuousMode ? 'bg-gradient-to-r from-cyan-500 to-blue-500' : 'bg-gradient-to-r from-pink-500 to-purple-500'} text-white shadow-lg hover:scale-[1.02]`}
+                                    >
+                                        {continuousMode ? 'Continuous Play' : 'Category Select'}
+                                    </button>
+                                </div>
+
+                                <div className="mt-auto w-full flex flex-col gap-4">
+                                    <button
+                                        onClick={() => {
+                                            if (continuousMode) {
+                                                startGame();
+                                            } else {
+                                                useGameStore.getState().openGameSelect();
+                                            }
+                                        }}
+                                        disabled={continuousMode && playerCount === 0}
+                                        className={`w-full py-5 rounded-2xl font-black text-xl uppercase tracking-widest transition-all ${continuousMode && playerCount === 0
+                                            ? 'bg-white/5 text-white/10 cursor-not-allowed'
+                                            : 'bg-gradient-to-r from-cyan-500 to-green-500 text-white shadow-lg shadow-cyan-500/30 active:scale-95'
+                                            }`}
+                                    >
+                                        {continuousMode ? 'Start Game' : 'Select Game'}
+                                    </button>
+                                    <button
+                                        onClick={() => setRole('NONE')}
+                                        className="w-full py-4 rounded-2xl bg-white/5 hover:bg-white/10 text-white/40 hover:text-white transition-all text-xs font-bold uppercase tracking-widest border border-white/5"
+                                    >
+                                        Menu
+                                    </button>
+                                </div>
+                            </motion.aside>
+
+                            <div className="flex-1 p-10 flex flex-col gap-8 relative z-10 overflow-hidden">
+                                <div className="flex justify-between items-center mb-4">
+                                    <div>
+                                        <h2 className="text-5xl font-black mb-2 text-cyan-400">Party Lobby</h2>
+                                        <p className="text-white/40 font-medium">Waiting for players to join the party...</p>
+                                    </div>
+                                </div>
+
+                                <div className={`grid gap-4 content-start flex-1 overflow-y-auto pr-2 custom-scrollbar ${
+                                    playerCount <= 4 ? 'grid-cols-2 lg:grid-cols-4' :
+                                    playerCount <= 8 ? 'grid-cols-3 lg:grid-cols-4' :
+                                    playerCount <= 12 ? 'grid-cols-4 lg:grid-cols-5' :
+                                    'grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
+                                }`}>
+                                    {players.map((player) => (
+                                        <motion.div
+                                            key={player.id}
+                                            initial={{ scale: 0.8, opacity: 0 }}
+                                            animate={{ scale: 1, opacity: 1 }}
+                                            className={`rounded-2xl bg-gradient-to-br from-white/5 to-transparent backdrop-blur-sm border border-cyan-500/20 shadow-[0_0_20px_rgba(34,211,238,0.15)] flex flex-col items-center gap-2 group ${
+                                                playerCount > 8 ? 'p-3' : 'p-5'
+                                            }`}
+                                        >
+                                            <div
+                                                className={`rounded-xl flex items-center justify-center shadow-lg border-2 ${
+                                                    playerCount > 8 ? 'w-12 h-12 text-3xl' : 'w-16 h-16 text-4xl'
+                                                }`}
+                                                style={{ backgroundColor: `${player.color}20`, borderColor: player.color }}
+                                            >
+                                                {player.avatar}
+                                            </div>
+                                            <p className={`font-black truncate w-full text-center ${
+                                                playerCount > 8 ? 'text-sm' : 'text-base'
+                                            }`}>{player.name}</p>
+                                        </motion.div>
+                                    ))}
+                                </div>
+                            </div>
+                        </motion.div>
+                    )}
+
+                    {gameState.status === 'PLAYING' && (
+                        <motion.div 
+                            key="playing" 
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            exit={{ opacity: 0 }}
+                            className="w-full h-full flex items-center justify-center relative z-20"
+                        >
+                            {(() => {
+                                const HostComponent = HOST_COMPONENTS[gameState.currentGame || ''];
+                                if (HostComponent) {
+                                    return <HostComponent gameState={gameState} />;
+                                }
+                                return (
+                                    <div className="text-center">
+                                        <h2 className="text-4xl font-black text-white mb-4 uppercase">Loading Round...</h2>
+                                        <button onClick={backToLobby} className="px-8 py-4 bg-white/10 text-white rounded-full font-bold">Back to Lobby</button>
+                                    </div>
+                                );
+                            })()}
+                        </motion.div>
+                    )}
+
+                    {gameState.status === 'GAME_SELECT' && (
+                        <CategorySelector 
+                            playerCount={playerCount}
+                            onSelect={selectGame}
+                            pickWarning={gameState.gameData?.pickWarning}
+                        />
+                    )}
+
+                    {gameState.status === 'INTRO' && gameState.currentGame && (
+                        gameState.currentGame === 'TRIVIA' ? (() => {
+                            const HostComponent = HOST_COMPONENTS['TRIVIA'];
+                            return HostComponent ? <HostComponent gameState={gameState} /> : null;
+                        })() : (
+                            <GameIntro
+                                gameId={gameState.currentGame}
+                                countdown={gameState.gameData?.introCountdown || 0}
+                                maxCountdown={gameState.gameData?.introMax || gameState.gameData?.introCountdown || 14}
+                                playerNames={players.filter(p => !p.isHost).map(p => p.name)}
+                                continuous={!!(continuousMode || gameState.continuousMode)}
+                                variant="host"
+                            />
+                        )
+                    )}
+
+                    {(gameState.status === 'LEADERBOARD' || (gameState.status === 'PLAYING' && gameState.phase === 'LEADERBOARD')) && (() => {
+                        const entries = players.map(p => ({
+                            name: p.name,
+                            score: p.score,
+                            delta: (gameState.gameData?.roundResults?.[p.id] as any)?.points || 0,
+                            avatar: p.avatar,
+                            color: p.color
+                        }));
+                        return (
+                            <LeaderboardOverlay 
+                                entries={entries} 
+                            />
+                        );
+                    })()}
+
+                    {gameState.status === 'RESULTS' && (() => {
+                        const sorted = Object.values(gameState?.players || {})
+                            .filter(p => !p.isHost)
+                            .sort((a, b) => b.score - a.score);
+                        const gold = sorted[0];
+                        const silver = sorted[1];
+                        const bronze = sorted[2];
+                        const rest = sorted.slice(3);
+
+                        return (
+                        <motion.div 
+                            key="results" 
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            exit={{ opacity: 0 }}
+                            className="w-full h-full flex flex-col items-center justify-center relative overflow-hidden"
+                            style={{ background: 'radial-gradient(ellipse at 50% 20%, rgba(234,179,8,0.08) 0%, transparent 60%)' }}
+                        >
+                            {/* Ambient background particles */}
+                            <div className="absolute inset-0 pointer-events-none overflow-hidden">
+                                {Array.from({ length: 20 }).map((_, i) => (
+                                    <motion.div
+                                        key={i}
+                                        className="absolute w-1 h-1 bg-yellow-400/20 rounded-full"
+                                        style={{ left: `${Math.random() * 100}%`, top: `${Math.random() * 100}%` }}
+                                        animate={{ 
+                                            y: [0, -200], 
+                                            opacity: [0, 0.8, 0],
+                                            scale: [0, 1, 0]
+                                        }}
+                                        transition={{ 
+                                            duration: 3 + Math.random() * 4, 
+                                            repeat: Infinity, 
+                                            delay: Math.random() * 5,
+                                            ease: 'easeOut'
+                                        }}
+                                    />
+                                ))}
+                            </div>
+
+                            {/* Auto-advance banner */}
+                            {gameState.gameData?.nextGameCountdown !== undefined && (
+                                <motion.div 
+                                    initial={{ y: -100 }}
+                                    animate={{ y: 0 }}
+                                    className="absolute top-0 left-0 right-0 z-[70]"
+                                    style={{
+                                        background: 'linear-gradient(90deg, #06b6d4, #3b82f6, #06b6d4)',
+                                        backgroundSize: '200% 100%',
+                                    }}
+                                >
+                                    <div className="py-3 text-center">
+                                        <span className="text-black font-black uppercase tracking-[0.4em] text-sm">
+                                            Next Game in {gameState.gameData.nextGameCountdown}s
+                                        </span>
+                                    </div>
+                                    <motion.div 
+                                        className="h-1 bg-black/20"
+                                        initial={{ width: '100%' }}
+                                        animate={{ width: '0%' }}
+                                        transition={{ duration: 10, ease: 'linear' }}
+                                    />
+                                </motion.div>
+                            )}
+
+                            {/* Title */}
+                            <motion.div
+                                initial={{ y: -40, opacity: 0 }}
+                                animate={{ y: 0, opacity: 1 }}
+                                transition={{ delay: 0.2 }}
+                                className="mb-8 text-center relative z-10"
+                            >
+                                <h2 className="text-5xl md:text-7xl font-black italic tracking-tighter uppercase relative">
+                                    <span className="absolute inset-0 blur-2xl opacity-30 bg-gradient-to-r from-yellow-400 via-white to-yellow-400 bg-clip-text text-transparent">FINAL STANDINGS</span>
+                                    <span className="bg-gradient-to-b from-white via-white/90 to-white/40 bg-clip-text text-transparent">FINAL STANDINGS</span>
+                                </h2>
+                                <div className="flex items-center justify-center gap-3 mt-2">
+                                    <div className="h-px w-16 bg-gradient-to-r from-transparent to-yellow-500/30" />
+                                    <span className="text-[10px] font-black text-yellow-500/40 uppercase tracking-[0.3em]">Who reigns supreme?</span>
+                                    <div className="h-px w-16 bg-gradient-to-l from-transparent to-yellow-500/30" />
+                                </div>
+                            </motion.div>
+
+                            {/* ═══ PODIUM ═══ */}
+                            <div className="flex items-end justify-center gap-4 md:gap-8 mb-8 relative z-10" style={{ height: '420px' }}>
+                                
+                                {/* 2nd Place — Silver */}
+                                {silver && (
+                                    <motion.div 
+                                        initial={{ y: 300, opacity: 0 }}
+                                        animate={{ y: 0, opacity: 1 }}
+                                        transition={{ delay: 0.8, type: 'spring', damping: 14 }}
+                                        className="flex flex-col items-center"
+                                    >
+                                        <motion.div 
+                                            animate={{ y: [0, -5, 0] }}
+                                            transition={{ repeat: Infinity, duration: 3, delay: 0.5 }}
+                                            className="text-5xl md:text-7xl mb-3 relative"
+                                        >
+                                            {silver.avatar}
+                                        </motion.div>
+                                        <div 
+                                            className="w-28 md:w-44 h-44 md:h-52 rounded-t-3xl flex flex-col items-center justify-between py-5 px-3 relative overflow-hidden"
+                                            style={{
+                                                background: 'linear-gradient(180deg, rgba(148,163,184,0.15) 0%, rgba(148,163,184,0.05) 100%)',
+                                                borderTop: '3px solid rgba(148,163,184,0.4)',
+                                                boxShadow: '0 -10px 40px rgba(148,163,184,0.1)',
+                                            }}
+                                        >
+                                            <span className="text-xl">🥈</span>
+                                            <div className="text-center">
+                                                <p className="text-slate-300 font-black text-3xl mb-1">2nd</p>
+                                                <p className="text-white font-bold text-sm truncate w-full">{silver.name}</p>
+                                                <motion.p 
+                                                    initial={{ opacity: 0 }}
+                                                    animate={{ opacity: 1 }}
+                                                    transition={{ delay: 1.5 }}
+                                                    className="text-slate-400 font-black text-lg tabular-nums mt-1"
+                                                >
+                                                    {silver.score.toLocaleString()}
+                                                </motion.p>
+                                            </div>
+                                        </div>
+                                    </motion.div>
+                                )}
+
+                                {/* 1st Place — Gold */}
+                                {gold && (
+                                    <motion.div 
+                                        initial={{ y: 350, opacity: 0 }}
+                                        animate={{ y: 0, opacity: 1 }}
+                                        transition={{ delay: 0.3, type: 'spring', damping: 12 }}
+                                        className="flex flex-col items-center z-10"
+                                    >
+                                        <motion.div 
+                                            animate={{ y: [0, -12, 0] }}
+                                            transition={{ repeat: Infinity, duration: 2 }}
+                                            className="relative mb-4"
+                                        >
+                                            {/* Crown with glow */}
+                                            <motion.span 
+                                                className="absolute -top-10 left-1/2 -translate-x-1/2 text-5xl"
+                                                animate={{ 
+                                                    scale: [1, 1.15, 1],
+                                                    filter: ['drop-shadow(0 0 10px rgba(234,179,8,0.5))', 'drop-shadow(0 0 25px rgba(234,179,8,0.8))', 'drop-shadow(0 0 10px rgba(234,179,8,0.5))']
+                                                }}
+                                                transition={{ repeat: Infinity, duration: 2 }}
+                                            >
+                                                👑
+                                            </motion.span>
+                                            <span className="text-7xl md:text-9xl">{gold.avatar}</span>
+                                        </motion.div>
+                                        <div 
+                                            className="w-36 md:w-56 h-60 md:h-72 rounded-t-[2.5rem] flex flex-col items-center justify-between py-6 px-4 relative overflow-hidden"
+                                            style={{
+                                                background: 'linear-gradient(180deg, rgba(234,179,8,0.15) 0%, rgba(234,179,8,0.03) 100%)',
+                                                borderTop: '4px solid rgba(234,179,8,0.5)',
+                                                boxShadow: '0 -15px 60px rgba(234,179,8,0.15), 0 0 80px rgba(234,179,8,0.05)',
+                                            }}
+                                        >
+                                            {/* Gold shimmer effect */}
+                                            <motion.div 
+                                                className="absolute inset-0 opacity-10"
+                                                animate={{ backgroundPosition: ['0% 0%', '100% 100%'] }}
+                                                transition={{ repeat: Infinity, duration: 3, ease: 'linear' }}
+                                                style={{
+                                                    backgroundImage: 'linear-gradient(45deg, transparent 30%, rgba(234,179,8,0.3) 50%, transparent 70%)',
+                                                    backgroundSize: '200% 200%',
+                                                }}
+                                            />
+                                            <span className="text-2xl">🏆</span>
+                                            <div className="text-center relative z-10">
+                                                <p className="text-yellow-400 font-black text-5xl mb-1">1st</p>
+                                                <p className="text-white font-black text-xl truncate w-full">{gold.name}</p>
+                                                <motion.p 
+                                                    initial={{ opacity: 0, scale: 0.5 }}
+                                                    animate={{ opacity: 1, scale: 1 }}
+                                                    transition={{ delay: 1, type: 'spring' }}
+                                                    className="text-yellow-300 font-black text-2xl tabular-nums mt-2"
+                                                    style={{ textShadow: '0 0 20px rgba(234,179,8,0.5)' }}
+                                                >
+                                                    {gold.score.toLocaleString()}
+                                                </motion.p>
+                                            </div>
+                                        </div>
+                                    </motion.div>
+                                )}
+
+                                {/* 3rd Place — Bronze */}
+                                {bronze && (
+                                    <motion.div 
+                                        initial={{ y: 250, opacity: 0 }}
+                                        animate={{ y: 0, opacity: 1 }}
+                                        transition={{ delay: 1.2, type: 'spring', damping: 16 }}
+                                        className="flex flex-col items-center"
+                                    >
+                                        <motion.div 
+                                            animate={{ y: [0, -4, 0] }}
+                                            transition={{ repeat: Infinity, duration: 3.5, delay: 1 }}
+                                            className="text-4xl md:text-6xl mb-3"
+                                        >
+                                            {bronze.avatar}
+                                        </motion.div>
+                                        <div 
+                                            className="w-24 md:w-36 h-32 md:h-40 rounded-t-2xl flex flex-col items-center justify-between py-4 px-3 relative overflow-hidden"
+                                            style={{
+                                                background: 'linear-gradient(180deg, rgba(249,115,22,0.12) 0%, rgba(249,115,22,0.03) 100%)',
+                                                borderTop: '2px solid rgba(249,115,22,0.35)',
+                                                boxShadow: '0 -8px 30px rgba(249,115,22,0.08)',
+                                            }}
+                                        >
+                                            <span className="text-lg">🥉</span>
+                                            <div className="text-center">
+                                                <p className="text-orange-500 font-black text-2xl mb-1">3rd</p>
+                                                <p className="text-white font-bold text-xs truncate w-full">{bronze.name}</p>
+                                                <motion.p 
+                                                    initial={{ opacity: 0 }}
+                                                    animate={{ opacity: 1 }}
+                                                    transition={{ delay: 1.8 }}
+                                                    className="text-orange-400/70 font-black text-sm tabular-nums mt-1"
+                                                >
+                                                    {bronze.score.toLocaleString()}
+                                                </motion.p>
+                                            </div>
+                                        </div>
+                                    </motion.div>
+                                )}
+                            </div>
+
+                            {/* Rest of players — condensed list */}
+                            {rest.length > 0 && (
+                                <motion.div 
+                                    initial={{ opacity: 0, y: 20 }}
+                                    animate={{ opacity: 1, y: 0 }}
+                                    transition={{ delay: 2 }}
+                                    className="flex flex-wrap justify-center gap-3 mb-8 max-w-2xl relative z-10"
+                                >
+                                    {rest.map((p, i) => (
+                                        <div 
+                                            key={p.id} 
+                                            className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/5 border border-white/5"
+                                        >
+                                            <span className="text-[10px] font-black text-white/20">#{i + 4}</span>
+                                            <span className="text-sm">{p.avatar}</span>
+                                            <span className="text-xs font-bold text-white/50">{p.name}</span>
+                                            <span className="text-xs font-black text-white/30 tabular-nums">{p.score.toLocaleString()}</span>
+                                        </div>
+                                    ))}
+                                </motion.div>
+                            )}
+
+                            {/* AI-Generated Game Rating UI */}
+                            {gameState.currentGame === 'AI_MASHUP' && (
+                                <motion.div 
+                                    initial={{ opacity: 0, scale: 0.95 }}
+                                    animate={{ opacity: 1, scale: 1 }}
+                                    transition={{ delay: 2.1 }}
+                                    className="w-full max-w-md mx-auto mb-8 p-6 rounded-3xl border relative overflow-hidden z-10 backdrop-blur-xl"
+                                    style={{
+                                        background: 'linear-gradient(135deg, rgba(255,255,255,0.07) 0%, rgba(255,255,255,0.02) 100%)',
+                                        borderColor: 'rgba(255,255,255,0.1)',
+                                        boxShadow: '0 8px 32px 0 rgba(0, 0, 0, 0.37)'
+                                    }}
+                                >
+                                    {/* Glow decoration */}
+                                    <div className="absolute -top-12 -right-12 w-24 h-24 bg-cyan-500/20 rounded-full blur-2xl pointer-events-none" />
+                                    <div className="absolute -bottom-12 -left-12 w-24 h-24 bg-purple-500/20 rounded-full blur-2xl pointer-events-none" />
+                                    
+                                    <h3 className="text-center font-black uppercase text-xs tracking-[0.25em] text-cyan-400 mb-3 flex items-center justify-center gap-2">
+                                        🤖 Rate this AI-Generated Game
+                                    </h3>
+
+                                    {!hasRated ? (
+                                        <div className="flex flex-col items-center">
+                                            {/* Dynamic Rating Feedback */}
+                                            <div className="h-10 flex items-center justify-center mb-4">
+                                                <motion.span 
+                                                    key={rating}
+                                                    initial={{ opacity: 0, y: 5 }}
+                                                    animate={{ opacity: 1, y: 0 }}
+                                                    className="text-white font-bold text-lg text-center"
+                                                >
+                                                    {getRatingFeedback(rating)}
+                                                </motion.span>
+                                            </div>
+
+                                            {/* Rating Number Display */}
+                                            <div className="text-5xl font-black text-white tracking-tight mb-4 select-none relative">
+                                                <span className="bg-gradient-to-r from-cyan-400 to-purple-400 bg-clip-text text-transparent">
+                                                    {rating}
+                                                </span>
+                                                <span className="text-white/20 text-2xl font-bold">/10</span>
+                                            </div>
+
+                                            {/* Custom Slider */}
+                                            <div className="w-full px-2 mb-6">
+                                                <input 
+                                                    type="range" 
+                                                    min="0" 
+                                                    max="10" 
+                                                    step="1"
+                                                    value={rating} 
+                                                    onChange={(e) => setRating(Number(e.target.value))}
+                                                    className="w-full h-2 rounded-full appearance-none cursor-pointer bg-white/10 outline-none accent-cyan-400 focus:accent-cyan-300"
+                                                    style={{
+                                                        background: `linear-gradient(to right, #22d3ee 0%, #a855f7 ${rating * 10}%, rgba(255,255,255,0.1) ${rating * 10}%, rgba(255,255,255,0.1) 100%)`
+                                                    }}
+                                                />
+                                            </div>
+
+                                            {/* Submit button */}
+                                            <button 
+                                                onClick={() => handleSubmitRating(rating)}
+                                                disabled={isSaving}
+                                                className="w-full py-3.5 rounded-2xl font-black uppercase tracking-widest text-xs transition-all duration-300 hover:scale-[1.02] active:scale-[0.98] border text-white relative overflow-hidden group flex items-center justify-center gap-2"
+                                                style={{
+                                                    background: 'linear-gradient(135deg, rgba(34,211,238,0.2) 0%, rgba(168,85,247,0.2) 100%)',
+                                                    borderColor: 'rgba(34,211,238,0.4)',
+                                                    boxShadow: '0 4px 20px rgba(34,211,238,0.15)'
+                                                }}
+                                            >
+                                                {isSaving ? (
+                                                    <>
+                                                        <svg className="animate-spin -ml-1 mr-3 h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                                                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                                        </svg>
+                                                        Saving to Catalog...
+                                                    </>
+                                                ) : "Submit Rating"}
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <motion.div 
+                                            initial={{ opacity: 0, scale: 0.9 }}
+                                            animate={{ opacity: 1, scale: 1 }}
+                                            className="flex flex-col items-center py-4 text-center"
+                                        >
+                                            {saveStatus === 'SAVED' && (
+                                                <>
+                                                    <div className="w-12 h-12 rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 text-2xl mb-3 shadow-[0_0_20px_rgba(16,185,129,0.2)]">
+                                                        ✓
+                                                    </div>
+                                                    <p className="text-white font-bold text-lg mb-1">Successfully Saved!</p>
+                                                    <p className="text-white/40 text-xs tracking-wider uppercase">Persisted into the Community Catalog</p>
+                                                </>
+                                            )}
+                                            {saveStatus === 'DISCARDED' && (
+                                                <>
+                                                    <div className="w-12 h-12 rounded-full bg-slate-500/20 border border-slate-500/40 flex items-center justify-center text-slate-400 text-xl mb-3">
+                                                        🗑️
+                                                    </div>
+                                                    <p className="text-white font-bold text-lg mb-1">Rating Submitted!</p>
+                                                    <p className="text-white/40 text-xs tracking-wider uppercase">Rated {rating}/10 &mdash; below threshold (5+ required to save)</p>
+                                                </>
+                                            )}
+                                            {saveStatus === 'FAILED' && (
+                                                <>
+                                                    <div className="w-12 h-12 rounded-full bg-rose-500/20 border border-rose-500/40 flex items-center justify-center text-rose-400 text-xl mb-3 shadow-[0_0_20px_rgba(244,63,94,0.2)]">
+                                                        ⚠️
+                                                    </div>
+                                                    <p className="text-white font-bold text-lg mb-1">Feedback Logged!</p>
+                                                    <p className="text-white/40 text-xs tracking-wider uppercase">Thank you for rating!</p>
+                                                </>
+                                            )}
+                                        </motion.div>
+                                    )}
+                                </motion.div>
+                            )}
+
+                            {/* Action Buttons */}
+                            <motion.div 
+                                initial={{ opacity: 0, y: 20 }}
+                                animate={{ opacity: 1, y: 0 }}
+                                transition={{ delay: 2.2 }}
+                                className="flex gap-4 relative z-10"
+                            >
+                                <button 
+                                    onClick={backToLobby} 
+                                    className="px-10 py-4 rounded-2xl bg-white/5 hover:bg-white/10 text-white/40 hover:text-white font-black uppercase tracking-widest border border-white/10 transition-all duration-300 text-sm"
+                                >
+                                    Lobby
+                                </button>
+                                <button 
+                                    onClick={startGame} 
+                                    className="px-14 py-4 rounded-2xl font-black uppercase tracking-widest text-white text-sm transition-all duration-300 hover:scale-105 active:scale-95 relative overflow-hidden group"
+                                    style={{
+                                        background: 'linear-gradient(135deg, #06b6d4, #3b82f6)',
+                                        boxShadow: '0 0 40px rgba(6,182,212,0.3), 0 10px 30px rgba(0,0,0,0.3)',
+                                    }}
+                                >
+                                    <span className="relative z-10">Next Game</span>
+                                    <div className="absolute inset-0 bg-gradient-to-r from-cyan-400 to-blue-500 opacity-0 group-hover:opacity-100 transition-opacity duration-300" />
+                                </button>
+                            </motion.div>
+                        </motion.div>
+                        );
+                    })()}
+                </AnimatePresence>
+            </main>
+        </div >
+    );
+};
+
+export default HostLogic;

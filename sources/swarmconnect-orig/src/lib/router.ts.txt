@@ -1,0 +1,138 @@
+// SwarmConnect — Arena-Grade Dynamic Router
+// Routes only to Azure deployments that are live right now.
+
+import { MODEL_CATALOG } from './models';
+import { DEPLOYED_CATALOG_IDS, DEFAULT_WEB_MODEL } from './azure-fleet';
+
+export interface RouteDecision {
+  model: string;
+  provider: string;
+  reason: string;
+  confidence: number;
+  category: string;
+}
+
+interface Signal {
+  name: string;
+  keywords: string[];
+  patterns?: RegExp[];
+  targetCategory: string;
+  preferredModels: string[];
+  weight: number;
+}
+
+const DEPLOYED_SET = new Set<string>(DEPLOYED_CATALOG_IDS);
+
+const SIGNALS: Signal[] = [
+  {
+    name: 'Deep Reasoning & Analysis',
+    keywords: ['why', 'explain', 'reason', 'logic', 'math', 'proof', 'calculate', 'optimize', 'derive', 'complex', 'abstract', 'solve', 'theory', 'theorem', 'equation', 'integral', 'derivative', 'probability', 'statistics', 'algorithm', 'complexity', 'analyze', 'compare', 'evaluate', 'philosophy', 'ethical', 'debate', 'argument', 'hypothesis', 'scientific'],
+    patterns: [/\d+[\+\-\*\/\^]\d+/g, /\\frac|\\sqrt|\\sum/g],
+    targetCategory: 'reasoning',
+    preferredModels: ['aws-pool', 'strong-pool', 'deepseek-v4-flash'],
+    weight: 1.6,
+  },
+  {
+    name: 'Code & Systems Engineering',
+    keywords: ['code', 'function', 'bug', 'debug', 'javascript', 'typescript', 'python', 'rust', 'react', 'api', 'sql', 'refactor', 'compile', 'syntax', 'json', 'npm', 'docker', 'test', 'git', 'endpoint', 'architecture', 'database'],
+    targetCategory: 'code',
+    preferredModels: ['aws-pool', 'fw-kimi-k2.7-code', 'deepseek-v4-flash'],
+    weight: 1.5,
+  },
+  {
+    name: 'General Chat',
+    keywords: [],
+    targetCategory: 'general',
+    preferredModels: [],
+    weight: 0,
+  },
+];
+
+export function estimateTokenLength(text: string): number {
+  return Math.ceil(text.length / 3.8);
+}
+
+function scoreSignal(text: string, signal: Signal): number {
+  const t = text.toLowerCase();
+  let score = 0;
+  for (const kw of signal.keywords) {
+    if (t.includes(kw)) score += 1;
+  }
+  for (const pattern of signal.patterns ?? []) {
+    pattern.lastIndex = 0;
+    const matches = t.match(pattern);
+    if (matches) score += matches.length * 1.5;
+  }
+  return score * signal.weight;
+}
+
+export type RoutingPreference = 'smartest' | 'cheapest' | 'balanced';
+
+export function analyzeAndRouteModel(text: string): RouteDecision {
+  const tokenLength = estimateTokenLength(text);
+
+  // Large context threshold (> 16,000 tokens) automatically routes to aws-pool or azure-pool
+  if (tokenLength > 16000) {
+    return {
+      model: 'aws-pool',
+      provider: 'litellm',
+      reason: `Large context payload (~${tokenLength} tokens) → routed to aws-pool for high-capacity context.`,
+      confidence: 98,
+      category: 'large_context',
+    };
+  }
+
+  const scores: Map<string, { score: number; signal: string }> = new Map();
+
+  for (const signal of SIGNALS) {
+    const s = scoreSignal(text, signal);
+    if (s <= 0) continue;
+
+    for (let i = 0; i < signal.preferredModels.length; i++) {
+      const modelId = signal.preferredModels[i];
+      if (!DEPLOYED_SET.has(modelId)) continue;
+
+      const positionBonus = (signal.preferredModels.length - i) / signal.preferredModels.length;
+      let totalScore = s * positionBonus;
+
+      const existing = scores.get(modelId);
+      if (!existing || existing.score < totalScore) {
+        scores.set(modelId, { score: totalScore, signal: signal.name });
+      }
+    }
+  }
+
+  let bestModel = '';
+  let bestScore = 0;
+  let bestSignal = 'General';
+
+  for (const [modelId, data] of scores) {
+    if (data.score > bestScore) {
+      bestScore = data.score;
+      bestModel = modelId;
+      bestSignal = data.signal;
+    }
+  }
+
+  const maxPossible = Math.max(10, bestScore * 2);
+  const confidence = Math.min(98, Math.round((bestScore / maxPossible) * 100));
+
+  if (!bestModel || confidence < 30) {
+    return {
+      model: DEFAULT_WEB_MODEL,
+      provider: 'azure',
+      reason: `General query — routed to ${DEFAULT_WEB_MODEL}.`,
+      confidence: 90,
+      category: 'general',
+    };
+  }
+
+  const entry = MODEL_CATALOG.find((m) => m.id === bestModel);
+  return {
+    model: bestModel,
+    provider: entry?.provider || 'azure',
+    reason: `Classified as ${bestSignal} → routed to ${entry?.name || bestModel}.`,
+    confidence,
+    category: bestSignal.toLowerCase(),
+  };
+}

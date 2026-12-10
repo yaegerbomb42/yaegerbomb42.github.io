@@ -1,0 +1,142 @@
+/**
+ * SmartWorkAI Bulk Code & Asset Generation Engine
+ * Generates frontend layouts, components, icons, and structures.
+ */
+
+import { chatCompletion } from './llmPool.js';
+
+export interface UIAssetInput {
+  prompt: string;
+  quantity: number;
+  assetTypes: string[];
+  formats: string[];
+}
+
+export interface UIAsset {
+  title: string;
+  type: string;
+  format: string;
+  code: string;
+  description: string;
+}
+
+export class SmartWorkAIAssetEngine {
+  /**
+   * Dispatches parallel LLM API completions for toggled asset types.
+   */
+  async generateBulk(input: UIAssetInput): Promise<UIAsset[]> {
+    const promises: Promise<UIAsset[]>[] = [];
+
+    // Distribute quantity across requested asset types
+    const baseQtyPerType = Math.max(1, Math.floor(input.quantity / input.assetTypes.length));
+    const remain = input.quantity % input.assetTypes.length;
+
+    for (let i = 0; i < input.assetTypes.length; i++) {
+      const type = input.assetTypes[i];
+      const count = baseQtyPerType + (i < remain ? 1 : 0);
+      const formats = input.formats.length > 0 ? input.formats : ['React JSX (Tailwind)'];
+
+      promises.push(this.generateForType(input.prompt, type, count, formats));
+    }
+
+    const results = await Promise.all(promises);
+    return results.flat().slice(0, input.quantity);
+  }
+
+  private async generateForType(
+    userPrompt: string,
+    assetType: string,
+    count: number,
+    formats: string[],
+  ): Promise<UIAsset[]> {
+    const formatList = formats.join(', ');
+    const systemPrompt = `You are SmartWorkAI component generator, an expert full-stack developer.
+Create exactly ${count} different visual design variants/components of the type: "${assetType}".
+
+Available Format options: ${formatList}.
+Ensure the output matches one of these formats per variant.
+
+Return ONLY a valid JSON object in the exact shape below, without markdown blocks or conversational text.
+{
+  "variants": [
+    {
+      "title": "Variant Title (e.g. Modern Dark Hero)",
+      "type": "${assetType}",
+      "format": "Selected Format",
+      "code": "Self-contained React component with inline Tailwind classes or raw inline SVG, or HTML code. Do NOT import third-party packages, only use lucide-react icons if format is React JSX.",
+      "description": "Short explanation of styling decisions and micro-interactions"
+    }
+  ]
+}`;
+
+    const promptMessage = `User intent: "${userPrompt}"
+Asset type: "${assetType}"
+Variants needed: ${count}
+Preferred formats: ${formatList}
+
+Produce highly-aesthetic, responsive, production-ready frontend components or icons using Tailwind CSS classes. Use beautiful color gradients, dark card patterns, glassmorphism, glowing borders, or micro-animations.`;
+
+    try {
+      const { content } = await chatCompletion({
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: promptMessage },
+        ],
+        temperature: 0.7,
+        max_tokens: 4000,
+        timeoutMs: 45_000,
+        race: true,
+      });
+
+      return this.parseJSONResponse(content, assetType);
+    } catch (err) {
+      console.error(`Failed generation for ${assetType}:`, err);
+      // Fallback fallback asset
+      return Array.from({ length: count }).map((_, i) => ({
+        title: `Generic ${assetType} Variant ${i + 1}`,
+        type: assetType,
+        format: formats[0],
+        code: this.getStaticFallbackCode(assetType, formats[0]),
+        description: 'Auto-generated placeholder fallback due to connection timeout.',
+      }));
+    }
+  }
+
+  private parseJSONResponse(rawContent: string, assetType: string): UIAsset[] {
+    let clean = rawContent.trim();
+    if (clean.startsWith('```')) {
+      clean = clean.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
+    }
+
+    try {
+      const parsed = JSON.parse(clean) as { variants?: UIAsset[] };
+      if (Array.isArray(parsed.variants)) {
+        return parsed.variants;
+      }
+    } catch {
+      const match = clean.match(/\{[\s\S]*\}/);
+      if (match) {
+        try {
+          const parsed = JSON.parse(match[0]) as { variants?: UIAsset[] };
+          if (Array.isArray(parsed.variants)) {
+            return parsed.variants;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    throw new Error('Failed to parse AI response into valid variant structure');
+  }
+
+  private getStaticFallbackCode(type: string, format: string): string {
+    if (type.toLowerCase() === 'svg icons') {
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="w-12 h-12 text-emerald-500"><rect width="18" height="18" x="3" y="3" rx="2" /><path d="M9 17V7l7 5-7 5Z" /></svg>`;
+    }
+    if (format.includes('JSX')) {
+      return `import React from 'react';\n\nexport default function FallbackComponent() {\n  return (\n    <div className="p-8 bg-zinc-900 border border-zinc-800 rounded-2xl text-center">\n      <h3 className="text-lg font-bold text-white mb-2">SmartWorkAI Component</h3>\n      <p className="text-zinc-400 text-sm">Failed to stream full model completion. Edit this fallback component code.</p>\n    </div>\n  );\n}`;
+    }
+    return `<div class="p-8 bg-zinc-900 border border-zinc-800 rounded-2xl text-center">\n  <h3 class="text-lg font-bold text-white mb-2">SmartWorkAI Component</h3>\n  <p class="text-zinc-400 text-sm">Failed to stream full model completion. Edit this fallback component code.</p>\n</div>`;
+  }
+}

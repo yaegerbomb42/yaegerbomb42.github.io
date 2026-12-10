@@ -1,0 +1,77 @@
+import sharp from "sharp";
+import path from "path";
+import fs from "fs";
+
+const THUMB_SIZE = 320;
+
+function getFileCategory(type: string): { color: string; label: string; icon: "code" | "doc" | "archive" | "data" | "generic" } {
+  if (type.startsWith("image/")) return { color: "#3B82F6", label: "IMG", icon: "generic" };
+  if (type.startsWith("video/")) return { color: "#A855F7", label: "VID", icon: "generic" };
+  if (type.startsWith("audio/")) return { color: "#10B981", label: "AUD", icon: "generic" };
+  if (type.includes("pdf")) return { color: "#EF4444", label: "PDF", icon: "doc" };
+  if (type.includes("document") || type.includes("msword")) return { color: "#3B82F6", label: "DOC", icon: "doc" };
+  if (type.includes("spreadsheet") || type.includes("excel") || type === "text/csv") return { color: "#22C55E", label: "XLS", icon: "data" };
+  if (type.includes("presentation") || type.includes("powerpoint")) return { color: "#F97316", label: "PPT", icon: "doc" };
+  if (type.includes("zip") || type.includes("tar") || type.includes("gzip") || type.includes("rar")) return { color: "#78716C", label: "ZIP", icon: "archive" };
+  if (type.startsWith("text/")) return { color: "#FCD34D", label: "TXT", icon: "code" };
+  if (type.includes("json") || type.includes("javascript") || type.includes("css") || type.includes("html") || type.includes("xml")) return { color: "#FCD34D", label: "CODE", icon: "code" };
+  return { color: "#6B7280", label: "FILE", icon: "generic" };
+}
+
+function generateFileIconCard(category: ReturnType<typeof getFileCategory>, fileName: string): Buffer {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${THUMB_SIZE}" height="${THUMB_SIZE}" viewBox="0 0 ${THUMB_SIZE} ${THUMB_SIZE}">
+  <rect width="${THUMB_SIZE}" height="${THUMB_SIZE}" rx="24" fill="#1a1a2e"/>
+  <rect width="${THUMB_SIZE}" height="${THUMB_SIZE}" rx="24" fill="${category.color}" opacity="0.12"/>
+  <rect x="2" y="2" width="${THUMB_SIZE - 4}" height="${THUMB_SIZE - 4}" rx="22" fill="none" stroke="${category.color}" stroke-opacity="0.2" stroke-width="2"/>
+
+  <rect x="${(THUMB_SIZE - 80) / 2}" y="${THUMB_SIZE / 2 - 80}" width="80" height="100" rx="12" fill="${category.color}" opacity="0.25" stroke="${category.color}" stroke-opacity="0.5" stroke-width="1.5"/>
+  <path d="M${(THUMB_SIZE - 80) / 2 + 50} ${THUMB_SIZE / 2 - 80} L${(THUMB_SIZE - 80) / 2 + 80} ${THUMB_SIZE / 2 - 50} L${(THUMB_SIZE - 80) / 2 + 50} ${THUMB_SIZE / 2 - 50} Z" fill="${category.color}" opacity="0.4"/>
+
+  <text x="${THUMB_SIZE / 2}" y="${THUMB_SIZE / 2 + 58}" text-anchor="middle" fill="${category.color}" font-family="system-ui, sans-serif" font-size="20" font-weight="700" opacity="0.9">${category.label}</text>
+
+  ${
+    fileName.length > 24
+      ? `<text x="${THUMB_SIZE / 2}" y="${THUMB_SIZE / 2 + 88}" text-anchor="middle" fill="#ffffff" font-family="system-ui, sans-serif" font-size="11" opacity="0.35">${escapeXml(fileName.slice(0, 24))}…</text>`
+      : `<text x="${THUMB_SIZE / 2}" y="${THUMB_SIZE / 2 + 88}" text-anchor="middle" fill="#ffffff" font-family="system-ui, sans-serif" font-size="11" opacity="0.35">${escapeXml(fileName)}</text>`
+  }
+</svg>`;
+
+  return Buffer.from(svg);
+}
+
+function escapeXml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+export async function generateThumbnail(filePath: string, mimeType: string, fileName: string): Promise<string> {
+  const category = getFileCategory(mimeType);
+
+  if (mimeType.startsWith("image/")) {
+    const thumbName = `thumb_${Date.now()}.webp`;
+    const workspaceMatch = filePath.match(/storage\/([^/]+)\//);
+    const workspace = workspaceMatch ? workspaceMatch[1] : "regular";
+    const thumbDir = path.join(process.cwd(), "storage", workspace, "thumbnails");
+    if (!fs.existsSync(thumbDir)) fs.mkdirSync(thumbDir, { recursive: true });
+    const thumbPath = path.join(thumbDir, thumbName);
+
+    await sharp(filePath)
+      .resize(THUMB_SIZE, THUMB_SIZE, { fit: "cover", position: "center" })
+      .webp({ quality: 80 })
+      .toFile(thumbPath);
+
+    return `/storage/${workspace}/thumbnails/${thumbName}`;
+  }
+
+  // Non-image files: render SVG icon card via sharp
+  const svgBuffer = generateFileIconCard(category, fileName);
+  const thumbName = `thumb_${Date.now()}.webp`;
+  const workspaceMatch = filePath.match(/storage\/([^/]+)\//);
+  const workspace = workspaceMatch ? workspaceMatch[1] : "regular";
+  const thumbDir = path.join(process.cwd(), "storage", workspace, "thumbnails");
+  if (!fs.existsSync(thumbDir)) fs.mkdirSync(thumbDir, { recursive: true });
+  const thumbPath = path.join(thumbDir, thumbName);
+
+  await sharp(svgBuffer).resize(THUMB_SIZE, THUMB_SIZE).webp({ quality: 80 }).toFile(thumbPath);
+
+  return `/storage/${workspace}/thumbnails/${thumbName}`;
+}

@@ -1,0 +1,43 @@
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { BrowserRouter } from 'react-router-dom';
+import { tokensCssVariables } from '@director/ui';
+import { App } from './App.js';
+import { AppProvider } from './lib/store.js';
+// Self-hosted fonts (Phase 11 §1.3): Inter 400/500/600/700 + JetBrains
+// Mono 400/500/600 via @fontsource, bundled by Vite — no external
+// Google Fonts request, typography works offline. font-display: swap
+// comes from the fontsource CSS.
+import '@fontsource/inter/400.css';
+import '@fontsource/inter/500.css';
+import '@fontsource/inter/600.css';
+import '@fontsource/inter/700.css';
+import '@fontsource/jetbrains-mono/400.css';
+import '@fontsource/jetbrains-mono/500.css';
+import '@fontsource/jetbrains-mono/600.css';
+import './index.css';
+
+// Design tokens are the single source of truth (packages/ui/src/tokens.ts).
+const style = document.createElement('style');
+style.textContent = tokensCssVariables();
+document.head.appendChild(style);
+
+// PWA (D-127): register the hand-written service worker in production
+// only — a dev-time SW would serve stale bundles while iterating.
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+  });
+}
+
+const root = document.getElementById('root');
+if (root === null) throw new Error('Missing #root element');
+createRoot(root).render(
+  <StrictMode>
+    <BrowserRouter basename="/director">
+      <AppProvider>
+        <App />
+      </AppProvider>
+    </BrowserRouter>
+  </StrictMode>,
+);

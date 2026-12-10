@@ -1,0 +1,232 @@
+"use client";
+
+import React, { useState, useEffect, useCallback } from "react";
+import { useAuth } from "@/lib/auth-context";
+import { itemsService } from "@/lib/firestore";
+import Link from "next/link";
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { BarChart3, TrendingUp, Calendar, Activity, Zap, CheckCircle2 } from "lucide-react";
+import { ActivityChart } from "@/components/analytics/activity-chart";
+import { CategoryPieChart } from "@/components/analytics/category-pie-chart";
+import { HabitHeatmap } from "@/components/analytics/habit-heatmap";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Button } from "@/components/ui/button";
+
+export default function AnalyticsPage() {
+  const { user } = useAuth();
+  const [loading, setLoading] = useState(true);
+  const [stats, setStats] = useState({
+    activeGoals: 0,
+    completionRate: 0,
+    focusTimeStr: "0h",
+    currentStreak: 0,
+    hasData: false
+  });
+
+  const loadData = useCallback(async () => {
+    if (!user) return;
+    try {
+      const allItems = await itemsService.list(user.uid);
+      
+      if (allItems.length === 0) {
+        setStats(prev => ({ ...prev, hasData: false }));
+        return;
+      }
+
+      let activeGoals = 0;
+      let totalTodosAndGoals = 0;
+      let completedTodosAndGoals = 0;
+      let maxStreak = 0;
+      let totalFocusMinutes = 0;
+
+      allItems.forEach(item => {
+        const itemType = item.type as string;
+        const anyItem = item as unknown as { streak?: number; duration?: number };
+        if (itemType === 'goal') {
+          if (item.status !== 'completed') activeGoals++;
+          totalTodosAndGoals++;
+          if (item.status === 'completed') completedTodosAndGoals++;
+        } else if (itemType === 'todo') {
+          totalTodosAndGoals++;
+          if (item.status === 'completed') completedTodosAndGoals++;
+        } else if (itemType === 'habit') {
+          if (anyItem.streak && anyItem.streak > maxStreak) maxStreak = anyItem.streak;
+        } else if (itemType === 'focus') {
+          if (anyItem.duration) totalFocusMinutes += anyItem.duration;
+        }
+      });
+
+      const completionRate = totalTodosAndGoals > 0 
+        ? Math.round((completedTodosAndGoals / totalTodosAndGoals) * 100) 
+        : 0;
+
+      const focusHours = (totalFocusMinutes / 60).toFixed(1);
+
+      setStats({
+        activeGoals,
+        completionRate,
+        focusTimeStr: `${focusHours}h`,
+        currentStreak: maxStreak,
+        hasData: true
+      });
+    } catch (error) {
+      console.error("Failed to load analytics data:", error);
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (user) {
+      loadData();
+    } else {
+      setLoading(false);
+    }
+  }, [user, loadData]);
+
+  if (loading) {
+    return (
+      <div className="p-8 max-w-6xl mx-auto space-y-8">
+        <Skeleton className="h-16 w-64" />
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+          {[...Array(4)].map((_, i) => (
+            <Skeleton key={i} className="h-32 w-full" />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+           <Skeleton className="md:col-span-2 h-80" />
+           <Skeleton className="h-80" />
+        </div>
+        <Skeleton className="h-80" />
+      </div>
+    );
+  }
+
+  if (!stats.hasData) {
+    return (
+      <div className="p-8 max-w-6xl mx-auto">
+        <div className="flex flex-col items-center justify-center min-h-[60vh] text-center space-y-6">
+          <div className="p-6 bg-primary/10 rounded-full">
+            <BarChart3 className="w-16 h-16 text-primary" />
+          </div>
+          <div className="space-y-2 max-w-md">
+            <h2 className="text-3xl font-bold">Start tracking to see analytics</h2>
+            <p className="text-muted-foreground text-lg">
+              Your analytics dashboard will populate automatically as you add and complete tasks, goals, and habits.
+            </p>
+          </div>
+          <div className="flex gap-4">
+            <Link href="/todos">
+              <Button size="lg" className="gap-2">
+                <CheckCircle2 className="w-5 h-5" />
+                Add a Todo
+              </Button>
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-8 max-w-6xl mx-auto space-y-8 animate-in fade-in duration-500">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-3 mb-2">
+            <div className="p-3 bg-primary/10 rounded-2xl">
+              <BarChart3 className="w-8 h-8 text-primary" />
+            </div>
+            <h1 className="text-4xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-primary to-primary/60">
+              Analytics
+            </h1>
+          </div>
+          <p className="text-muted-foreground text-lg">
+            Insights into your productivity journey
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+        <Card className="md:col-span-1 bg-gradient-to-br from-card to-muted/50 border-none shadow-lg">
+          <CardHeader>
+            <CardTitle className="text-sm font-medium text-muted-foreground">Active Goals</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="text-3xl font-bold">{stats.activeGoals}</div>
+          </CardContent>
+        </Card>
+        <Card className="md:col-span-1 bg-gradient-to-br from-card to-muted/50 border-none shadow-lg">
+          <CardHeader>
+            <CardTitle className="text-sm font-medium text-muted-foreground">Completion Rate</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="text-3xl font-bold">{stats.completionRate}%</div>
+          </CardContent>
+        </Card>
+        <Card className="md:col-span-1 bg-gradient-to-br from-card to-muted/50 border-none shadow-lg">
+          <CardHeader>
+            <CardTitle className="text-sm font-medium text-muted-foreground">Total Focus Time</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="text-3xl font-bold">{stats.focusTimeStr}</div>
+          </CardContent>
+        </Card>
+        <Card className="md:col-span-1 bg-gradient-to-br from-card to-muted/50 border-none shadow-lg">
+          <CardHeader>
+            <CardTitle className="text-sm font-medium text-muted-foreground">Max Streak</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="text-3xl font-bold">{stats.currentStreak} Days</div>
+            {stats.currentStreak > 0 && (
+              <p className="text-xs text-orange-500 mt-1 flex items-center">
+                <Zap className="w-3 h-3 mr-1" />
+                Keep it going!
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <Card className="md:col-span-2 border-none shadow-lg overflow-hidden">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <TrendingUp className="w-5 h-5 text-primary" />
+              Activity Trend
+            </CardTitle>
+            <CardDescription>Goals vs Habits completion over time</CardDescription>
+          </CardHeader>
+          <CardContent className="pl-0">
+            <ActivityChart />
+          </CardContent>
+        </Card>
+
+        <Card className="border-none shadow-lg overflow-hidden">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Activity className="w-5 h-5 text-primary" />
+              Distribution
+            </CardTitle>
+            <CardDescription>By Category</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <CategoryPieChart />
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card className="border-none shadow-lg overflow-hidden">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Calendar className="w-5 h-5 text-primary" />
+            Consistency Map
+          </CardTitle>
+          <CardDescription>Visualizing your daily contributions</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <HabitHeatmap />
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

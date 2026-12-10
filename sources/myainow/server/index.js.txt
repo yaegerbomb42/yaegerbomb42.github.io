@@ -1,0 +1,233 @@
+const express = require('express');
+const admin = require('firebase-admin');
+const Stripe = require('stripe');
+
+const PORT = parseInt(process.env.PORT || '8113', 10);
+
+const STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET;
+const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY;
+if (!STRIPE_WEBHOOK_SECRET || !STRIPE_SECRET_KEY) {
+  console.error('FATAL: STRIPE_WEBHOOK_SECRET and STRIPE_SECRET_KEY env vars required');
+  process.exit(1);
+}
+
+const stripe = new Stripe(STRIPE_SECRET_KEY);
+
+const serviceAccount = process.env.FIREBASE_SA_JSON
+  ? JSON.parse(Buffer.from(process.env.FIREBASE_SA_JSON, 'base64').toString())
+  : process.env.GOOGLE_APPLICATION_CREDENTIALS
+    ? require(process.env.GOOGLE_APPLICATION_CREDENTIALS)
+    : null;
+
+if (!serviceAccount) {
+  console.error('FATAL: FIREBASE_SA_JSON (base64) or GOOGLE_APPLICATION_CREDENTIALS not set');
+  process.exit(1);
+}
+
+admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
+const db = admin.firestore();
+
+const TIER_CREDITS = { starter: 50, pro: 500, studio: 2000, unlimited: 10000 };
+
+// Map paid amount (USD cents) → credits; used when metadata is absent.
+const AMOUNT_CREDITS = { 100: 50, 500: 500, 1500: 2000, 5000: 10000 };
+
+const app = express();
+
+// Stripe requires raw body for signature verification
+app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
+  const sig = req.headers['stripe-signature'];
+  let event;
+
+  try {
+    event = stripe.webhooks.constructEvent(req.body, sig, STRIPE_WEBHOOK_SECRET);
+  } catch (err) {
+    console.error('Webhook signature verification failed:', err.message);
+    return res.status(400).json({ error: 'signature verification failed' });
+  }
+
+  if (event.type !== 'checkout.session.completed') {
+    return res.status(200).json({ received: true, event: event.type });
+  }
+
+  const session = event.data.object;
+  const uid = session.client_reference_id;
+  const metaCredits = parseInt(session.metadata?.credits || '0', 10);
+  const credits = metaCredits > 0 ? metaCredits : (AMOUNT_CREDITS[session.amount_total] || 50);
+
+  console.log(`Payment received: uid=${uid}, credits=${credits} (meta=${metaCredits}, amt=${session.amount_total}), customer=${session.customer_details?.email}`);
+
+  // Fallback: match by checkout email (for users who bought before signing in)
+  if (!uid || uid === 'anon') {
+    const email = session.customer_details?.email;
+    if (email) {
+      try {
+        const userRecord = await admin.auth().getUserByEmail(email);
+        const targetUid = userRecord.uid;
+        const ref = db.collection('users').doc(targetUid);
+        await ref.set({ credits: admin.firestore.FieldValue.increment(credits) }, { merge: true });
+        console.log(`Credits added by email: ${email} → ${targetUid}, +${credits}`);
+        return res.status(200).json({ received: true, uid: targetUid });
+      } catch {
+        console.warn(`No Firebase user with email ${email} — credits pending. User must sign up with that email.`);
+        return res.status(200).json({ received: true, note: 'user not found, pending sign-up' });
+      }
+    }
+    console.warn('No uid or email in session — skipping');
+    return res.status(200).json({ received: true, note: 'no uid or email' });
+  }
+
+  try {
+    const ref = db.collection('users').doc(uid);
+    await db.runTransaction(async (t) => {
+      const doc = await t.get(ref);
+      if (!doc.exists) {
+        t.set(ref, { credits, email: session.customer_details?.email || '', createdAt: admin.firestore.FieldValue.serverTimestamp() });
+      } else {
+        t.update(ref, { credits: admin.firestore.FieldValue.increment(credits) });
+      }
+    });
+    console.log(`Credits added: uid=${uid}, +${credits}`);
+  } catch (err) {
+    console.error('Firestore write failed:', err);
+    return res.status(500).json({ error: 'db write failed' });
+  }
+
+  res.status(200).json({ received: true, uid });
+});
+
+app.get('/hc', (_req, res) => res.status(200).send('ok'));
+
+const ADMIN_EMAILS = (process.env.MYAINOW_ADMIN_EMAILS || 'yaeger.james42@gmail.com')
+  .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+const LITELLM_URL = process.env.LITELLM_URL || 'http://litellm-proxy:4000/v1/chat/completions';
+const SWARMCONNECT_URL = process.env.SWARMCONNECT_URL || 'http://swarmconnect:3000/api/v1/chat/completions';
+const LITELLM_KEY = process.env.LITELLM_MASTER_KEY || 'REDACTED_USE_YAEGER_API';
+const POOL_PRIMARY = process.env.LITELLM_POOL_MODEL || 'all-keys-pool';
+const POOL_FALLBACK = process.env.LITELLM_FALLBACK_MODEL || 'groqq';
+const POOL_MAX_TOKENS = 20000;
+
+app.use(express.json({ limit: '2mb' }));
+
+async function callModel(url, key, model, messages, temperature, maxTokens, signal) {
+  const payload = {
+    model,
+    messages,
+    temperature,
+    max_tokens: maxTokens,
+    stream: false,
+  };
+  const upstream = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer ' + key,
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  const text = await upstream.text();
+  if (!upstream.ok) {
+    throw new Error(`Upstream ${upstream.status}: ${text.slice(0, 180)}`);
+  }
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (err) {
+    throw new Error('Invalid JSON from model upstream');
+  }
+  const content = data?.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new Error('Empty message content from upstream');
+  }
+  return { content, model, data };
+}
+
+app.post('/api/studio/chat', async (req, res) => {
+  const hdr = req.headers.authorization || '';
+  const token = hdr.startsWith('Bearer ') ? hdr.slice(7).trim() : '';
+  
+  let email = '';
+  let uid = '';
+  let isUserAdmin = false;
+
+  if (token) {
+    try {
+      const decoded = await admin.auth().verifyIdToken(token);
+      email = String(decoded.email || '').toLowerCase();
+      uid = decoded.uid;
+      isUserAdmin = ADMIN_EMAILS.includes(email);
+    } catch {
+      return res.status(401).json({ error: 'invalid token' });
+    }
+  }
+
+  // Allow admins or users with credits (or initial trial requests)
+  if (!isUserAdmin && uid) {
+    try {
+      const userDoc = await db.collection('users').doc(uid).get();
+      const currentCredits = userDoc.exists ? (userDoc.data()?.credits ?? 0) : 0;
+      if (currentCredits <= 0) {
+        return res.status(402).json({ error: 'insufficient_credits', credits: 0 });
+      }
+    } catch (e) {
+      console.warn('Credit check warning:', e.message);
+    }
+  }
+
+  const messages = req.body && Array.isArray(req.body.messages) ? req.body.messages : null;
+  if (!messages || !messages.length) return res.status(400).json({ error: 'messages required' });
+
+  const maxTokens = Math.min(POOL_MAX_TOKENS, Math.max(64, parseInt(req.body.max_tokens, 10) || (isUserAdmin ? POOL_MAX_TOKENS : 4000)));
+  const temperature = typeof req.body.temperature === 'number' ? req.body.temperature : 0.8;
+  const requestedModel = req.body.model || POOL_PRIMARY;
+
+  const ac = new AbortController();
+  const tid = setTimeout(() => ac.abort(), 120000);
+
+  try {
+    // 1. Try LiteLLM primary pool (all-keys-pool)
+    try {
+      const result = await callModel(LITELLM_URL, LITELLM_KEY, requestedModel, messages, temperature, maxTokens, ac.signal);
+      return res.status(200).json({
+        choices: [{ message: { content: result.content } }],
+        model: requestedModel,
+        via: 'litellm:' + requestedModel,
+      });
+    } catch (err1) {
+      console.warn(`Primary pool (${requestedModel}) failed:`, err1.message);
+    }
+
+    // 2. Try LiteLLM groqq Compound Fleet fallback
+    try {
+      const result = await callModel(LITELLM_URL, LITELLM_KEY, POOL_FALLBACK, messages, temperature, maxTokens, ac.signal);
+      return res.status(200).json({
+        choices: [{ message: { content: result.content } }],
+        model: POOL_FALLBACK,
+        via: 'litellm:' + POOL_FALLBACK,
+      });
+    } catch (err2) {
+      console.warn(`Fallback pool (${POOL_FALLBACK}) failed:`, err2.message);
+    }
+
+    // 3. Try SwarmConnect Hub router
+    try {
+      const result = await callModel(SWARMCONNECT_URL, LITELLM_KEY, 'all-keys-pool', messages, temperature, maxTokens, ac.signal);
+      return res.status(200).json({
+        choices: [{ message: { content: result.content } }],
+        model: 'all-keys-pool',
+        via: 'swarmconnect:all-keys-pool',
+      });
+    } catch (err3) {
+      console.warn('SwarmConnect hub failed:', err3.message);
+    }
+
+    return res.status(503).json({ error: 'all_pools_unavailable', fallback: true });
+  } finally {
+    clearTimeout(tid);
+  }
+});
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`myainow-webhook listening on :${PORT}`);
+});

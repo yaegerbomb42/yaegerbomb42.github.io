@@ -1,0 +1,227 @@
+import { NextResponse } from "next/server";
+import { GoogleGenAI } from "@google/genai";
+import { GEMINI_MODEL } from "@/lib/ai/config";
+import { runSwarm, hasProviders, SwarmEngine } from "@/lib/ai/swarm";
+import { getWatsonXClient } from "@/lib/ai/watsonx";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+type BatchEntry = {
+    id: string;
+    text: string;
+    date: string;
+};
+
+type Goal = {
+    title: string;
+    description: string;
+    metric: string;
+    metricLabel?: string;
+    analysisPreset?: string;
+    customPrompt?: string;
+};
+
+type RoadmapResult = {
+    id: string;
+    score: number;
+    status: "progressing" | "stagnant" | "regressing" | "neutral";
+    insight: string;
+    emoji: string;
+    deepDive: string;
+    metricValue: string | number;
+};
+
+type Body = {
+    entries: BatchEntry[];
+    goal: Goal;
+};
+
+/** Extract and parse a JSON array from raw AI text */
+function parseJsonArray(text: string, expectedLength: number): unknown[] {
+    let jsonText = text;
+    const codeBlockMatch = text.match(/```(?:json)?\s*(\[[\s\S]*?\])\s*```/);
+    if (codeBlockMatch) {
+        jsonText = codeBlockMatch[1];
+    } else {
+        const arrayMatch = text.match(/(\[[\s\S]*\])/);
+        if (arrayMatch) {
+            jsonText = arrayMatch[1];
+        }
+    }
+    jsonText = jsonText.replace(/,\s*([}\]])/g, "$1");
+
+    let results = JSON.parse(jsonText) as unknown[];
+    if (Array.isArray(results) && results.length === expectedLength) return results;
+
+    if (!Array.isArray(results) && expectedLength === 1) {
+        return [results];
+    }
+
+    const objectMatches = [...text.matchAll(/\{[^{}]*"score"\s*:\s*[^}]*\}/g)];
+    if (objectMatches.length === expectedLength) {
+        results = objectMatches.map((m) =>
+            JSON.parse(m[0].replace(/,\s*([}\]])/g, "$1")),
+        );
+        return results;
+    }
+
+    throw new Error(`Expected ${expectedLength} results, got ${Array.isArray(results) ? results.length : "non-array"}`);
+}
+
+function buildPrompt(entries: BatchEntry[], goal: Goal): string {
+    const entriesText = entries
+        .map((e, idx) => `Entry ${idx + 1} (${e.date}):\n${e.text}`)
+        .join("\n\n---\n\n");
+
+    const metricContext = goal.metric === "auto"
+        ? "Determine the most appropriate scoring metric (percentage, 1-10, or count) based on the entry content."
+        : `The user wants to track progress using the metric: "${goal.metric}"${goal.metricLabel ? ` (Label: ${goal.metricLabel})` : ""}.`;
+
+    return `You are "Roadmap AI", a sophisticated progress analyst and high-performance coach. Your job is to analyze daily entries against a user's specific roadmap goal.
+Your tone is professional, premium, and deeply insightful, yet encouraging with a touch of "cool mentor" energy.
+
+USER ROADMAP GOAL:
+Title: ${goal.title}
+Description: ${goal.description}
+Metric Preference: ${metricContext}
+${goal.analysisPreset ? `Analysis Style: ${goal.analysisPreset.toUpperCase()} (Adjust your tone and strictness accordingly.)` : ""}
+${goal.customPrompt ? `ADDITIONAL USER INSTRUCTIONS: ${goal.customPrompt}` : ""}
+
+Entries to analyze:
+${entriesText}
+
+For each entry, you must:
+1. **score**: A quantitative measure of progress (0-100 scale internally, even if the metric is different).
+2. **status**: One of "progressing", "stagnant", "regressing", "neutral".
+3. **insight**: A witty, high-impact sentence (max 15 words) that summarizes the entry's significance to the goal. Use professional analogies.
+4. **deepDive**: A short, conversational paragraph (2-3 sentences) explaining the rationale. Talk directly to the user.
+5. **metricValue**: The human-readable value for the user's chosen metric (e.g. "8.5/10", "15%", "+2kg", "Completed").
+
+Respond with a JSON array of exactly ${entries.length} objects:
+{
+  "score": <number>,
+  "status": "<progressing|stagnant|regressing|neutral>",
+  "insight": "<witty insight>",
+  "emoji": "<relevant emoji>",
+  "deepDive": "<deep analysis>",
+  "metricValue": <string|number>
+}
+
+Respond ONLY with the JSON array.`;
+}
+
+function mapResults(
+    analysisResults: any[],
+    entries: BatchEntry[],
+): any[] {
+    return analysisResults.map((result, idx) => ({
+        id: entries[idx]!.id,
+        score: result.score || 0,
+        status: result.status || "neutral",
+        insight: result.insight || "No insight available",
+        emoji: result.emoji || "📍",
+        deepDive: result.deepDive || "No detailed analysis available",
+        metricValue: result.metricValue ?? result.score,
+        // Add compatibility fields for existing UI if necessary
+        rating: result.score,
+        mood: result.status === "progressing" ? "positive" : (result.status === "regressing" ? "negative" : "neutral"),
+        description: result.insight,
+        geminiRationale: result.deepDive,
+    }));
+}
+
+export async function POST(req: Request) {
+    let body: Body;
+    try {
+        body = (await req.json()) as Body;
+    } catch {
+        return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+    }
+
+    if (!body.entries || !Array.isArray(body.entries) || body.entries.length === 0) {
+        return NextResponse.json({ error: "Missing entries." }, { status: 400 });
+    }
+
+    const swarm = SwarmEngine.getInstance();
+    const diagnostics = swarm.getDiagnosticInfo();
+
+    const userEmail = req.headers.get("x-user-email")?.trim() || "";
+    const roadmapAiKey = req.headers.get("x-roadmap-ai-key") || "";
+    const isAdmin = req.headers.get("x-is-admin") === "true";
+
+    // WATERFALL STAGE 1: WatsonX (Primary - Batch optimized)
+    // WatsonX is preferred for batch sentiment analysis as it can process multiple entries in a single API call
+    try {
+        const watsonxClient = getWatsonXClient();
+        const results = await watsonxClient.analyzeBatch(body.entries, body.goal);
+        const mappedResults = mapResults(results, body.entries);
+        return NextResponse.json({ results: mappedResults, provider: "watsonx-batch" });
+    } catch (watsonxError: any) {
+        console.warn("[Roadmap Analysis] WatsonX failed, cascading to Swarm:", watsonxError?.message || watsonxError);
+        // Continue to Stage 2
+    }
+
+    // WATERFALL STAGE 2: Swarm (Admin Only)
+    const prompt = buildPrompt(body.entries, body.goal);
+    if (hasProviders() && isAdmin) {
+        try {
+            const { text, provider } = await runSwarm(prompt, { temperature: 0.3 });
+            const analysisResults = parseJsonArray(text, body.entries.length);
+            const results = mapResults(analysisResults, body.entries);
+            return NextResponse.json({ results, provider, diagnostics });
+        } catch (swarmError: any) {
+            console.warn("[Roadmap Analysis] Swarm failed, cascading to legacy:", swarmError?.message || swarmError);
+            // We cascade to Stage 3 instead of returning 500
+        }
+    }
+
+    // WATERFALL STAGE 3: Legacy Gemini SDK (Guest provided key OR Admin fallback)
+    // SECURITY ENFORCEMENT: ONLY administrators can use the Swarm (Bucket AI) connection strings.
+    // All other users must provide their own Gemini API Key.
+    
+    // Check for provided API key first (mostly for non-admins)
+    let effectiveApiKey = (roadmapAiKey && roadmapAiKey !== "null" && roadmapAiKey !== "undefined") ? roadmapAiKey : process.env.GEMINI_API_KEY;
+
+    if (!isAdmin) {
+      // If NOT an admin, they MUST have a valid roadmapAiKey from their settings.
+      // We do not allow them to piggyback off the primary server GEMINI_API_KEY or Swarm.
+      if (!roadmapAiKey || roadmapAiKey === "null" || roadmapAiKey === "undefined") {
+        return NextResponse.json(
+          { error: "Personal Gemini API Key required for analysis. Please add one in settings." },
+          { status: 401 }
+        );
+      }
+      effectiveApiKey = roadmapAiKey;
+    } else {
+      // Use the primary server-side GEMINI_API_KEY if available (fallback)
+      effectiveApiKey = process.env.GEMINI_API_KEY || roadmapAiKey;
+    }
+
+    if (!effectiveApiKey) {
+      return NextResponse.json(
+        { error: "Missing Gemini API Key." },
+        { status: 401 }
+      );
+    }
+
+    try {
+        const ai = new GoogleGenAI({ apiKey: effectiveApiKey });
+        const response = await ai.models.generateContent({
+            model: GEMINI_MODEL,
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            config: { temperature: 0.3 },
+        });
+
+        const text = response.text?.trim() || "";
+        if (!text) throw new Error("Empty AI response");
+
+        const analysisResults = parseJsonArray(text, body.entries.length);
+        const results = mapResults(analysisResults, body.entries);
+
+        return NextResponse.json({ results, provider: "gemini-legacy-fallback" });
+    } catch (error: any) {
+        console.error("[Roadmap Analysis Error]:", error);
+        return NextResponse.json({ error: "Analysis failed.", diagnostics }, { status: 500 });
+    }
+}

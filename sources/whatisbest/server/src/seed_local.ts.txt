@@ -1,0 +1,37 @@
+import dotenv from 'dotenv';
+dotenv.config();
+import { DatabaseManager } from './database';
+import { buildLocalComparisons, localPackFor } from './localGen';
+import { BULK_CATEGORIES } from './categories_bulk';
+
+// Quota-free bulk seed: inserts curated local matchups for every
+// category that has a pack (or generic pairs otherwise). No LLM calls.
+const PER_PACK = 4;
+const GENERIC_CATS = ['pizza topping', 'burger restaurant', 'coffee bean'];
+
+async function main() {
+  const dbManager = new DatabaseManager();
+  const db = dbManager.getDb();
+  const cats = BULK_CATEGORIES.filter((c) => localPackFor(c).length > 0 || GENERIC_CATS.includes(c));
+  // Always include all pack categories even if not in bulk list
+  const packCats = ['pizza topping', 'burger restaurant', 'ice cream flavor', 'superhero movie',
+    'sci-fi movie', 'open world game', 'rpg game', 'fps game', 'dog breed', 'anime series',
+    'programming language', 'browser choice', 'sneaker brand', 'board game', 'credit card',
+    'ice cream flavor', 'laptop brand', 'smartphone brand', 'headphone brand', 'music streaming service',
+    'cat breed', 'running shoe', 'crypto exchange', 'netflix series', 'note taking app'];
+  const all = [...new Set([...packCats, ...cats])];
+  let inserted = 0;
+  const now = new Date().toISOString();
+  const stmt = db.prepare(`INSERT OR IGNORE INTO comparisons
+    (id, left_text, right_text, left_image, right_image, left_votes, right_votes, total_votes, category, created_at, updated_at, is_active)
+    VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, 1)`);
+  for (const cat of all) {
+    const comps = buildLocalComparisons({ classification: cat, count: PER_PACK });
+    for (const c of comps) {
+      try { const r = stmt.run(c.id, c.left_text, c.right_text, c.left_image, c.right_image, cat, now, now); if (r.changes) inserted++; } catch { /* dup */ }
+    }
+  }
+  const total = (db.prepare('SELECT COUNT(*) as n FROM comparisons WHERE is_active=1').get() as any).n;
+  console.log(`Seeded ${inserted} new comparisons. Total active: ${total}. Categories touched: ${all.length}`);
+}
+main().catch(console.error);

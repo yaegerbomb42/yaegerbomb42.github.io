@@ -1,0 +1,566 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Button, Card, Chip, Skeleton, Sparkline, StatusPill, Stepper, useToast } from '@director/ui';
+import { useApp } from '../lib/store.js';
+import {
+  CYCLE_PHASES,
+  cyclePhaseLabel,
+  getComparison,
+  getCurrentCycle,
+  getCycleSettingsOrNull,
+  listCycles,
+  listDirectives,
+  listKeys,
+  listProjects,
+  listTelemetrySessions,
+  pauseCycle,
+  resumeCycle,
+  stopCycle,
+  type ApprovalMode,
+  type CycleDetail,
+  type CycleSummary,
+  type Directive,
+  type Project,
+  type SettingsSource,
+} from '../lib/api.js';
+import { useTelemetrySocket } from '../lib/telemetrySocket.js';
+import { NeedsYouStrip } from '../components/NeedsYouStrip.js';
+
+interface ProjectCardData {
+  project: Project;
+  directives: Directive[];
+  cycles: CycleSummary[];
+  current: CycleDetail | null;
+  /** Effective approval mode + which layer set it (Phase 10 §4.2) — null
+   * when the cycle-settings read returns no stored settings. */
+  approvalMode: ApprovalMode | null;
+  approvalSource: SettingsSource | null;
+  /** Non-null when one of the per-project loads failed: the card shows
+   * this error with a retry instead of a healthy-looking empty card. */
+  loadError: string | null;
+}
+
+const PROJECT_STATUS_PILL: Record<Project['status'], { status: 'ok' | 'waiting' | 'failed' | 'running'; label: string }> = {
+  draft: { status: 'waiting', label: 'Draft' },
+  ready: { status: 'ok', label: 'Ready' },
+  active: { status: 'running', label: 'Running' },
+  paused: { status: 'waiting', label: 'Paused' },
+  stopped: { status: 'failed', label: 'Stopped' },
+};
+
+function shortHash(commit: string): string {
+  return commit.length > 7 ? commit.slice(0, 7) : commit;
+}
+
+export function Home(): React.ReactNode {
+  const { server, paused } = useApp();
+  const { push } = useToast();
+  const [hasKeys, setHasKeys] = useState<boolean | null>(null);
+  const [cards, setCards] = useState<ProjectCardData[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
+  const [meters, setMeters] = useState<{
+    activeWorkers: number;
+    tokensToday: number | null;
+    spendTodayUsd: number | null;
+  }>({ activeWorkers: 0, tokensToday: null, spendTodayUsd: null });
+
+  const refreshProject = useCallback(async (project: Project): Promise<ProjectCardData> => {
+    const [directivesRes, cyclesRes, currentRes, settingsRes] = await Promise.allSettled([
+      listDirectives(project.id),
+      listCycles(project.id),
+      getCurrentCycle(project.id),
+      getCycleSettingsOrNull(project.id),
+    ]);
+    const firstFailure = [directivesRes, cyclesRes, currentRes, settingsRes].find(
+      (r) => r.status === 'rejected',
+    );
+    return {
+      project,
+      directives: directivesRes.status === 'fulfilled' ? directivesRes.value.directives : [],
+      cycles: cyclesRes.status === 'fulfilled' ? cyclesRes.value.cycles : [],
+      current: currentRes.status === 'fulfilled' ? currentRes.value : null,
+      approvalMode:
+        settingsRes.status === 'fulfilled'
+          ? (settingsRes.value?.settings.approvalMode ?? null)
+          : null,
+      approvalSource:
+        settingsRes.status === 'fulfilled' ? (settingsRes.value?.source.approvalMode ?? null) : null,
+      loadError:
+        firstFailure !== undefined && firstFailure.status === 'rejected'
+          ? firstFailure.reason instanceof Error
+            ? firstFailure.reason.message
+            : 'Could not load this project.'
+          : null,
+    };
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const { projects } = await listProjects();
+      const data = await Promise.all(projects.map((project) => refreshProject(project)));
+      setCards(data);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load projects.');
+    }
+  }, [refreshProject]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listKeys()
+      .then((res) => {
+        if (!cancelled) setHasKeys(res.keys.length > 0);
+      })
+      .catch(() => {
+        if (!cancelled) setHasKeys(null);
+      });
+    void refreshAll();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshAll]);
+
+  // Global meters from the existing telemetry endpoints. Quota is never
+  // estimated — it renders "Not reported yet" until a quota update
+  // arrives (D-066).
+  useEffect(() => {
+    let cancelled = false;
+    const load = async (): Promise<void> => {
+      try {
+        const [{ sessions }] = await Promise.all([
+          listTelemetrySessions(),
+          getComparison().catch(() => null),
+        ]);
+        if (cancelled) return;
+        const today = new Date().toISOString().slice(0, 10);
+        let tokens = 0;
+        let spendMicro = 0;
+        let sawMetrics = false;
+        let sawCost = false;
+        for (const session of sessions) {
+          if (session.startedAt.slice(0, 10) !== today) continue;
+          const metrics = session.metrics;
+          if (metrics === null) continue;
+          sawMetrics = true;
+          tokens += metrics.tokensIn + metrics.tokensOut;
+          if (metrics.costKnown && metrics.costUsdMicro !== null) {
+            sawCost = true;
+            spendMicro += metrics.costUsdMicro;
+          }
+        }
+        setMeters({
+          activeWorkers: sessions.filter((s) => s.status === 'running').length,
+          tokensToday: sawMetrics ? tokens : null,
+          spendTodayUsd: sawCost ? spendMicro / 1_000_000 : null,
+        });
+      } catch (err) {
+        // Meters are best-effort: a failed poll keeps the last values
+        // instead of faking zeros, and the failure is logged.
+        if (!cancelled) console.warn('Home meters failed to load:', err);
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  // Live updates: a phase/milestone/merge event refreshes that card.
+  // "Needs you" items live in NeedsYouStrip now — it reads the
+  // server-derived endpoint (D-114) and refetches on the same events.
+  useTelemetrySocket(
+    useCallback(
+      (event) => {
+        if (
+          (event.type === 'phase.changed' ||
+            event.type === 'milestone.updated' ||
+            event.type === 'merge.done') &&
+          typeof event.projectId === 'string'
+        ) {
+          const projectId = event.projectId;
+          setCards((prev) => {
+            if (prev === null) return prev;
+            const target = prev.find((c) => c.project.id === projectId);
+            if (target === undefined) return prev;
+            void refreshProject(target.project).then((fresh) => {
+              setCards((current) =>
+                current === null ? current : current.map((c) => (c.project.id === projectId ? fresh : c)),
+              );
+            });
+            return prev;
+          });
+        }
+      },
+      [refreshProject],
+    ),
+  );
+
+  async function runBulk(
+    action: 'pause' | 'resume',
+    targets: { projectId: string; cycleId: string; name: string }[],
+  ): Promise<void> {
+    if (targets.length === 0) return;
+    setWorking(true);
+    const failures: string[] = [];
+    for (const target of targets) {
+      try {
+        if (action === 'pause') await pauseCycle(target.projectId, target.cycleId);
+        else await resumeCycle(target.projectId, target.cycleId);
+      } catch (err) {
+        failures.push(`${target.name}: ${err instanceof Error ? err.message : 'failed'}`);
+      }
+    }
+    setWorking(false);
+    if (failures.length === 0) {
+      push({ title: action === 'pause' ? 'All cycles paused' : 'All cycles resumed', tone: 'ok' });
+    } else {
+      push({
+        title: `Some ${action === 'pause' ? 'pauses' : 'resumes'} failed`,
+        description: failures.join('; '),
+        tone: 'failed',
+      });
+    }
+    await refreshAll();
+  }
+
+  async function retryCard(card: ProjectCardData): Promise<void> {
+    const fresh = await refreshProject(card.project);
+    setCards((prev) =>
+      prev === null ? prev : prev.map((c) => (c.project.id === card.project.id ? fresh : c)),
+    );
+  }
+
+  async function stopOne(card: ProjectCardData): Promise<void> {
+    if (card.current === null) return;
+    setWorking(true);
+    try {
+      await stopCycle(card.project.id, card.current.cycle.id);
+      push({ title: 'Cycle stopped', description: card.project.name, tone: 'ok' });
+    } catch (err) {
+      push({
+        title: 'Could not stop the cycle',
+        description: err instanceof Error ? err.message : 'Unknown error',
+        tone: 'failed',
+      });
+    } finally {
+      setWorking(false);
+      await refreshAll();
+    }
+  }
+
+  const runningCycles = (cards ?? []).filter(
+    (c) => c.current !== null && c.current.cycle.status === 'running',
+  );
+  const pausedCycles = (cards ?? []).filter(
+    (c) => c.current !== null && c.current.cycle.status === 'paused',
+  );
+
+  return (
+    <div className="mx-auto w-full max-w-5xl p-6">
+      <h1 className="text-2xl font-semibold">Mission Control</h1>
+      <p className="mt-1 text-sm text-text-muted">
+        {server === 'up'
+          ? paused
+            ? 'Director is paused. Resume when you are ready.'
+            : 'Director server is up. Add a project to start the first cycle.'
+          : "Director isn't running on this machine. Start it, then refresh this page."}
+      </p>
+      {server !== 'up' && (
+        <p className="mt-1 font-mono text-xs text-text-muted">
+          Developers: start it with <code>pnpm dev</code> (API on :4748).
+        </p>
+      )}
+
+      {hasKeys === false && (
+        <section aria-label="Get started" className="mt-6 rounded-xl border border-border bg-surface p-6">
+          <h2 className="text-lg font-medium">Get started</h2>
+          <p className="mt-2 text-sm text-text-muted">
+            No keys saved yet. Paste one key and Director will test it and pick models for
+            every role.
+          </p>
+          <Link
+            to="/onboarding"
+            className="mt-4 inline-block rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover"
+          >
+            Paste a key to get started
+          </Link>
+        </section>
+      )}
+
+      <section aria-label="Global meters" className="mt-6 rounded-xl border border-border bg-surface p-6">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <dl className="flex flex-wrap gap-6">
+            <div>
+              <dt className="text-xs text-text-muted">Active workers</dt>
+              <dd className="font-mono text-xl tabular-nums">{meters.activeWorkers}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-text-muted">Tokens today</dt>
+              <dd className="font-mono text-xl tabular-nums">
+                {meters.tokensToday === null ? '—' : meters.tokensToday.toLocaleString()}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-text-muted">Spend today</dt>
+              <dd className="font-mono text-xl tabular-nums">
+                {meters.spendTodayUsd === null ? '—' : `$${meters.spendTodayUsd.toFixed(2)}`}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-text-muted">Quota left</dt>
+              <dd className="text-sm text-text-muted">Not reported yet</dd>
+            </div>
+          </dl>
+          <div className="flex gap-2">
+            <Button
+              variant="secondary"
+              disabled={working || runningCycles.length === 0}
+              onClick={() =>
+                void runBulk(
+                  'pause',
+                  runningCycles.map((c) => ({
+                    projectId: c.project.id,
+                    cycleId: c.current?.cycle.id ?? '',
+                    name: c.project.name,
+                  })),
+                )
+              }
+            >
+              Pause all
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={working || pausedCycles.length === 0}
+              onClick={() =>
+                void runBulk(
+                  'resume',
+                  pausedCycles.map((c) => ({
+                    projectId: c.project.id,
+                    cycleId: c.current?.cycle.id ?? '',
+                    name: c.project.name,
+                  })),
+                )
+              }
+            >
+              Resume all
+            </Button>
+          </div>
+        </div>
+      </section>
+
+      <NeedsYouStrip />
+
+      <section aria-label="Projects" className="mt-6">
+        <h2 className="text-lg font-medium">Projects</h2>
+        {error !== null && (
+          <div className="mt-4 rounded-lg border border-failed bg-surface p-3">
+            <p role="alert" className="text-sm text-failed">
+              {error}
+            </p>
+            <Button variant="secondary" size="sm" className="mt-2" onClick={() => void refreshAll()}>
+              Try again
+            </Button>
+          </div>
+        )}
+        {cards === null ? (
+          <div className="mt-4" aria-busy="true" aria-label="Loading projects">
+            <Skeleton variant="rect" height={220} />
+          </div>
+        ) : cards.length === 0 ? (
+          <div className="mt-4 rounded-xl border border-border bg-surface p-6">
+            <p className="mt-2 text-sm text-text-muted">
+              No projects yet. Add a project — a GitHub URL, a local folder, a zip, or a one-line
+              idea — and Director will detect its stack and suggest a first directive.
+            </p>
+            <Link
+              to="/projects"
+              className="mt-4 inline-block rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover"
+            >
+              Add a project
+            </Link>
+          </div>
+        ) : (
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
+            {cards.map((card) => {
+              const activeDirective = card.directives.find((d) => d.status === 'active') ?? null;
+              const latestCycle = card.cycles.length > 0 ? card.cycles[0] : null;
+              const current = card.current;
+              const impactScores = [...card.cycles]
+                .reverse()
+                .map((c) => c.impactScore)
+                .filter((s): s is number => s !== null);
+              const latestMerge =
+                current !== null && current.merges.length > 0
+                  ? current.merges[current.merges.length - 1]
+                  : null;
+              const latestMergedMilestone =
+                latestMerge !== undefined && latestMerge !== null
+                  ? current?.milestones.find((m) => m.id === latestMerge.milestoneId)
+                  : undefined;
+              const pill = PROJECT_STATUS_PILL[card.project.status];
+              return (
+                <Card
+                  key={card.project.id}
+                  className="flex h-full min-h-[300px] flex-col"
+                  title={card.project.name}
+                  description={card.project.slug}
+                  actions={<StatusPill status={pill.status} label={pill.label} />}
+                >
+                  <div className="flex min-h-[20px] flex-1 flex-col gap-3">
+                    <p className="line-clamp-2 min-h-[40px] text-sm text-text-muted">
+                      {activeDirective !== null
+                        ? `Active directive: “${activeDirective.text}”`
+                        : 'No active directive — add one on the project page.'}
+                    </p>
+                    {card.loadError !== null ? (
+                      <div className="min-h-[76px]">
+                        <p role="alert" className="text-sm text-failed">
+                          Couldn&apos;t load this project — {card.loadError}
+                        </p>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="mt-2"
+                          onClick={() => void retryCard(card)}
+                        >
+                          Try again
+                        </Button>
+                      </div>
+                    ) : current !== null ? (
+                      <>
+                        <div className="min-h-[76px]">
+                          <Stepper
+                            steps={CYCLE_PHASES.map((phase) => ({ id: phase, label: cyclePhaseLabel(phase) }))}
+                            currentIndex={CYCLE_PHASES.indexOf(current.cycle.phase)}
+                          />
+                        </div>
+                        <p className="font-mono text-xs tabular-nums text-text-muted">
+                          Cycle {current.cycle.number} · {cyclePhaseLabel(current.cycle.phase)} ·{' '}
+                          {current.cycle.status}
+                          {current.awaitingApproval !== null ? ` · awaiting ${current.awaitingApproval} approval` : ''}
+                        </p>
+                        {card.approvalMode !== null && (
+                          <p className="font-mono text-xs tabular-nums text-text-muted">
+                            Approval: {card.approvalMode}
+                            {card.approvalSource === 'global' ? ' (global default)' : ''}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <p className="flex min-h-[76px] items-center text-sm text-text-muted">
+                          {latestCycle !== undefined && latestCycle !== null
+                            ? `No live cycle — last cycle ${latestCycle.number} ${latestCycle.status}.`
+                            : 'No cycles yet — start one from the project page.'}
+                        </p>
+                        <p className="font-mono text-xs tabular-nums text-text-muted">
+                          {latestCycle !== undefined && latestCycle !== null
+                            ? `Last cycle ${latestCycle.number}`
+                            : 'Cycle —'}
+                        </p>
+                        {card.approvalMode !== null && (
+                          <p className="font-mono text-xs tabular-nums text-text-muted">
+                            Approval: {card.approvalMode}
+                            {card.approvalSource === 'global' ? ' (global default)' : ''}
+                          </p>
+                        )}
+                      </>
+                    )}
+                    {card.project.latestChange !== undefined && card.project.latestChange !== null ? (
+                      <figure className="min-h-[20px]">
+                        <img
+                          src={card.project.latestChange.thumbnailUrl}
+                          alt={`After screenshot of the latest merged change: ${card.project.latestChange.milestoneTitle}`}
+                          className="aspect-video w-full rounded-lg border border-border object-cover"
+                        />
+                        <figcaption className="mt-1 text-sm">
+                          Latest change: {card.project.latestChange.milestoneTitle} · cycle{' '}
+                          {card.project.latestChange.cycleNumber}
+                          {card.project.latestChange.impactScore !== null
+                            ? ` · impact ${card.project.latestChange.impactScore}/10`
+                            : ''}
+                        </figcaption>
+                      </figure>
+                    ) : (
+                      <p className="min-h-[20px] text-sm">
+                        {latestMerge !== null && latestMerge !== undefined ? (
+                          <>
+                            Latest merged:{' '}
+                            {latestMergedMilestone?.title ?? latestMerge.branch} ·{' '}
+                            <span className="font-mono text-xs tabular-nums">
+                              {shortHash(latestMerge.mergeCommit)}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-text-muted">No merges yet.</span>
+                        )}
+                      </p>
+                    )}
+                    <div className="flex items-end justify-between gap-2">
+                      {impactScores.length > 0 ? (
+                        <Sparkline
+                          data={impactScores}
+                          label={`Impact scores for ${card.project.name}`}
+                        />
+                      ) : (
+                        <span className="text-xs text-text-muted">
+                          No impact scores yet — scores land when a cycle completes Review.
+                        </span>
+                      )}
+                      <Chip tone="accent">{card.project.stack}</Chip>
+                    </div>
+                  </div>
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    <Link
+                      to={`/projects/${card.project.id}`}
+                      className="inline-flex items-center rounded-lg bg-accent px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover"
+                    >
+                      Open project
+                    </Link>
+                    {current !== null && current.cycle.status === 'running' && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={working}
+                        onClick={() =>
+                          void runBulk('pause', [
+                            { projectId: card.project.id, cycleId: current.cycle.id, name: card.project.name },
+                          ])
+                        }
+                      >
+                        Pause
+                      </Button>
+                    )}
+                    {current !== null && current.cycle.status === 'paused' && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={working}
+                        onClick={() =>
+                          void runBulk('resume', [
+                            { projectId: card.project.id, cycleId: current.cycle.id, name: card.project.name },
+                          ])
+                        }
+                      >
+                        Resume
+                      </Button>
+                    )}
+                    {current !== null &&
+                      (current.cycle.status === 'running' || current.cycle.status === 'paused') && (
+                        <Button variant="danger" size="sm" disabled={working} onClick={() => void stopOne(card)}>
+                          Stop
+                        </Button>
+                      )}
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,45 @@
+import { NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
+
+export async function GET() {
+  try {
+    const videoNodes = await prisma.videoNode.findMany({
+      orderBy: { totalViews: 'desc' },
+      take: 200 // Reduced for higher performance with complex custom objects
+    });
+
+    const nodes = videoNodes.map(v => {
+        // Deterministic 'combinatorial' seed based on ID
+        const seed = v.id.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
+        return {
+            id: v.id,
+            name: v.title || v.id,
+            val: Math.max(2, Math.min(20, Math.sqrt(v.totalViews))),
+            category: v.category,
+            views: v.totalViews,
+            watchTime: v.totalWatchT,
+            // New Matrix Metadata
+            coefficient: ((seed % 100) / 100).toFixed(4),
+            vector: [
+                (seed % 10) / 10,
+                ((seed >> 2) % 10) / 10,
+                ((seed >> 4) % 10) / 10
+            ].map(v => v.toFixed(2)),
+            complexity: (seed % 5) + 1
+        };
+    });
+
+    const links = videoNodes
+      .filter(v => v.lastReferrerId && videoNodes.some(n => n.id === v.lastReferrerId))
+      .map(v => ({
+        source: v.lastReferrerId,
+        target: v.id,
+        weight: (v.totalViews % 10) / 10 + 0.1
+      }));
+
+    return NextResponse.json({ nodes, links });
+  } catch (error) {
+    console.error("Virality Graph API Error:", error);
+    return NextResponse.json({ error: "Failed to fetch virality data" }, { status: 500 });
+  }
+}

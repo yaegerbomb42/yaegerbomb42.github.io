@@ -1,0 +1,24 @@
+# EVERGROVE Verification Checklist (v3 Contract)
+
+## Acceptance Criteria Tracker
+
+### P0: Core Experience
+- [ ] **Deterministic World Seed**: Golden hash verification on chunk generation (`seeds: 1, 42, 0xDEADBEEF`).
+- [ ] **Spawn Contract**: Flat 40m × 40m meadow clearing, Hearth Circle stones, 3+ oaks within 40m, flint outcrop within 60m, water within 300m.
+- [ ] **Player Controller**: Capsule physics (r=0.35m, h=1.8m), walk 3.5 m/s, sprint 6.5 m/s, jump 1.1m apex, coyote time 0.12s.
+- [ ] **Camera Modes**: Third-person 4m follow + first-person toggle (`V`), collision sphere-cast smoothing.
+- [ ] **Starter Inventory**: Satchel contains flint axe, flint pickaxe, hoe, watering can, 8 carrot seeds, 8 lettuce seeds, 2 torches.
+- [ ] **Gathering Mechanics**: 0.9s swing cadence, 18 T1 flint damage, 100 HP Oak felled in 6 hits with log & branch drops.
+- [ ] **Building System**: Green ghost preview, socket snapping (bottom, top, left, right), support distance ≤ 6.
+- [ ] **Starter Cabin BOM**: 131 planks + 2 rope testable construction.
+- [ ] **The 10-Minute Cabin Bot**: Automated headless bot completes the cabin in < 10 simulated minutes.
+
+### P1: Depth & Charm
+- [ ] **Coziness Scoring**: Evaluates rugs, warm lights, fireplace, furniture categories, scenic windows (0–100 scale).
+- [ ] **Room Detection**: Flood-fill room classifier (Bedroom, Kitchen, Workshop, Greenhouse).
+- [ ] **Comfort Food & Tuckered Out**: Soft black fade on 0 HP with bed respawn and 0 inventory loss.
+- [ ] **Restoration Site 1 (Hearth Circle)**: Relighting hearthstone triggers first Bloom surge.
+
+### P2: Expansion & Wonder
+- [ ] **Kinetic Motion**: Waterwheel (20 power) driving mill (10 power) via wooden axles.
+- [ ] **Naturalist Collections**: 9 catalog categories with display cases and Gallery room detection.

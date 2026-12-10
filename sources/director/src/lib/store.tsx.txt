@@ -1,0 +1,127 @@
+import { getApiBase } from './config.js';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from 'react';
+
+export type Theme = 'dark' | 'light';
+
+export type ServerState = 'checking' | 'up' | 'down';
+
+interface AppState {
+  theme: Theme;
+  toggleTheme: () => void;
+  advanced: boolean;
+  toggleAdvanced: () => void;
+  paused: boolean;
+  togglePaused: () => void;
+  server: ServerState;
+  serverVersion: string | null;
+  paletteOpen: boolean;
+  /** The raw state setter, so callers can toggle with a functional
+   *  update instead of reading a possibly stale `paletteOpen`. */
+  setPaletteOpen: Dispatch<SetStateAction<boolean>>;
+}
+
+const AppContext = createContext<AppState | null>(null);
+
+function initialTheme(): Theme {
+  const stored = localStorage.getItem('director-theme');
+  if (stored === 'light' || stored === 'dark') return stored;
+  return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+
+export function AppProvider({ children }: { children: ReactNode }): ReactNode {
+  const [theme, setTheme] = useState<Theme>(initialTheme);
+  const [advanced, setAdvanced] = useState(
+    () => localStorage.getItem('director-advanced') === '1',
+  );
+  const [paused, setPaused] = useState(false);
+  const [server, setServer] = useState<ServerState>('checking');
+  const [serverVersion, setServerVersion] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('director-theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem('director-advanced', advanced ? '1' : '0');
+  }, [advanced]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const check = async (): Promise<void> => {
+      try {
+        // 15 s timeout like every other request (Phase 11 §2) — a hung
+        // health check must not leave the pill on "Checking…" forever.
+        const base = getApiBase();
+        const res = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(15_000) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const body = (await res.json()) as { status?: string; version?: string };
+        if (cancelled) return;
+        setServer(body.status === 'ok' ? 'up' : 'down');
+        setServerVersion(typeof body.version === 'string' ? body.version : null);
+      } catch {
+        if (!cancelled) {
+          setServer('down');
+          setServerVersion(null);
+        }
+      }
+    };
+    void check();
+    const timer = window.setInterval(() => void check(), 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+  }, []);
+  const toggleAdvanced = useCallback(() => setAdvanced((v) => !v), []);
+  const togglePaused = useCallback(() => setPaused((v) => !v), []);
+
+  const value = useMemo<AppState>(
+    () => ({
+      theme,
+      toggleTheme,
+      advanced,
+      toggleAdvanced,
+      paused,
+      togglePaused,
+      server,
+      serverVersion,
+      paletteOpen,
+      setPaletteOpen,
+    }),
+    [
+      theme,
+      toggleTheme,
+      advanced,
+      toggleAdvanced,
+      paused,
+      togglePaused,
+      server,
+      serverVersion,
+      paletteOpen,
+    ],
+  );
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+}
+
+export function useApp(): AppState {
+  const ctx = useContext(AppContext);
+  if (ctx === null) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}

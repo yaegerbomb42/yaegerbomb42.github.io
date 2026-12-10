@@ -1,0 +1,268 @@
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, status, Query, File, UploadFile, Form
+from sqlalchemy.orm import Session
+from sqlalchemy import desc
+import os
+import shutil
+from uuid import uuid4
+from datetime import datetime
+
+from app.core.database import get_db
+from app.core.auth import get_current_user
+from app.core.config import settings
+from app.core.upload import save_upload_file, validate_file_type, validate_file_size
+from app.models.content import Content
+from app.models.user import User
+from app.schemas.content import ContentCreate, ContentUpdate, ContentResponse
+router = APIRouter(
+    prefix="/content",
+    tags=["content"],
+    responses={404: {"description": "Not found"}},
+)
+
+
+@router.post("/", response_model=ContentResponse, status_code=status.HTTP_201_CREATED)
+def create_content(
+    content: ContentCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Create new 3D content"""
+    db_content = Content(
+        title=content.title,
+        description=content.description,
+        content_type=content.content_type,
+        file_path=content.file_path,
+        user_id=current_user.id
+    )
+    db.add(db_content)
+    db.commit()
+    db.refresh(db_content)
+    return db_content
+
+
+@router.get("/", response_model=List[ContentResponse])
+def list_content(
+    skip: int = 0,
+    limit: int = 100,
+    content_type: Optional[str] = None,
+    user_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """List 3D content with optional filtering"""
+    query = db.query(Content)
+    
+    # Filter by content type if provided
+    if content_type:
+        query = query.filter(Content.content_type == content_type)
+    
+    # Filter by user_id if provided or show only own content for non-admin users
+    if user_id:
+        query = query.filter(Content.user_id == user_id)
+    elif not current_user.is_admin:
+        query = query.filter(Content.user_id == current_user.id)
+    
+    # Order by newest first
+    query = query.order_by(desc(Content.created_at))
+    
+    # Apply pagination
+    contents = query.offset(skip).limit(limit).all()
+    return contents
+
+
+@router.get("/{content_id}", response_model=ContentResponse)
+def get_content(
+    content_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Get specific 3D content by ID"""
+    content = db.query(Content).filter(Content.id == content_id).first()
+    if not content:
+        raise HTTPException(status_code=404, detail="Content not found")
+    
+    # Check if user has permission to access this content
+    if content.user_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    return content
+
+
+@router.put("/{content_id}", response_model=ContentResponse)
+def update_content(
+    content_id: int,
+    content_update: ContentUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Update 3D content"""
+    db_content = db.query(Content).filter(Content.id == content_id).first()
+    if not db_content:
+        raise HTTPException(status_code=404, detail="Content not found")
+    
+    # Check if user has permission to update this content
+    if db_content.user_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    # Update content attributes
+    update_data = content_update.dict(exclude_unset=True)
+    for key, value in update_data.items():
+        setattr(db_content, key, value)
+    
+    db.commit()
+    db.refresh(db_content)
+    return db_content
+
+
+@router.delete("/{content_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_content(
+    content_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Delete 3D content"""
+    db_content = db.query(Content).filter(Content.id == content_id).first()
+    if not db_content:
+        raise HTTPException(status_code=404, detail="Content not found")
+    
+    # Check if user has permission to delete this content
+    if db_content.user_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+    
+    db.delete(db_content)
+    db.commit()
+    return None
+
+
+@router.post("/upload/", response_model=ContentResponse, status_code=status.HTTP_201_CREATED)
+async def upload_content_file(
+    title: str = Form(...),
+    description: str = Form(""),
+    content_type: str = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Upload a file and create a new content entry.
+    
+    This endpoint handles file upload for 3D models, images, videos, or other content types.
+    The file is validated and stored in the configured upload directory.
+    """
+    # Determine allowed file types based on content_type
+    allowed_types = None
+    folder = content_type  # Store files in subfolders based on content type
+    
+    # Define allowed file types for different content categories
+    if content_type == "model":
+        allowed_types = ["model/gltf-binary", "model/gltf+json", "application/octet-stream"]
+    elif content_type == "image":
+        allowed_types = ["image/jpeg", "image/png", "image/gif", "image/webp"]
+    elif content_type == "video":
+        allowed_types = ["video/mp4", "video/webm"]
+    
+    try:
+        # Save the uploaded file
+        file_path = save_upload_file(
+            file,
+            folder=folder,
+            allowed_types=allowed_types,
+            max_size_mb=100.0  # Increase max size for 3D models
+        )
+        
+        # Create a new content entry in the database
+        db_content = Content(
+            title=title,
+            description=description,
+            content_type=content_type,
+            file_path=file_path,
+            user_id=current_user.id
+        )
+        
+        db.add(db_content)
+        db.commit()
+        db.refresh(db_content)
+        
+        return db_content
+        
+    except HTTPException as e:
+        # Re-raise the HTTP exceptions from the upload utility
+        raise e
+    except Exception as e:
+        # Handle any other exceptions
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Upload failed: {str(e)}"
+        )
+
+# New endpoint to list all 3D models without authentication
+@router.get("/models/", response_model=List[ContentResponse])
+def list_models(
+    skip: int = 0,
+    limit: int = 100,
+    db: Session = Depends(get_db)
+):
+    """List all 3D models without requiring authentication"""
+    query = db.query(Content).filter(Content.content_type == "model")
+    query = query.order_by(desc(Content.created_at))
+    models = query.offset(skip).limit(limit).all()
+    return models
+
+# New endpoint to upload a model without authentication
+@router.post("/upload-model/", response_model=ContentResponse, status_code=status.HTTP_201_CREATED)
+async def upload_model(
+    file: UploadFile = File(...),
+    title: str = Form("Untitled Model"),
+    description: str = Form(""),
+    db: Session = Depends(get_db)
+):
+    """
+    Upload a 3D model file without requiring authentication.
+    This is a simplified version of the upload endpoint for public use.
+    """
+    # Determine file extension and validate
+    filename = file.filename
+    ext = os.path.splitext(filename)[1].lower() if filename else ""
+    
+    # Check if file extension is allowed
+    allowed_extensions = [".glb", ".gltf", ".obj", ".fbx", ".stl", ".ply", ".3ds", ".dae"]
+    if ext not in allowed_extensions:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"File type not allowed. Allowed types: {', '.join(allowed_extensions)}"
+        )
+    
+    try:
+        # Save the uploaded file
+        file_path = save_upload_file(
+            file,
+            folder="models",
+            allowed_types=["model/gltf-binary", "model/gltf+json", "application/octet-stream"],
+            max_size_mb=100.0
+        )
+        
+        # Create a new content entry in the database
+        db_content = Content(
+            title=title,
+            description=description,
+            content_type="model",
+            file_path=file_path,
+            user_id=1  # Use a default user ID for public uploads
+        )
+        
+        db.add(db_content)
+        db.commit()
+        db.refresh(db_content)
+        
+        return db_content
+        
+    except HTTPException as e:
+        # Re-raise the HTTP exceptions from the upload utility
+        raise e
+    except Exception as e:
+        # Handle any other exceptions
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Upload failed: {str(e)}"
+        )

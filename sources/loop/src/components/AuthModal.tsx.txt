@@ -1,0 +1,123 @@
+"use client";
+
+import { useState } from "react";
+import { signIn, signOut, useSession } from "next-auth/react";
+
+export default function AuthModal({ onClose }: { onClose: () => void }) {
+  const { data: session } = useSession();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [isSignup, setIsSignup] = useState(false);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  if (session?.user) {
+    return (
+      <div className="absolute inset-0 z-[180] bg-black/90 backdrop-blur-xl flex items-center justify-center animate-in fade-in duration-300">
+        <div className="flex flex-col items-center gap-8 max-w-sm w-full px-8">
+          <div className="text-[8px] tracking-[0.6em] uppercase text-emerald-500/60 select-none">
+            [AUTHENTICATED]
+          </div>
+          <div className="text-white/60 text-xs tracking-widest font-mono">
+            {session.user.email || session.user.name}
+          </div>
+          <p className="text-[9px] text-white/20 tracking-wider uppercase text-center">
+            Your algorithm preferences are now synced across sessions.
+          </p>
+          <div className="flex gap-4 w-full">
+            <button
+              onClick={() => signOut()}
+              className="flex-1 py-3 border border-white/10 hover:border-red-500/40 text-white/40 hover:text-red-400 text-[10px] tracking-[0.3em] uppercase transition-all rounded"
+            >
+              Logout
+            </button>
+            <button
+              onClick={onClose}
+              className="flex-1 py-3 border border-white/10 hover:border-white/30 text-white/40 hover:text-white text-[10px] tracking-[0.3em] uppercase transition-all rounded"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError("");
+
+    const result = await signIn("credentials", {
+      redirect: false,
+      email,
+      password,
+      isSignup: isSignup ? "true" : "false",
+    });
+
+    if (result?.error) {
+      setError(result.error);
+      setLoading(false);
+    } else {
+      onClose();
+    }
+  };
+
+  return (
+    <div className="absolute inset-0 z-[180] bg-black/90 backdrop-blur-xl flex items-center justify-center animate-in fade-in duration-300">
+      <form onSubmit={handleSubmit} className="flex flex-col items-center gap-6 max-w-sm w-full px-8">
+        <div className="text-[8px] tracking-[0.6em] uppercase text-white/15 select-none">
+          {isSignup ? "[CREATE_ACCOUNT]" : "[LOGIN]"}
+        </div>
+
+        <p className="text-[9px] text-white/20 tracking-wider uppercase text-center">
+          {isSignup ? "Save your algorithm across devices" : "Restore your saved algorithm"}
+        </p>
+
+        <input
+          type="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          autoFocus
+          placeholder="Email"
+          className="w-full bg-transparent border border-white/10 focus:border-cyan-500/40 rounded px-4 py-3 text-white font-mono text-xs tracking-wider outline-none transition-colors placeholder:text-white/10"
+        />
+        <input
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="Password"
+          className="w-full bg-transparent border border-white/10 focus:border-cyan-500/40 rounded px-4 py-3 text-white font-mono text-xs tracking-wider outline-none transition-colors placeholder:text-white/10"
+        />
+
+        {error && (
+          <div className="text-red-500 text-[9px] tracking-[0.2em] uppercase">{error}</div>
+        )}
+
+        <button
+          type="submit"
+          disabled={loading}
+          className="w-full py-3 border border-white/10 hover:border-cyan-500/40 text-white/50 hover:text-cyan-400 text-[10px] tracking-[0.4em] uppercase transition-all duration-300 rounded disabled:opacity-30"
+        >
+          {loading ? "CONNECTING..." : isSignup ? "CREATE" : "LOGIN"}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setIsSignup(!isSignup)}
+          className="text-[8px] tracking-[0.3em] uppercase text-white/15 hover:text-white/40 transition-colors"
+        >
+          {isSignup ? "Already have an account? Login" : "No account? Create one"}
+        </button>
+
+        <button
+          type="button"
+          onClick={onClose}
+          className="text-[8px] tracking-[0.3em] uppercase text-white/10 hover:text-white/30 transition-colors"
+        >
+          Skip (Continue Anonymous)
+        </button>
+      </form>
+    </div>
+  );
+}

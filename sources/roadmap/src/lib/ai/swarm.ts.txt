@@ -1,0 +1,151 @@
+import OpenAI from "openai";
+import { GEMINI_MODEL } from "./config";
+
+/**
+ * Advanced Swarm Worker representing an individual API key (Bucket).
+ */
+interface Worker {
+  id: string;
+  provider: ProviderName;
+  model: string;
+  baseURL: string;
+  apiKey: string;
+  isBusy: boolean;
+  cooldownUntil: number;
+  currentCooldownMultiplier: number; // For dynamic backoff
+}
+
+export type ProviderName =
+  | "gemini"
+  | "groq"
+  | "cerebras"
+  | "nvidia"
+  | "openrouter"
+  | "cohere"
+  | "fireworks"
+  | "siliconflow"
+  | "novita"
+  | "github";
+
+/**
+ * Precise safety cooldowns (ms) per provider to respect RPM limits.
+ */
+const COOLDOWNS: Record<string, number> = {
+  gemini: 4500,     // ~13 RPM (Safe under 15 RPM)
+  groq: 2200,       // ~27 RPM (Safe under 30 RPM)
+  cerebras: 2200,   // ~27 RPM
+  openrouter: 1000,
+  github: 3000,     // Limited free tier
+  default: 1000,
+};
+
+/**
+ * Robustly fetch keys from environment variables.
+ */
+/**
+ * Robustly fetch keys from environment variables.
+ */
+function getEnvKeys(providerName: string): string[] {
+  const keys: string[] = [];
+  const prefix = `${providerName.toUpperCase()}_API_KEY`;
+
+  const single = process.env[prefix];
+  if (single && !keys.includes(single)) keys.push(single);
+
+  for (let i = 1; i <= 20; i++) {
+    const val = process.env[`${prefix}_${i}`];
+    if (val && !keys.includes(val)) keys.push(val);
+  }
+
+  if (providerName === 'openrouter') {
+    const paid = process.env.OPENROUTER_API_KEY_PAID;
+    if (paid && !keys.includes(paid)) keys.push(paid);
+    const free = process.env.OPENROUTER_API_KEY_FREE;
+    if (free && !keys.includes(free)) keys.push(free);
+  }
+
+  return keys;
+}
+
+/**
+ * SwarmEngine: Singleton Multi-Key Load Balancer (Bucket Concurrency)
+ */
+export class SwarmEngine {
+  private static instance: SwarmEngine;
+
+  private constructor() {}
+
+  public static getInstance(): SwarmEngine {
+    if (!SwarmEngine.instance) {
+      SwarmEngine.instance = new SwarmEngine();
+    }
+    return SwarmEngine.instance;
+  }
+
+  public getWorkerCount(): number {
+    return 1; // Representing the centralized SwarmConnect service
+  }
+
+  public getDiagnosticInfo() {
+    return {
+      service: "AI Swarm",
+      endpoint: process.env.SWARM_HUB_URL || "not-configured",
+      status: process.env.SWARM_HUB_URL ? "active" : "disabled"
+    };
+  }
+
+  /** Execute a request through the centralized SwarmConnect Hub. */
+  public async execute(
+    prompt: string,
+    options: { temperature?: number; maxTokens?: number; provider?: string } = {}
+  ): Promise<{ text: string; provider: ProviderName }> {
+    const { temperature = 0.3 } = options;
+
+    const SWARM_URL = process.env.SWARM_HUB_URL || 'http://localhost:3000/api/v1/chat/completions';
+    const HUB_TOKEN = process.env.SWARM_HUB_TOKEN || '';
+
+    const response = await fetch(SWARM_URL, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${HUB_TOKEN}`,
+        'Content-Type': 'application/json',
+        'X-App-Name': 'roadmap',
+        'X-Provider': 'azure',
+        'X-Model': 'deepseek-v4-flash',
+      },
+      body: JSON.stringify({
+        model: 'deepseek-v4-flash',
+        messages: [
+          { role: 'user', content: prompt }
+        ],
+        temperature,
+        stream: false,
+      })
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`SwarmConnect Error: ${errText}`);
+    }
+
+    const data: any = await response.json();
+    const text = data.choices?.[0]?.message?.content || '';
+    
+    return { text, provider: (options.provider || 'gemini') as ProviderName };
+  }
+}
+
+/**
+ * Compatibility wrapper for the existing runSwarm call.
+ */
+export async function runSwarm(
+  prompt: string,
+  options: { temperature?: number; maxTokens?: number } = {},
+): Promise<{ text: string; provider: ProviderName }> {
+  return SwarmEngine.getInstance().execute(prompt, options);
+}
+
+/** Export helper to see if any providers are enabled */
+export function hasProviders(): boolean {
+  return !!process.env.SWARM_HUB_URL;
+}

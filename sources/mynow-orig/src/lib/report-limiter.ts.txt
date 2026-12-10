@@ -1,0 +1,107 @@
+/**
+ * Persistent, atomic rate limiting for the public report endpoint.
+ *
+ * The limiter uses a single INSERT ... ON CONFLICT statement so the check and
+ * the write happen under the row lock Postgres takes for the conflicting key.
+ * Two concurrent requests therefore cannot both observe a stale row, and only
+ * the request whose statement returns a row may record a tally entry.
+ */
+export interface QueryResultLike {
+  rows: Array<Record<string, unknown>>;
+}
+
+/** Minimal surface shared by node-postgres Pool and PGlite. */
+export interface Queryable {
+  query(text: string, values?: unknown[]): Promise<QueryResultLike>;
+}
+
+export interface RateLimitDecision {
+  allowed: boolean;
+  /** Seconds until the key may retry; 0 when allowed. */
+  retryAfterSeconds: number;
+}
+
+/** One accepted submission per key per five minutes. */
+export const REPORT_COOLDOWN_MS = 5 * 60 * 1000;
+
+const CLAIM_SLOT_SQL = `
+INSERT INTO rate_limits (key, last_submitted_at)
+VALUES ($1, $2)
+ON CONFLICT (key) DO UPDATE
+  SET last_submitted_at = EXCLUDED.last_submitted_at
+WHERE rate_limits.last_submitted_at < $3
+RETURNING key, last_submitted_at
+`;
+
+const READ_SLOT_SQL = `
+SELECT last_submitted_at
+FROM rate_limits
+WHERE key = $1
+LIMIT 1
+`;
+
+function toMillis(value: unknown): number | null {
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof value === "string") {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  return null;
+}
+
+/**
+ * Atomically claim one rate-limit slot.
+ *
+ * Returns `allowed: true` only when this call inserted the row or updated a
+ * row older than the cutoff. A concurrent caller that loses the race sees the
+ * WHERE clause fail and gets no returned row.
+ */
+export async function claimRateLimitSlot(
+  db: Queryable,
+  key: string,
+  nowMs: number,
+  cooldownMs: number = REPORT_COOLDOWN_MS,
+): Promise<RateLimitDecision> {
+  const { rows } = await db.query(CLAIM_SLOT_SQL, [
+    key,
+    new Date(nowMs),
+    new Date(nowMs - cooldownMs),
+  ]);
+
+  if (rows.length > 0) {
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+
+  // Rejected. Read the winning timestamp only to report a useful wait time;
+  // this query is advisory and never used to make the allow/deny decision.
+  const existing = await db.query(READ_SLOT_SQL, [key]);
+  const lastMs = toMillis(existing.rows[0]?.last_submitted_at);
+  const elapsedMs = lastMs === null ? 0 : nowMs - lastMs;
+  const retryAfterSeconds = Math.max(
+    1,
+    Math.ceil((cooldownMs - elapsedMs) / 1000),
+  );
+
+  return { allowed: false, retryAfterSeconds };
+}
+
+/**
+ * Claim every key for one submission. The IP key must always be present; the
+ * cookie key is an additional limitation, never the only one. Keys are claimed
+ * in order and the first rejection short-circuits the request.
+ */
+export async function acquireReportSlot(
+  db: Queryable,
+  keys: string[],
+  nowMs: number,
+  cooldownMs: number = REPORT_COOLDOWN_MS,
+): Promise<RateLimitDecision> {
+  for (const key of new Set(keys)) {
+    const decision = await claimRateLimitSlot(db, key, nowMs, cooldownMs);
+    if (!decision.allowed) return decision;
+  }
+  return { allowed: true, retryAfterSeconds: 0 };
+}

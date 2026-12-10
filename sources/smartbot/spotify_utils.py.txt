@@ -1,0 +1,152 @@
+# Spotify utilities for Infra Agent
+import os
+import base64
+import random
+import re
+import httpx
+
+SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID")
+SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET")
+SPOTIFY_REFRESH_TOKEN = os.environ.get("SPOTIFY_REFRESH_TOKEN")
+
+async def refresh_spotify_token() -> str:
+    """Exchange persistent SPOTIFY_REFRESH_TOKEN and Client Credentials for a fresh access_token."""
+    if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET or not SPOTIFY_REFRESH_TOKEN:
+        print("[Spotify] Missing environment credentials")
+        return ""
+    url = "https://accounts.spotify.com/api/token"
+    auth_header = base64.b64encode(f"{SPOTIFY_CLIENT_ID}:{SPOTIFY_CLIENT_SECRET}".encode("utf-8")).decode("utf-8")
+    headers = {
+        "Authorization": f"Basic {auth_header}",
+        "Content-Type": "application/x-www-form-urlencoded"
+    }
+    data = {
+        "grant_type": "refresh_token",
+        "refresh_token": SPOTIFY_REFRESH_TOKEN
+    }
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.post(url, headers=headers, data=data)
+            if resp.status_code == 200:
+                return resp.json().get("access_token", "")
+            else:
+                print(f"[Spotify Token Error] Status: {resp.status_code}, Body: {resp.text}")
+    except Exception as e:
+        print(f"[Spotify Token Connection Error] {str(e)}")
+    return ""
+
+async def has_active_spotify_device(access_token: str) -> bool:
+    """Check if there is an active Spotify Connect device for the user."""
+    headers = {"Authorization": f"Bearer {access_token}"}
+    url = "https://api.spotify.com/v1/me/player"
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code == 200:
+                data = resp.json()
+                # If device is active, "device" field exists and "is_active" is true
+                device = data.get("device")
+                return bool(device and device.get("is_active"))
+            elif resp.status_code == 204:
+                return False
+    except Exception as e:
+        print(f"[Spotify Device Check Error] {str(e)}")
+    return False
+
+async def play_spotify_song(query_phrase: str, user_access_token: str = None) -> dict:
+    """Search Spotify for a track matching query_phrase, and play it on the active Connect device.
+    Returns a dict with: {'status': 'success'|'no_credentials'|'token_error'|'not_found'|'no_device'|'error', 'track_name': str, 'artist': str}
+    """
+    access_token = user_access_token
+    if not access_token:
+        if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET or not SPOTIFY_REFRESH_TOKEN:
+            return {"status": "no_credentials", "track_name": "", "artist": ""}
+        access_token = await refresh_spotify_token()
+        if not access_token:
+            return {"status": "token_error", "track_name": "", "artist": ""}
+            
+    headers = {"Authorization": f"Bearer {access_token}"}
+    # 1. Search for the track
+    search_url = "https://api.spotify.com/v1/search"
+    params = {"q": query_phrase, "type": "track", "limit": 1}
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            search_resp = await client.get(search_url, headers=headers, params=params)
+            if search_resp.status_code != 200:
+                print(f"[Spotify Search Error] Status: {search_resp.status_code}, Body: {search_resp.text}")
+                return {"status": "error", "track_name": "", "artist": ""}
+            tracks = search_resp.json().get("tracks", {}).get("items", [])
+            if not tracks:
+                return {"status": "not_found", "track_name": "", "artist": ""}
+            track_item = tracks[0]
+            track_uri = track_item.get("uri")
+            track_name = track_item.get("name", "")
+            artists = track_item.get("artists", [])
+            artist_name = artists[0].get("name") if artists else ""
+    except Exception as e:
+        print(f"[Spotify Search Request Error] {str(e)}")
+        return {"status": "error", "track_name": "", "artist": ""}
+            
+    # Verify active device before attempting playback
+    if not await has_active_spotify_device(access_token):
+        return {"status": "no_device", "track_name": track_name, "artist": artist_name}
+    # 2. Trigger Connect playback
+    play_url = "https://api.spotify.com/v1/me/player/play"
+    payload = {"uris": [track_uri]}
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            play_resp = await client.put(play_url, headers=headers, json=payload)
+            if play_resp.status_code in [204, 202, 200]:
+                return {"status": "success", "track_name": track_name, "artist": artist_name}
+            elif play_resp.status_code == 404:
+                return {"status": "no_device", "track_name": track_name, "artist": artist_name}
+            else:
+                print(f"[Spotify Playback Error] Status: {play_resp.status_code}, Body: {play_resp.text}")
+                # Check for specific error reason
+                try:
+                    reason = play_resp.json().get("error", {}).get("reason", "")
+                except Exception:
+                    reason = ""
+                if reason == "NO_ACTIVE_DEVICE":
+                    return {"status": "no_device", "track_name": track_name, "artist": artist_name}
+                return {"status": "error", "track_name": track_name, "artist": artist_name}
+    except Exception as e:
+        print(f"[Spotify Playback Request Error] {str(e)}")
+        return {"status": "error", "track_name": track_name, "artist": artist_name}
+
+
+async def refresh_user_spotify_token(user_refresh_token: str) -> str:
+    """Exchange a PER-USER stored refresh token for a fresh access token.
+    Used for account-linked users who completed the /spotify/callback OAuth flow.
+    Each user has their own token pair in SQLite - zero hard-coded accounts.
+    """
+    client_id = os.environ.get("SPOTIFY_CLIENT_ID")
+    client_secret = os.environ.get("SPOTIFY_CLIENT_SECRET")
+    if not client_id or not client_secret or not user_refresh_token:
+        print("[Spotify] Missing per-user credentials for token refresh")
+        return ""
+    url = "https://accounts.spotify.com/api/token"
+    auth_header = base64.b64encode(f"{client_id}:{client_secret}".encode("utf-8")).decode("utf-8")
+    headers = {
+        "Authorization": f"Basic {auth_header}",
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+    data = {
+        "grant_type": "refresh_token",
+        "refresh_token": user_refresh_token,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.post(url, headers=headers, data=data)
+            if resp.status_code == 200:
+                token_data = resp.json()
+                new_access = token_data.get("access_token", "")
+                # Spotify occasionally rotates the refresh token
+                if token_data.get("refresh_token"):
+                    print("[Spotify] Received rotated refresh_token; caller must persist it.")
+                return new_access
+            else:
+                print(f"[Spotify User Token Error] Status: {resp.status_code}, Body: {resp.text}")
+    except Exception as e:
+        print(f"[Spotify User Token Connection Error] {str(e)}")
+    return ""

@@ -1,0 +1,45 @@
+import { useState } from 'react';
+import { api } from '../api';
+
+export function SubmitMatchup({ onSubmitted }: { onSubmitted: () => void }) {
+  const [left, setLeft] = useState('');
+  const [right, setRight] = useState('');
+  const [cat, setCat] = useState('Community');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!left.trim() || !right.trim() || busy) return;
+    setBusy(true); setMsg('');
+    try {
+      await api.submitMatchup(left.trim(), right.trim(), cat.trim() || 'Community');
+      setMsg('✅ Live! Your matchup is now in the voting pool (+25 XP).');
+      setLeft(''); setRight('');
+      onSubmitted();
+    } catch (err: any) { setMsg(`❌ ${err.message || 'Failed'}`); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="glass rounded-2xl p-6 max-w-lg mx-auto">
+      <h3 className="text-xl font-bold text-white">⚔️ Submit a Showdown</h3>
+      <p className="text-dark-400 text-sm mb-4">Pit anything against anything. Goes live instantly, earns +25 XP.</p>
+      <form onSubmit={submit} className="space-y-3">
+        <input value={left} onChange={(e) => setLeft(e.target.value)} maxLength={80} required
+          placeholder="Left contender — e.g. Tacos al pastor"
+          className="w-full bg-dark-800 border border-dark-600 rounded-xl px-4 py-2.5 text-white placeholder-dark-500 focus:outline-none focus:ring-2 focus:ring-primary-500" />
+        <div className="text-center font-black text-primary-400">VS</div>
+        <input value={right} onChange={(e) => setRight(e.target.value)} maxLength={80} required
+          placeholder="Right contender — e.g. Smash burger"
+          className="w-full bg-dark-800 border border-dark-600 rounded-xl px-4 py-2.5 text-white placeholder-dark-500 focus:outline-none focus:ring-2 focus:ring-purple-500" />
+        <input value={cat} onChange={(e) => setCat(e.target.value)} maxLength={40}
+          placeholder="Category (optional)"
+          className="w-full bg-dark-800 border border-dark-600 rounded-xl px-4 py-2.5 text-white placeholder-dark-500 focus:outline-none focus:ring-2 focus:ring-primary-500" />
+        {msg && <div className="text-sm text-dark-300">{msg}</div>}
+        <button disabled={busy || !left.trim() || !right.trim()}
+          className="w-full py-2.5 rounded-xl font-semibold bg-gradient-to-r from-primary-500 to-purple-600 text-white disabled:opacity-40">
+          {busy ? 'Publishing...' : 'Publish Showdown (+25 XP)'}
+        </button>
+      </form>
+    </div>
+  );
+}

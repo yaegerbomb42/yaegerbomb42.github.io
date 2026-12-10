@@ -1,0 +1,111 @@
+import { getDb, isFirebaseConfigured } from './firebase';
+import {
+  collection,
+  doc,
+  setDoc,
+  getDocs,
+  deleteDoc,
+  query,
+  orderBy,
+  limit,
+  serverTimestamp,
+  Timestamp,
+} from 'firebase/firestore';
+
+// ═══════════════════════════════════════════════════════════
+//  SwarmConnect Chat Persistence via Firestore
+//  Collection: swarmconnect_chats/{sessionId}/threads/{threadId}
+//  Falls back to localStorage if Firebase is not configured.
+// ═══════════════════════════════════════════════════════════
+
+export interface Message {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  timestamp: number;
+}
+
+export interface Thread {
+  id: string;
+  title: string;
+  messages: Message[];
+  activeInContext?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+// Unique session ID for this browser (persisted in localStorage)
+function getSessionId(): string {
+  const key = 'swarmconnect_session_id';
+  let id = typeof window !== 'undefined' ? localStorage.getItem(key) : null;
+  if (!id) {
+    id = `sc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    if (typeof window !== 'undefined') localStorage.setItem(key, id);
+  }
+  return id;
+}
+
+// ── Save all threads ──
+export async function saveThreadsToFirestore(threads: Thread[]): Promise<void> {
+  if (!isFirebaseConfigured) return;
+  const db = getDb();
+  if (!db) return;
+
+  const sessionId = getSessionId();
+  const threadsCol = collection(db, 'swarmconnect_chats', sessionId, 'threads');
+
+  try {
+    for (const thread of threads) {
+      await setDoc(doc(threadsCol, thread.id), {
+        ...thread,
+        updatedAt: Date.now(),
+        _serverTs: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    console.warn('[SwarmConnect Firestore] Save failed, falling back to localStorage:', err);
+  }
+}
+
+// ── Load all threads ──
+export async function loadThreadsFromFirestore(): Promise<Thread[] | null> {
+  if (!isFirebaseConfigured) return null;
+  const db = getDb();
+  if (!db) return null;
+
+  const sessionId = getSessionId();
+  const threadsCol = collection(db, 'swarmconnect_chats', sessionId, 'threads');
+
+  try {
+    const q = query(threadsCol, orderBy('updatedAt', 'desc'), limit(50));
+    const snapshot = await getDocs(q);
+    if (snapshot.empty) return null;
+
+    return snapshot.docs.map(d => {
+      const data = d.data();
+      return {
+        id: data.id || d.id,
+        title: data.title || 'Chat',
+        messages: data.messages || [],
+        createdAt: data.createdAt || Date.now(),
+        updatedAt: data.updatedAt || Date.now(),
+      } as Thread;
+    });
+  } catch (err) {
+    console.warn('[SwarmConnect Firestore] Load failed:', err);
+    return null;
+  }
+}
+
+// ── Delete a thread ──
+export async function deleteThreadFromFirestore(threadId: string): Promise<void> {
+  if (!isFirebaseConfigured) return;
+  const db = getDb();
+  if (!db) return;
+
+  const sessionId = getSessionId();
+  try {
+    await deleteDoc(doc(db, 'swarmconnect_chats', sessionId, 'threads', threadId));
+  } catch (err) {
+    console.warn('[SwarmConnect Firestore] Delete failed:', err);
+  }
+}

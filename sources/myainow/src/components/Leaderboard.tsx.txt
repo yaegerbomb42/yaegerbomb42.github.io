@@ -1,0 +1,31 @@
+import { useMyAIStore } from '../store/useMyAIStore'
+
+export function Leaderboard() {
+  const editors = useMyAIStore((s) => s.editors)
+
+  return (
+    <div className="scrollbar-thin h-full space-y-2 overflow-y-auto p-3">
+      {editors.length === 0 && (
+        <p className="text-xs text-slate-500">No editors yet. Be the first to mutate the mind.</p>
+      )}
+      {editors.map((e, i) => (
+        <div
+          key={e.name}
+          className="flex items-center gap-3 rounded-xl border border-violet-500/20 bg-black/30 px-3 py-2"
+        >
+          <span className="font-display w-6 text-sm text-slate-500">#{i + 1}</span>
+          <div
+            className="h-2 w-2 rounded-full"
+            style={{ background: e.color, boxShadow: `0 0 8px ${e.color}` }}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm text-slate-100">{e.name}</div>
+            <div className="text-[10px] text-slate-500">
+              {e.edits} edits · impact {e.impact}
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}

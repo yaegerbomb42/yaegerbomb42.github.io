@@ -1,0 +1,271 @@
+const { updateKnowledge, aggregateMastery } = require('./services/knowledgeTracing');
+
+const ACHIEVEMENT_RULES = [
+  {
+    id: 'first-lesson',
+    title: 'First Steps',
+    description: 'Complete your first lesson',
+    icon: '🎯',
+    rarity: 'common',
+    check: (ctx) => ctx.completedNodes >= 1,
+  },
+  {
+    id: 'streak-3',
+    title: 'On a Roll',
+    description: 'Maintain a 3-day learning streak',
+    icon: '🔥',
+    rarity: 'uncommon',
+    check: (ctx) => ctx.stats.streak >= 3,
+  },
+  {
+    id: 'halfway',
+    title: 'Halfway There',
+    description: 'Reach 50% overall progress',
+    icon: '⭐',
+    rarity: 'rare',
+    check: (ctx) => ctx.overallProgress >= 50,
+  },
+];
+
+function dayLabel(date = new Date()) {
+  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][date.getDay()];
+}
+
+function computeOverallProgress(nodes) {
+  if (!nodes.length) return 0;
+  return Math.round(nodes.reduce((sum, n) => sum + (n.progress || 0), 0) / nodes.length);
+}
+
+function analyzePerformance({ accuracy = 0, timeSpent = 0, strugglingTopics = [], masteredTopics = [] }) {
+  let learningRate = 'medium';
+  if (accuracy > 0.9 && timeSpent < 30) learningRate = 'fast';
+  else if (accuracy < 0.6 || timeSpent > 45) learningRate = 'slow';
+
+  return {
+    learningRate,
+    suggestedDifficulty:
+      learningRate === 'fast' ? 'increase' : learningRate === 'slow' ? 'decrease' : 'maintain',
+    recommendedContentTypes:
+      learningRate === 'fast'
+        ? ['advanced-problems', 'research-projects']
+        : learningRate === 'slow'
+          ? ['step-by-step-guides', 'practice-drills']
+          : ['text', 'visual'],
+    suggestedBreakTime: learningRate === 'slow' ? 10 : 5,
+    strengths: masteredTopics,
+    weaknesses: strugglingTopics,
+    engagementLevel: accuracy >= 0.75 ? 'high' : accuracy >= 0.5 ? 'medium' : 'low',
+    comprehensionRate: Math.round(accuracy * 100) / 100,
+    moodInference: accuracy >= 0.75 ? 'focused' : accuracy >= 0.5 ? 'engaged' : 'needs-support',
+    recommendedActions: [
+      accuracy < 0.6 ? 'Review fundamentals before advancing' : 'Continue with current difficulty',
+      timeSpent > 40 ? 'Take a short break to improve retention' : 'Maintain current session pace',
+    ],
+  };
+}
+
+function getRecommendations(nodes, stats) {
+  const recommendations = [];
+  const sorted = [...nodes].sort((a, b) => (a.progress || 0) - (b.progress || 0));
+
+  for (const node of sorted) {
+    if ((node.progress || 0) < 100) {
+      recommendations.push({
+        type: node.progress > 0 ? 'continue' : 'start',
+        title: node.progress > 0 ? 'Continue Learning' : 'Start New Module',
+        reason: node.progress > 0 ? `Resume ${node.title}` : `Begin ${node.title}`,
+        priority: node.progress > 0 ? 'high' : 'medium',
+        topics: [node.title],
+        nodeId: node.id,
+      });
+      if (recommendations.length >= 5) break;
+    }
+  }
+
+  if (stats?.currentGoal) {
+    recommendations.unshift({
+      type: 'goal',
+      title: 'Current Goal',
+      reason: stats.currentGoal,
+      priority: 'high',
+      suggestion: stats.currentGoal,
+    });
+  }
+
+  return recommendations;
+}
+
+function processSessionComplete(db, userId, session, helpers) {
+  const { getLearningNodes, getUserStats, getAnalytics, getAchievements, defaultUserStats } = helpers;
+  const nodes = getLearningNodes(userId);
+  const stats = getUserStats(userId);
+  const analytics = getAnalytics(userId);
+  const existingAchievements = getAchievements(userId);
+  const earnedIds = new Set(existingAchievements.map((a) => a.id));
+
+  const nodeId = session.nodeId;
+  const durationHours = (session.durationSeconds || 0) / 3600;
+  const performance = session.performance || 0;
+  const progress = session.progress ?? 0;
+
+  // ELO System implementation
+  const userElo = stats.elo || 1000;
+  let newElo = userElo;
+  let newNodeElo = 1000;
+
+  if (nodeId) {
+    const row = db
+      .prepare('SELECT data FROM learning_nodes WHERE user_id = ? AND node_id = ?')
+      .get(userId, nodeId);
+    if (row) {
+      const node = JSON.parse(row.data);
+      const defaultNodeElo = node.level === 'advanced' ? 1500 : node.level === 'intermediate' ? 1250 : 1000;
+      const nodeElo = node.elo || defaultNodeElo;
+
+      // Mathematical ELO calculations
+      const EA = 1 / (1 + Math.pow(10, (nodeElo - userElo) / 400));
+      const SA = performance / 100; // actual score 0.0 to 1.0
+      const K = 32;
+      newElo = Math.round(userElo + K * (SA - EA));
+      newNodeElo = Math.round(nodeElo - K * (SA - EA));
+
+      const updated = {
+        ...node,
+        progress,
+        completed: progress >= 100,
+        status: progress >= 100 ? 'completed' : progress > 0 ? 'in-progress' : 'not-started',
+        lastAccessed: new Date().toISOString().split('T')[0],
+        timeSpent: (node.timeSpent || 0) + durationHours,
+        elo: newNodeElo,
+      };
+      db.prepare('UPDATE learning_nodes SET data = ?, updated_at = ? WHERE user_id = ? AND node_id = ?').run(
+        JSON.stringify(updated),
+        new Date().toISOString(),
+        userId,
+        nodeId
+      );
+    }
+  } else {
+    // Canvas Custom Session: compute user ELO against a default dynamic AI difficulty of 1200
+    const nodeElo = 1200;
+    const EA = 1 / (1 + Math.pow(10, (nodeElo - userElo) / 400));
+    const SA = performance / 100;
+    const K = 32;
+    newElo = Math.round(userElo + K * (SA - EA));
+  }
+
+  const updatedNodes = getLearningNodes(userId);
+  const completedNodes = updatedNodes.filter((n) => n.progress >= 100).length;
+  const overallProgress = computeOverallProgress(updatedNodes);
+
+  const today = dayLabel();
+  const weeklyProgress = [...(analytics.weeklyProgress || [])];
+  const dayEntry = weeklyProgress.find((d) => d.day === today) || { day: today, hours: 0, completed: 0 };
+  dayEntry.hours = Math.round((dayEntry.hours + durationHours) * 10) / 10;
+  if (progress >= 100) dayEntry.completed += 1;
+  const otherDays = weeklyProgress.filter((d) => d.day !== today);
+  const newWeekly = [...otherDays, dayEntry].sort(
+    (a, b) =>
+      ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(a.day) -
+      ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(b.day)
+  );
+
+  const perf = analytics.performanceMetrics || {};
+  const skillStates = analytics.knowledgeTracing || {};
+  if (session.topic) {
+    const skillKey = session.nodeId || session.topic;
+    skillStates[skillKey] = updateKnowledge(skillStates[skillKey], (session.performance || 0) >= 60);
+  }
+  const masterySummary = aggregateMastery(skillStates);
+
+  const updatedAnalytics = {
+    ...analytics,
+    weeklyProgress: newWeekly.length ? newWeekly : analytics.weeklyProgress,
+    performanceMetrics: {
+      accuracy: Math.round(((perf.accuracy || 0) + performance) / 2),
+      speed: perf.speed || 0,
+      retention: masterySummary.overall || perf.retention || 0,
+      engagement: Math.min(100, Math.round(((perf.engagement || 0) + performance) / 2)),
+    },
+    knowledgeTracing: skillStates,
+    masterySummary,
+    lastSession: { ...session, completedAt: new Date().toISOString() },
+  };
+
+  db.prepare('UPDATE analytics SET data = ?, updated_at = ? WHERE user_id = ?').run(
+    JSON.stringify(updatedAnalytics),
+    new Date().toISOString(),
+    userId
+  );
+
+  const updatedStats = {
+    ...stats,
+    totalHours: Math.round(((stats.totalHours || 0) + durationHours) * 10) / 10,
+    completedCourses: completedNodes,
+    completionRate: overallProgress,
+    streak: (stats.streak || 0) + (durationHours > 0.05 ? 1 : 0),
+    achievements: existingAchievements.length,
+    learningLevel:
+      overallProgress >= 75 ? 'Advanced' : overallProgress >= 40 ? 'Intermediate' : 'Beginner',
+    elo: newElo,
+    lastUpdated: new Date().toISOString(),
+  };
+
+  db.prepare('UPDATE user_stats SET data = ?, updated_at = ? WHERE user_id = ?').run(
+    JSON.stringify(updatedStats),
+    new Date().toISOString(),
+    userId
+  );
+
+  const ctx = { stats: updatedStats, completedNodes, overallProgress };
+  const newAchievements = [];
+  for (const rule of ACHIEVEMENT_RULES) {
+    if (!earnedIds.has(rule.id) && rule.check(ctx)) {
+      const payload = {
+        id: rule.id,
+        title: rule.title,
+        description: rule.description,
+        icon: rule.icon,
+        rarity: rule.rarity,
+        earnedAt: new Date().toISOString(),
+      };
+      db.prepare('INSERT INTO achievements (id, user_id, data) VALUES (?, ?, ?)').run(
+        rule.id,
+        userId,
+        JSON.stringify(payload)
+      );
+      newAchievements.push(payload);
+    }
+  }
+
+  if (newAchievements.length) {
+    db.prepare('UPDATE user_stats SET data = ? WHERE user_id = ?').run(
+      JSON.stringify({ ...updatedStats, achievements: existingAchievements.length + newAchievements.length }),
+      userId
+    );
+  }
+
+  const adaptation = analyzePerformance({
+    accuracy: performance / 100,
+    timeSpent: (session.durationSeconds || 0) / 60,
+    strugglingTopics: performance < 60 && session.topic ? [session.topic] : [],
+    masteredTopics: performance >= 80 && session.topic ? [session.topic] : [],
+  });
+
+  return {
+    stats: updatedStats,
+    analytics: updatedAnalytics,
+    nodes: updatedNodes,
+    newAchievements,
+    adaptation,
+    recommendations: getRecommendations(updatedNodes, updatedStats),
+    masterySummary,
+  };
+}
+
+module.exports = {
+  analyzePerformance,
+  getRecommendations,
+  processSessionComplete,
+  computeOverallProgress,
+};

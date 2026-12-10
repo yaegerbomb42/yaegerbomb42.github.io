@@ -169,9 +169,45 @@
   var origFetch = window.fetch;
   if (typeof origFetch === "function") {
     window.fetch = function(input, init) {
+      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
+      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
+      rewriteUrl = function(u) {
+        if (!u || typeof u !== "string") return u;
+        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
+        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
+        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
+        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
+        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
+          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
+        }
+        return _origRewrite(u);
+      };
+      try {
+        if (window.EventSource && !window.__yaegerEsWrapped) {
+          var OrigES = window.EventSource;
+          window.EventSource = function(u, cfg) {
+            return new OrigES(rewriteUrl(String(u)), cfg);
+          };
+          window.EventSource.prototype = OrigES.prototype;
+          window.__yaegerEsWrapped = true;
+        }
+        if (window.WebSocket && !window.__yaegerWsWrapped) {
+          var OrigWS = window.WebSocket;
+          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
+          window.WebSocket = function(u, protos) {
+            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
+            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
+            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.__yaegerWsWrapped = true;
+        }
+      } catch (_e) {}
       var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
-      if (rawCheck.indexOf("socket.io") !== -1) {
-        return Promise.resolve(new Response('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}', { status: 200, headers: { "Content-Type": "text/plain" } }));
+      if (rawCheck) {
+        var nextUrl = rewriteUrl(rawCheck);
+        if (typeof input === "string") input = nextUrl;
+        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
       }
       var targetUrl = "";
       try {
@@ -216,75 +252,13 @@
       var args = Array.prototype.slice.call(arguments);
       try {
         var uStr = String(url);
-        if (uStr.indexOf("socket.io") !== -1) {
-          args[1] = "data:text/plain," + encodeURIComponent('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}');
-          args[0] = "GET";
-        } else {
-          args[1] = rewriteUrl(uStr);
-        }
+        args[1] = rewriteUrl(uStr);
       } catch (e) {}
       return origOpen.apply(this, args);
     };
   }
 })();
 </script>
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
 <!-- /YAEGER_API_BRIDGE -->
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -323,23 +297,22 @@
         color: #0f0; text-shadow: 0 0 6px #000; pointer-events: none; max-width: 320px; }
       .hidden { display: none !important; }
     </style>
-    <script type="module" crossorigin src="/apps/zombie-game/assets/index-Ct6YK1U5.js"></script>
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/vendor-three-Be0CtdbA.js">
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/vendor-utils-i-6f0zVL.js">
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/core-C9Cv3RNI.js">
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/vendor-physics-BJpeISzz.js">
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/physics-C1A_Dymd.js">
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/assets-8ba63wpF.js">
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/generation-Dj-GCUt4.js">
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/lighting-CTfq3Wxb.js">
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/fx-uecdBTuQ.js">
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/gameplay-BsXpVMpG.js">
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/world-Bnk0tq60.js">
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/ui-B77Zy28m.js">
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/ai-CPhI3pow.js">
-    <link rel="modulepreload" crossorigin href="/apps/zombie-game/assets/save-C63loK1D.js">
-  
-</head>
+    <script type="module" crossorigin src="./assets/index-DOA7Z6sI.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/vendor-three-Be0CtdbA.js">
+    <link rel="modulepreload" crossorigin href="./assets/vendor-utils-i-6f0zVL.js">
+    <link rel="modulepreload" crossorigin href="./assets/core-C9Cv3RNI.js">
+    <link rel="modulepreload" crossorigin href="./assets/vendor-physics-BJpeISzz.js">
+    <link rel="modulepreload" crossorigin href="./assets/physics-C1A_Dymd.js">
+    <link rel="modulepreload" crossorigin href="./assets/assets-8ba63wpF.js">
+    <link rel="modulepreload" crossorigin href="./assets/generation-Dj-GCUt4.js">
+    <link rel="modulepreload" crossorigin href="./assets/lighting-CTfq3Wxb.js">
+    <link rel="modulepreload" crossorigin href="./assets/fx-uecdBTuQ.js">
+    <link rel="modulepreload" crossorigin href="./assets/gameplay-BsXpVMpG.js">
+    <link rel="modulepreload" crossorigin href="./assets/world-Bnk0tq60.js">
+    <link rel="modulepreload" crossorigin href="./assets/ui-BGKKlWmL.js">
+    <link rel="modulepreload" crossorigin href="./assets/ai-CPhI3pow.js">
+    <link rel="modulepreload" crossorigin href="./assets/save-C63loK1D.js">
+  </head>
   <body>
     <canvas id="canvas"></canvas>
     <div id="ui">

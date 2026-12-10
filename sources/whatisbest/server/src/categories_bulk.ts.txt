@@ -1,0 +1,112 @@
+// 300+ SEO-optimized "what is best [category]" keyword targets
+// Each category is a high-volume search term people use to find recommendations
+export const BULK_CATEGORIES: string[] = [
+  // Food & Drink (40)
+  'pizza topping', 'burger restaurant', 'coffee bean', 'pasta shape', 'ice cream flavor',
+  'chocolate brand', 'wine variety', 'beer style', 'whiskey brand', 'sushi roll',
+  'taco filling', 'sandwich type', 'salad dressing', 'cheese variety', 'steak cut',
+  'bbq sauce', 'hot sauce', 'pancake topping', 'donut flavor', 'cookie type',
+  'cake flavor', 'pie variety', 'soup type', 'bread style', 'rice dish',
+  'breakfast cereal', 'energy drink', 'protein bar', 'meal prep container', 'water bottle',
+  'french fry style', 'wing sauce', 'pizza crust', 'pasta sauce', 'olive oil brand',
+  'vodka brand', 'rum brand', 'tequila brand', 'gin brand', 'cocktail type',
+
+  // Tech & Gadgets (40)
+  'laptop brand', 'smartphone brand', 'tablet device', 'smartwatch brand', 'wireless earbud',
+  'bluetooth speaker', 'gaming console', 'graphics card', 'cpu processor', 'mechanical keyboard',
+  'gaming mouse', 'monitor brand', 'webcam brand', 'microphone brand', 'headphone brand',
+  'external hard drive', 'ssd brand', 'router brand', 'wifi extender', 'power bank',
+  'phone case brand', 'screen protector', 'usb hub', 'charging cable', 'smart home hub',
+  'smart light bulb', 'smart thermostat', 'security camera', 'video doorbell', 'robot vacuum',
+  'air purifier brand', 'humidifier brand', 'fan type', 'printer brand', 'scanner brand',
+  'projector brand', 'e-reader brand', 'fitness tracker', 'dash cam brand', 'drone brand',
+
+  // Gaming (30)
+  'open world game', 'rpg game', 'fps game', 'battle royale game', 'strategy game',
+  'horror game', 'racing game', 'sports game', 'fighting game', 'puzzle game',
+  'indie game', 'mobile game', 'pc game', 'playstation exclusive', 'xbox exclusive',
+  'nintendo switch game', 'game soundtrack', 'gaming chair', 'gaming desk', 'gaming headset',
+  'gaming monitor', 'gaming keyboard', 'gaming mouse pad', 'game engine', 'mmorpg game',
+  'co-op game', 'multiplayer game', 'single player game', 'roguelike game', 'survival game',
+
+  // Movies & TV (30)
+  'superhero movie', 'sci-fi movie', 'horror movie', 'comedy movie', 'drama movie',
+  'action movie', 'thriller movie', 'romantic movie', 'animated movie', 'documentary film',
+  'netflix series', 'hbo series', 'disney plus show', 'amazon prime series', 'apple tv show',
+  'anime series', 'reality tv show', 'crime drama', 'fantasy series', 'sitcom show',
+  'movie soundtrack', 'movie director', 'movie franchise', 'film studio', 'movie villain',
+  'movie hero', 'movie sequel', 'movie remake', 'movie adaptation', 'tv show finale',
+
+  // Sports & Fitness (25)
+  'basketball player', 'soccer player', 'football team', 'baseball player', 'tennis player',
+  'golf club brand', 'running shoe', 'hiking boot', 'yoga mat', 'dumbbell set',
+  'exercise bike', 'treadmill brand', 'rowing machine', 'elliptical machine', 'jump rope',
+  'protein powder', 'pre-workout supplement', 'creatine brand', 'vitamin brand', 'meal replacement',
+  'sports drink', 'compression gear', 'workout glove', 'lifting belt', 'resistance band',
+
+  // Home & Garden (25)
+  'sofa brand', 'mattress brand', 'pillow type', 'bed sheet', 'towel brand',
+  'kitchen knife', 'cookware set', 'blender brand', 'air fryer brand', 'instant pot recipe',
+  'coffee maker', 'toaster brand', 'refrigerator brand', 'washing machine', 'dryer brand',
+  'vacuum cleaner', 'mop brand', 'curtain type', 'rug brand', 'lamp type',
+  'indoor plant', 'outdoor plant', 'flower type', 'tree type', 'grass seed',
+
+  // Travel & Outdoors (20)
+  'backpack brand', 'suitcase brand', 'travel destination', 'beach vacation', 'mountain hike',
+  'national park', 'camping tent', 'sleeping bag', 'camping stove', 'cooler brand',
+  'hammock brand', 'fishing rod', 'kayak brand', 'bicycle brand', 'skateboard brand',
+  'snowboard brand', 'ski brand', 'surfboard brand', 'swimsuit brand', 'sunglasses brand',
+
+  // Fashion & Beauty (25)
+  'jeans brand', 't-shirt brand', 'sneaker brand', 'dress brand', 'watch brand',
+  'perfume brand', 'moisturizer brand', 'sunscreen brand', 'shampoo brand', 'conditioner brand',
+  'lipstick brand', 'foundation brand', 'eyeshadow palette', 'nail polish brand', 'skincare routine',
+  'beard trimmer', 'hair clipper', 'razor brand', 'deodorant brand', 'toothpaste brand',
+  'toothbrush brand', 'mouthwash brand', 'floss brand', 'face wash brand', 'tattoo style',
+
+  // Music & Audio (15)
+  'music streaming service', 'guitar brand', 'piano brand', 'drum set brand', 'violin brand',
+  'headphone brand', 'earphone brand', 'speaker brand', 'amplifier brand', 'turntable brand',
+  'microphone type', 'music genre', 'band of all time', 'album of all time', 'song of all time',
+
+  // Education & Career (15)
+  'online learning platform', 'coding bootcamp', 'college major', 'graduate degree', 'certification program',
+  'programming language', 'web framework', 'database system', 'cloud service', 'project management tool',
+  'note taking app', 'productivity app', 'email service', 'browser choice', 'search engine',
+
+  // Health & Wellness (15)
+  'meditation app', 'yoga style', 'workout program', 'diet plan', 'superfood type',
+  'supplement brand', 'essential oil', 'tea variety', 'herbal remedy', 'sleep aid',
+  'stress relief method', 'therapy type', 'doctor specialty', 'hospital brand', 'health insurance',
+
+  // Pets & Animals (15)
+  'dog breed', 'cat breed', 'bird breed', 'fish type', 'hamster breed',
+  'rabbit breed', 'reptile pet', 'dog food brand', 'cat food brand', 'pet toy brand',
+  'pet bed brand', 'pet carrier', 'dog leash type', 'cat litter brand', 'pet insurance',
+
+  // Automotive (15)
+  'car brand', 'suv model', 'truck brand', 'electric car', 'hybrid car',
+  'sports car', 'luxury car', 'motorcycle brand', 'tire brand', 'car battery',
+  'car wax brand', 'car seat brand', 'dash cam', 'gps device', 'oil brand',
+
+  // Business & Finance (15)
+  'credit card', 'bank account', 'investment app', 'crypto exchange', 'stock broker',
+  'insurance company', 'mortgage lender', 'loan type', 'saving account', 'retirement plan',
+  'accounting software', 'crm software', 'email marketing tool', 'social media platform', 'payment processor',
+
+  // Miscellaneous (15)
+  'board game', 'card game', 'dice game', 'party game', 'escape room theme',
+  'puzzle type', 'lego set', 'toy brand', 'video game console', 'arcade game',
+  'theme park', 'museum type', 'book genre', 'podcast genre', 'youtube channel',
+];
+
+export const CATEGORY_META: Record<string, { description: string; keywords: string }> = {};
+
+// Generate meta descriptions for each category
+BULK_CATEGORIES.forEach(cat => {
+  const title = cat.charAt(0).toUpperCase() + cat.slice(1);
+  CATEGORY_META[cat] = {
+    description: `Looking for the best ${cat}? We compare the top ${cat} options side by side. Vote on what you think is the ultimate ${cat} and see how your choice ranks against others.`,
+    keywords: `what is best ${cat}, best ${cat}, top ${cat}, ${cat} comparison, ${cat} ranking, ${cat} review, best ${cat} 2026, ${cat} guide`,
+  };
+});

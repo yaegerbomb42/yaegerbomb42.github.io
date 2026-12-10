@@ -1,0 +1,116 @@
+/**
+ * STRIKE LORDS: FACTION WARS - UI Module Barrel & Master UIManager
+ * Exports UI-001 through UI-010 components and provides central orchestration.
+ */
+
+export { HUD } from './HUD.js';
+export { SlingshotUI } from './SlingshotUI.js';
+export { LootWheel } from './LootWheel.js';
+export { PodiumView } from './PodiumView.js';
+export { BaseSelector } from './BaseSelector.js';
+export { EmoteWheel } from './EmoteWheel.js';
+export { MainMenu } from './MainMenu.js';
+export { LobbyUI } from './LobbyUI.js';
+export { MatchVoting } from './MatchVoting.js';
+export { CosmeticsUI } from './CosmeticsUI.js';
+export { ResponsiveManager } from './ResponsiveManager.js';
+export { injectGlobalUIStyles, THEME } from './UIStyles.js';
+
+import { HUD } from './HUD.js';
+import { SlingshotUI } from './SlingshotUI.js';
+import { LootWheel } from './LootWheel.js';
+import { PodiumView } from './PodiumView.js';
+import { BaseSelector } from './BaseSelector.js';
+import { EmoteWheel } from './EmoteWheel.js';
+import { MainMenu } from './MainMenu.js';
+import { LobbyUI } from './LobbyUI.js';
+import { MatchVoting } from './MatchVoting.js';
+import { CosmeticsUI } from './CosmeticsUI.js';
+import { ResponsiveManager } from './ResponsiveManager.js';
+
+export class UIManager {
+    constructor(options = {}) {
+        this.container = options.container || document.body;
+
+        // Instantiate all UI sub-modules
+        this.responsive = new ResponsiveManager({ container: this.container });
+        this.hud = new HUD({ container: this.container });
+        this.slingshot = new SlingshotUI({ container: this.container });
+        this.lootWheel = new LootWheel({ container: this.container });
+        this.podium = new PodiumView({ container: this.container });
+        this.baseSelector = new BaseSelector({ container: this.container });
+        this.emoteWheel = new EmoteWheel({ container: this.container });
+        this.mainMenu = new MainMenu({ container: this.container });
+        this.lobby = new LobbyUI({ container: this.container });
+        this.matchVoting = new MatchVoting({ container: this.container });
+        this.cosmetics = new CosmeticsUI({ container: this.container });
+
+        // Connect cross-panel callbacks
+        this.mainMenu.onOpenBases = () => this.baseSelector.show();
+        this.mainMenu.onOpenCosmetics = () => this.cosmetics.show();
+        this.podium.onMenuReturn = () => {
+            this.podium.hide();
+            this.showMainMenu();
+        };
+
+        // Default state: Main Menu
+        this.showMainMenu();
+    }
+
+    showMainMenu() {
+        this.hideAll();
+        this.mainMenu.show();
+    }
+
+    showLobby() {
+        this.hideAll();
+        this.lobby.show();
+    }
+
+    startMatch() {
+        this.hideAll();
+        this.hud.show();
+        this.slingshot.setVisible(false);
+        this.emoteWheel.show();
+    }
+
+    showPostMatch(winningTeam, losingTeam, players) {
+        this.hideAll();
+        this.matchVoting.show(null, () => {
+            this.lootWheel.show();
+            this.lootWheel.onSpinComplete = () => {
+                setTimeout(() => {
+                    this.lootWheel.hide();
+                    this.podium.show(winningTeam, losingTeam, players);
+                }, 1500);
+            };
+        });
+    }
+
+    hideAll() {
+        this.hud.hide();
+        this.slingshot.setVisible(false);
+        this.lootWheel.hide();
+        this.podium.hide();
+        this.baseSelector.hide();
+        this.emoteWheel.hide();
+        this.mainMenu.hide();
+        this.lobby.hide();
+        this.matchVoting.hide();
+        this.cosmetics.hide();
+    }
+
+    destroy() {
+        this.responsive.destroy();
+        this.hud.destroy();
+        this.slingshot.destroy();
+        this.lootWheel.destroy();
+        this.podium.destroy();
+        this.baseSelector.destroy();
+        this.emoteWheel.destroy();
+        this.mainMenu.destroy();
+        this.lobby.destroy();
+        this.matchVoting.destroy();
+        this.cosmetics.destroy();
+    }
+}

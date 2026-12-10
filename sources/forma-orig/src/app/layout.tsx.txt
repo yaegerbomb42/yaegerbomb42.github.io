@@ -1,0 +1,14 @@
+import type { Metadata } from 'next';
+import type { ReactNode } from 'react';
+import './globals.css';
+
+export const metadata: Metadata = {
+  title: 'Forma — A little world. Endless possibility.',
+  description: 'A creative 3D sandbox for your next big idea. Build with beautiful prefabs, make every detail your own, and keep your worlds forever.',
+  applicationName: 'Forma',
+  keywords: ['3D sandbox', 'world builder', 'creative game', 'prefab editor', 'Forma'],
+};
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return <html lang="en"><body>{children}</body></html>;
+}

@@ -1,0 +1,46 @@
+import { MetadataRoute } from 'next';
+import { prisma } from '@/lib/prisma';
+
+// 50,000 is the max limit per sitemap standard
+const SITEMAP_MAX = 50000;
+
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const baseUrl = 'https://loop.yaeger.info';
+
+  // Fetch highest-traction videos first
+  const topVideos = await prisma.videoNode.findMany({
+    orderBy: { totalViews: 'desc' },
+    take: SITEMAP_MAX,
+    select: { id: true }
+  });
+
+  const routes: MetadataRoute.Sitemap = [
+    {
+      url: baseUrl,
+      lastModified: new Date(),
+      changeFrequency: 'always',
+      priority: 1,
+    },
+    {
+      url: `${baseUrl}/admin`,
+      lastModified: new Date(),
+      changeFrequency: 'hourly',
+      priority: 0.8,
+    },
+    {
+      url: `${baseUrl}/virality`,
+      lastModified: new Date(),
+      changeFrequency: 'hourly',
+      priority: 0.9,
+    }
+  ];
+
+  const videoRoutes: MetadataRoute.Sitemap = topVideos.map((video) => ({
+    url: `${baseUrl}/watch/${video.id}`,
+    lastModified: new Date(),
+    changeFrequency: 'daily',
+    priority: 0.7,
+  }));
+
+  return [...routes, ...videoRoutes];
+}

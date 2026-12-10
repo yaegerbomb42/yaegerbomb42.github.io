@@ -1,0 +1,123 @@
+export type ContributeKind = 'memory' | 'training' | 'personality'
+
+export interface MemoryEntry {
+  id: string
+  text: string
+  at: number
+  by: string
+}
+
+export interface PersonalityTrait {
+  label: string
+  strength: number
+}
+
+export interface ModelLayer {
+  id: string
+  name: string
+  description: string
+  active: boolean
+}
+
+export interface AIModelState {
+  systemPrompt: string
+  memories: MemoryEntry[]
+  personality: PersonalityTrait[]
+  layers: ModelLayer[]
+  knowledge: KnowledgeItem[]
+  creativity: number
+  chaos: number
+  corruption: number
+  generation: number
+  name: string
+  baseline?: string
+  loraCount?: number
+}
+
+export interface Checkpoint {
+  id: string
+  at: number
+  editorName: string
+  editKind: string
+  summary: string
+  snapshot: AIModelState
+}
+
+export interface ChatMessage {
+  id: string
+  role: 'user' | 'ai' | 'system'
+  name: string
+  avatar: string
+  color: string
+  text: string
+  at: number
+  bonus?: boolean
+}
+
+export interface EditorStats {
+  name: string
+  color: string
+  edits: number
+  impact: number
+}
+
+export interface LoraAdapter {
+  id: string
+  kind: ContributeKind
+  title: string
+  payload: Record<string, unknown>
+  status: 'queued' | 'training' | 'active' | 'failed'
+  createdBy: string
+  createdColor: string
+  createdAt: number
+  trainStartedAt?: number | null
+  trainedAt?: number | null
+  strength: number
+  error?: string | null
+}
+
+export interface KnowledgeItem {
+  id: string
+  content: string
+  source: string
+  at: number
+  by: string
+}
+
+export interface UserProfile {
+  name: string
+  avatar: string
+  color: string
+}
+
+export interface Contribution {
+  text?: string
+  label?: string
+  preview?: string
+  trait?: string
+  strength?: number
+  random?: boolean
+}
+
+export const AVATARS = ['🧠', '⚡', '🦊', '👾', '🌀', '🔮', '🤖', '🦇', '🐉', '🧿', '🪐', '💎']
+export const COLORS = [
+  '#22d3ee', '#a855f7', '#ec4899', '#34d399', '#f472b6',
+  '#38bdf8', '#c084fc', '#fb7185', '#2dd4bf', '#e879f9',
+]
+
+export function emptyModel(): AIModelState {
+  return {
+    name: 'MyAI Now',
+    generation: 0,
+    systemPrompt: '',
+    memories: [],
+    personality: [],
+    layers: [],
+    knowledge: [],
+    creativity: 0.5,
+    chaos: 0.1,
+    corruption: 0,
+    baseline: 'llama3.2:3b',
+    loraCount: 0,
+  }
+}

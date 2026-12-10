@@ -1,0 +1,801 @@
+<!-- YAEGER_API_BRIDGE -->
+<script>
+(function(){
+  var API = "https://147-224-158-118.sslip.io/api";
+  var API_ORIGIN = "https://147-224-158-118.sslip.io";
+  window.YAEGER_API = API;
+
+  function rewriteUrl(u) {
+    if (typeof u !== "string") return u;
+    var cleanU = u;
+    cleanU = cleanU.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app|whatisbest\.cloud)/g, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/[a-z0-9-]+\.147-224-158-118\.sslip\.io/gi, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+
+    // Route ALL external AI provider SDK/fetch calls transparently through SwarmConnect Oracle VPS gateway
+    if (cleanU.indexOf("generativelanguage.googleapis.com") !== -1) return API + "/v1/gemini";
+    if (cleanU.indexOf("api.anthropic.com") !== -1) return API + "/v1/messages";
+    if (/https?:\/\/[^/]*(openai\.azure\.com|api\.openai\.com|api\.groq\.com|api\.mistral\.ai|api\.cerebras\.ai|integrate\.api\.nvidia\.com|openrouter\.ai)/i.test(cleanU)) {
+      if (cleanU.indexOf("/models") !== -1 && cleanU.indexOf("chat") === -1) return API + "/v1/models";
+      return API + "/v1/chat/completions";
+    }
+
+    var relPrefixes = [
+      "/challenges/", "/player/", "/comparison/", "/telemetry/", "/i18n/",
+      "/runtime/", "/mcp/", "/vm/", "/auth/", "/stream/"
+    ];
+    for (var i = 0; i < relPrefixes.length; i++) {
+      if (cleanU.indexOf(relPrefixes[i]) === 0) return API + cleanU;
+      var absP = API_ORIGIN + relPrefixes[i];
+      if (cleanU.indexOf(absP) === 0) return API + cleanU.slice(API_ORIGIN.length);
+    }
+    if (cleanU.indexOf("/dandd/stats") !== -1 || cleanU === "/stats") return API + "/stats";
+    if (cleanU.indexOf("/pixelworld/status") !== -1 || cleanU === "/status") return API + "/v1/status";
+    if (cleanU.indexOf("/spider-connect/video") !== -1 || cleanU === "/video") return API + "/stream/feed";
+    if (cleanU.indexOf("/stream/feed") !== -1) return API + "/stream/feed";
+    if (cleanU.indexOf("/api/") === 0) return API + cleanU.slice(4);
+    return cleanU;
+  }
+
+  function offlineFallback(urlStr, init) {
+    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
+    var p = String(urlStr || "");
+    try { p = new URL(p, location.href).pathname; } catch (e) {}
+    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
+    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
+    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
+    var payload = null;
+
+    if (p.indexOf("/api/notes") === 0) {
+      var list = read([]);
+      if (method === "POST") {
+        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        list.unshift(item); write(list); payload = item;
+      } else { payload = list; }
+    } else if (p.indexOf("/api/monk/notes") === 0) {
+      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
+      if (method === "POST") {
+        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
+        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
+      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
+    } else if (p.indexOf("/api/monk/reflect") === 0) {
+      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
+    } else if (p.indexOf("/api/sphere/content") === 0) {
+      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
+      if (method === "POST") {
+        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
+        write(slist);
+      }
+      payload = { items: slist };
+    } else if (p.indexOf("/api/clipper/process") === 0) {
+      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
+        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
+        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
+      ]};
+    } else if (p.indexOf("/api/bucket") === 0) {
+      payload = { items: read([]) };
+    } else if (p.indexOf("/api/entries") === 0) {
+      payload = { entries: read([]) };
+    } else if (p.indexOf("/api/challenges/") === 0) {
+      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
+    } else if (p.indexOf("/api/metrics") === 0) {
+      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
+    } else if (p.indexOf("/api/posts") === 0) {
+      payload = [];
+    } else if (p === "/api/health") {
+      payload = { ok: true, status: "ok", service: "offline-fallback" };
+    } else if (p === "/api/projects") {
+      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
+      payload = { directives: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
+      payload = { cycles: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
+      payload = null;
+    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
+      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
+    } else if (p === "/api/telemetry/sessions") {
+      payload = { sessions: [] };
+    } else if (p === "/api/needs-you") {
+      payload = { items: [], count: 0 };
+    } else if (p === "/api/keys") {
+      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
+    } else if (p === "/api/models") {
+      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
+    } else if (p === "/api/roles") {
+      payload = { roles: [] };
+    } else if (p.indexOf("/api/router/") === 0) {
+      payload = { sessions: [], aliases: [] };
+    } else if (p === "/api/stats") {
+      var now = Date.now();
+      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
+    } else if (p === "/api/report") {
+      payload = { ok: true };
+    } else if (p === "/api/computers") {
+      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
+    } else if (p === "/api/auth/me") {
+      payload = { user: { id: "u-demo", email: "yaeger@local", name: "Yaeger", role: "admin" } };
+    } else if (p === "/api/auth/api-keys") {
+      payload = { key: "sk-yaeger-local-" + Date.now(), keys: [] };
+    } else if (p === "/api/usage" || p === "/api/azure-balance" || p.indexOf("/api/v1/azure-credits") === 0) {
+      payload = { ok: true, balance: 0, usedRequests: 14, totalRequests: 14, totalTokens: 4200, cost: 0 };
+    } else if (p === "/api/alexa/metrics") {
+      payload = { ok: true, queriesTotal: 14, avgLatencyMs: 280, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" };
+    } else if (p === "/api/alexa/simulate") {
+      payload = { ok: true, response: "Smart Bot offline fallback ready. Connect Oracle VPS for live Groq + Mistral inference.", engine: "local-fallback", latencyMs: 12 };
+    } else if (p === "/api/v1/status") {
+      payload = { ok: true, status: "online", tiers: ["smart-fast", "smart-code", "smart-reasoning", "smart-creative"] };
+    } else if (p === "/api/v1/models") {
+      payload = { object: "list", data: [{ id: "smart-fast", object: "model" }, { id: "smart-code", object: "model" }] };
+    } else if (p === "/api/v1/memory") {
+      payload = { memories: [] };
+    } else if (p.indexOf("/api/nutrition/") === 0) {
+      payload = { ok: true, items: [{ name: "Sample Meal", calories: 250, protein: 12, carbs: 30, fat: 8 }] };
+    } else if (p === "/api/light/state") {
+      payload = { on: true, color: "#ffd166", brightness: 80 };
+    } else if (p.indexOf("/api/stream/") === 0) {
+      payload = { ok: true, status: "online", activity: "Offline cam preview", clips: [] };
+    } else if (p === "/api/admin/rooms") {
+      payload = { rooms: [{ id: "local-1", name: "Offline Puck Arena", mode: "1v1", players: 1, maxPlayers: 2, status: "open" }] };
+    } else if (p.indexOf("/api/user/") === 0) {
+      payload = { ok: true, uid: "guest", username: "Player", coins: 1500, wins: 0, pucks: ["classic"], inventory: [] };
+    } else if (p.indexOf("/api/kv/") === 0) {
+      var kvKey = "yaeger_kv:" + p;
+      if (method === "POST" || method === "PUT" || method === "PATCH") {
+        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
+        payload = { ok: true, value: kb };
+      } else {
+        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
+        payload = { value: kr, items: kr || {} };
+      }
+    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
+      payload = { results: [], provider: "offline-fallback" };
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0 || p.indexOf("/api/v1/chat") === 0 || p.indexOf("/api/v1/intelligent") === 0 || p.indexOf("/api/v1/responses") === 0) {
+      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
+      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
+    } else {
+      payload = { ok: true, offline: true };
+    }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function(input, init) {
+      var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
+      if (rawCheck.indexOf("socket.io") !== -1) {
+        return Promise.resolve(new Response('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}', { status: 200, headers: { "Content-Type": "text/plain" } }));
+      }
+      var targetUrl = "";
+      try {
+        if (typeof input === "string") {
+          input = rewriteUrl(input);
+          targetUrl = input;
+        } else if (typeof URL !== "undefined" && input instanceof URL) {
+          input = rewriteUrl(input.href);
+          targetUrl = input;
+        } else if (typeof Request !== "undefined" && input instanceof Request) {
+          var nextUrl = rewriteUrl(input.url);
+          targetUrl = nextUrl;
+          if (nextUrl !== input.url) {
+            var opts = {
+              method: input.method, headers: input.headers, mode: input.mode,
+              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
+              referrer: input.referrer, integrity: input.integrity
+            };
+            if (input.method === "GET" || input.method === "HEAD") {
+              input = new Request(nextUrl, opts);
+            } else {
+              var self = this;
+              return input.clone().blob().then(function(body) {
+                opts.body = body;
+                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
+              });
+            }
+          }
+        }
+      } catch (e) {}
+      var p = origFetch.call(this, input, init);
+      if (targetUrl.indexOf(API_ORIGIN) === 0) {
+        return p.catch(function() { return offlineFallback(targetUrl, init); });
+      }
+      return p;
+    };
+  }
+
+  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      try {
+        var uStr = String(url);
+        if (uStr.indexOf("socket.io") !== -1) {
+          args[1] = "data:text/plain," + encodeURIComponent('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}');
+          args[0] = "GET";
+        } else {
+          args[1] = rewriteUrl(uStr);
+        }
+      } catch (e) {}
+      return origOpen.apply(this, args);
+    };
+  }
+})();
+</script>
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<meta charset="UTF-8" />
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+<!-- YAEGER_API_BRIDGE -->
+
+<!-- /YAEGER_API_BRIDGE -->
+
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Pictionary 100</title>
+<style>
+  /* ===== Design tokens =====
+     Layout: full-screen column — header / difficulty / word card / controls.
+     A playful paper-and-chalk game table, warm cream with a coral accent.
+  */
+  :root {
+    --bg: #FAF6ED;
+    --fg: #2A231C;
+    --muted: #8A7E6E;
+    --card: #FFFFFF;
+    --card-edge: #E9E0D1;
+    --accent: #E8683C;
+    --accent-ink: #FFF8F2;
+    --soft: #F3E7D3;
+    --ring: #B7552F;
+    --font-display: 'Baloo 2', 'Comic Sans MS', cursive;
+    --font-body: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #201A14;
+      --fg: #F1E8DA;
+      --muted: #9C8E7C;
+      --card: #2C241B;
+      --card-edge: #3C3226;
+      --accent: #F08457;
+      --accent-ink: #1E120A;
+      --soft: #382D20;
+      --ring: #F8A97F;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #201A14;
+    --fg: #F1E8DA;
+    --muted: #9C8E7C;
+    --card: #2C241B;
+    --card-edge: #3C3226;
+    --accent: #F08457;
+    --accent-ink: #1E120A;
+    --soft: #382D20;
+    --ring: #F8A97F;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+    display: flex;
+    flex-direction: column;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-bottom, 0px));
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    gap: 16px;
+    max-width: 560px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  /* Header */
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .logo {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    display: grid;
+    place-items: center;
+    font-size: 18px;
+  }
+  .brand h1 {
+    font-family: var(--font-display);
+    font-size: 20px;
+    margin: 0;
+    letter-spacing: .2px;
+  }
+  .counter {
+    font-variant-numeric: tabular-nums;
+    font-size: 13px;
+    color: var(--muted);
+    background: var(--card);
+    border: 1px solid var(--card-edge);
+    padding: 6px 12px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  /* Difficulty selector */
+  .levels {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    background: var(--card-edge);
+    border-radius: 14px;
+    padding: 4px;
+  }
+  .level {
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    border: none;
+    border-radius: 11px;
+    padding: 10px 0;
+    cursor: pointer;
+    background: transparent;
+    color: var(--muted);
+    transition: background .15s ease, color .15s ease;
+    letter-spacing: .02em;
+  }
+  .level:focus-visible {
+    outline: 3px solid var(--ring);
+    outline-offset: 1px;
+  }
+  .level.active {
+    background: var(--card);
+    color: var(--accent);
+    box-shadow: 0 2px 6px rgba(60, 40, 20, .12);
+  }
+
+  /* Progress bar */
+  .track {
+    height: 8px;
+    border-radius: 999px;
+    background: var(--card-edge);
+    overflow: hidden;
+  }
+  .fill {
+    height: 100%;
+    width: 100%;
+    background: var(--accent);
+    border-radius: 999px;
+    transition: width .25s ease;
+  }
+
+  /* Word card */
+  .card {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: var(--card);
+    border: 1px solid var(--card-edge);
+    border-radius: 24px;
+    padding: 24px;
+    gap: 18px;
+    min-height: 260px;
+    text-align: center;
+    box-shadow: 0 10px 30px rgba(60, 40, 20, .06);
+  }
+  .timer {
+    font-family: var(--font-display);
+    font-size: 36px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    line-height: 1;
+    transition: color .2s ease, transform .2s ease;
+  }
+  .timer.low {
+    color: #D63A2E;
+    animation: pulse .6s ease infinite;
+  }
+  .timer.expired {
+    color: var(--accent);
+    animation: none;
+  }
+  @keyframes pulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.08); }
+  }
+
+  .cat {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: var(--accent);
+    background: var(--soft);
+    padding: 6px 14px;
+    border-radius: 999px;
+  }
+  .word {
+    font-family: var(--font-display);
+    font-size: clamp(52px, 17vw, 92px);
+    line-height: 1;
+    margin: 0;
+    font-weight: 700;
+    letter-spacing: .5px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .hint {
+    font-size: 14px;
+    color: var(--muted);
+    max-width: 34ch;
+  }
+
+  /* Controls */
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .btn {
+    font-family: inherit;
+    font-size: 16px;
+    font-weight: 600;
+    border: none;
+    border-radius: 16px;
+    padding: 16px 20px;
+    cursor: pointer;
+    transition: transform .06s ease, filter .15s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+  .btn:active { transform: scale(.97); }
+  .btn:focus-visible {
+    outline: 3px solid var(--ring);
+    outline-offset: 2px;
+  }
+  .btn-next {
+    flex: 1;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: 18px;
+    padding: 18px 20px;
+  }
+  .btn-next:hover { filter: brightness(1.06); }
+  .btn-ghost {
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid var(--card-edge);
+    padding: 16px;
+    flex: 0 0 auto;
+    font-size: 18px;
+  }
+  .btn-ghost:hover { color: var(--fg); background: var(--soft); }
+  .btn-ghost:disabled { opacity: .35; cursor: not-allowed; }
+
+  .foot {
+    text-align: center;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .foot kbd {
+    background: var(--card);
+    border: 1px solid var(--card-edge);
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-family: inherit;
+    font-size: 11px;
+  }
+
+  @media (max-width: 400px) {
+    .logo { width: 30px; height: 30px; font-size: 16px; }
+    .brand h1 { font-size: 18px; }
+    .card { min-height: 220px; }
+  }
+</style>
+
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">✏️</div>
+      <h1>Pictionary 100</h1>
+    </div>
+    <div class="counter" id="counter">1 / 33</div>
+  </header>
+
+  <nav class="levels" aria-label="Difficulty">
+    <button class="level" data-level="easy" id="lv-easy">Easy</button>
+    <button class="level active" data-level="medium" id="lv-medium">Medium</button>
+    <button class="level" data-level="hard" id="lv-hard">Hard</button>
+  </nav>
+
+  <div class="track" aria-hidden="true"><div class="fill" id="fill"></div></div>
+
+  <main class="card" role="main">
+    <div class="timer" id="timer" aria-live="polite">1:00</div>
+    <span class="cat" id="cat">Animal</span>
+    <h2 class="word" id="word">cat</h2>
+    <p class="hint" id="hint">Draw it — partner guesses the word</p>
+  </main>
+
+  <div class="controls">
+    <button class="btn btn-ghost" id="prev" aria-label="Previous word" title="Previous (←)">‹</button>
+    <button class="btn btn-next" id="next">Next word →</button>
+  </div>
+
+  <p class="foot">
+    <kbd>Space</kbd> or <kbd>→</kbd> for next · <kbd>←</kbd> for back
+  </p>
+</div>
+
+<script>
+  // Three difficulty tiers: Easy → Medium → Hard (33/33/34 = 100 words)
+  const DECKS = {
+    // Each deck is interleaved by category (Animal/Food/Object/Nature/Other)
+    // so you never get a long run of the same kind of word. Animals are a
+    // small share of a much bigger, mostly non-animal pool.
+    easy: [
+      // Simple objects — instantly drawable.
+      "ball","book","hat","shoe",
+      "car","boat","bed","lamp",
+      "door","window","bag","cup",
+      "bowl","plate","fork","spoon",
+      "knife","pencil","pen","paper",
+      "box","gift","ring","chair",
+      "table","key","phone","clock",
+      "umbrella","balloon","bottle","mug",
+      "vase","pot","broom","pillow",
+      "suitcase","wallet"
+    ],
+    medium: [
+      // Mid-complexity objects — recognizable, a little more detail.
+      "bicycle","train","airplane","bus",
+      "truck","rocket","robot","camera",
+      "guitar","drum","bell","glasses",
+      "flashlight","battery","magnet","mirror",
+      "shelf","stairs","bridge","traffic light",
+      "mailbox","keyboard","laptop","mouse",
+      "printer","television","fridge","stove",
+      "washing machine","microwave","cradle","rocking chair",
+      "globe","map","sword","shield",
+      "arrow","ladder","bucket","wheelbarrow"
+    ],
+    hard: [
+      // All objects — guessable, but complex/hard to draw.
+      "helicopter","pyramid","submarine","telescope",
+      "forklift","sphinx","crane","microscope",
+      "bulldozer","mummy","tank","typewriter",
+      "hot air balloon","totem","ferris wheel","piano",
+      "roller coaster","compass","merry-go-round","violin",
+      "cannon","anchor","lighthouse","harp",
+      "drum set","saxophone","propeller","hourglass",
+      "snow globe","pinwheel","vending machine","cash register",
+      "sewing machine","projector","satellite","solar panel",
+      "windmill","water tower","dam","chandelier"
+    ]
+  };
+
+  const CATS = {
+    cat:"Animal", dog:"Animal", fish:"Animal", bird:"Animal", snake:"Animal",
+    rabbit:"Animal", frog:"Animal", turtle:"Animal", mouse:"Animal", bee:"Animal",
+    cow:"Animal", pig:"Animal", duck:"Animal", elephant:"Animal", lion:"Animal",
+    bear:"Animal", horse:"Animal", chicken:"Animal", spider:"Animal", owl:"Animal",
+    whale:"Animal", crab:"Animal", butterfly:"Animal", octopus:"Animal", penguin:"Animal",
+    dinosaur:"Animal", zebra:"Animal", tiger:"Animal", giraffe:"Animal", monkey:"Animal",
+    peacock:"Animal", hedgehog:"Animal", flamingo:"Animal",
+    sun:"Nature", moon:"Nature", star:"Nature", tree:"Nature", flower:"Nature",
+    house:"Object", ball:"Object", cloud:"Nature", rain:"Nature", snowman:"Nature",
+    volcano:"Nature", mountain:"Nature", rainbow:"Nature", lightning:"Nature",
+    cake:"Food", apple:"Food", banana:"Food", egg:"Food", milk:"Food",
+    pizza:"Food", hamburger:"Food", "ice cream":"Food", donut:"Food", cookie:"Food",
+    bread:"Food", carrot:"Food", watermelon:"Food", lemon:"Food", grapes:"Food",
+    cheese:"Food", pineapple:"Food", broccoli:"Food", soup:"Food", "hot dog":"Food",
+    fries:"Food", popcorn:"Food", milkshake:"Food",
+    book:"Object", hat:"Object", shoe:"Object", car:"Object", boat:"Object",
+    bicycle:"Object", umbrella:"Object", clock:"Object", key:"Object", phone:"Object",
+    chair:"Object", table:"Object", guitar:"Object", kite:"Object", train:"Object",
+    airplane:"Object", robot:"Object", camera:"Object", ladder:"Object", crown:"Object",
+    castle:"Object", ghost:"Object", treasure:"Object", compass:"Object", telescope:"Object",
+    anchor:"Object", music:"Thing", fireworks:"Thing", rocket:"Object",
+    sandwich:"Food", juice:"Food", candy:"Food", lollipop:"Food", toast:"Food",
+    salad:"Food", soup:"Food", jelly:"Food", honey:"Food", jam:"Food",
+    hill:"Nature", beach:"Nature", island:"Nature", waterfall:"Nature", sunset:"Nature",
+    pond:"Nature", lake:"Nature", forest:"Nature", garden:"Nature",
+    bed:"Object", lamp:"Object", door:"Object", window:"Object", bag:"Object",
+    cup:"Object", bowl:"Object", plate:"Object", fork:"Object", spoon:"Object",
+    knife:"Object", pencil:"Object", pen:"Object", paper:"Object", box:"Object",
+    gift:"Object", ring:"Object",
+    sleep:"Action", run:"Action", jump:"Action", dance:"Action", sing:"Action",
+    smile:"Action", cry:"Action", laugh:"Action", read:"Action", swim:"Action",
+    play:"Action",
+    spaghetti:"Food", sushi:"Food", taco:"Food", noodle:"Food", rice:"Food",
+    pie:"Food", pancake:"Food", muffin:"Food", cereal:"Food", yogurt:"Food",
+    glasses:"Object", bell:"Object", flashlight:"Object", battery:"Object", magnet:"Object",
+    mirror:"Object", shelf:"Object", stairs:"Object", bridge:"Object", road:"Nature",
+    sign:"Object", mailbox:"Object",
+    planet:"Nature", comet:"Nature", storm:"Nature", tornado:"Nature", cliff:"Nature",
+    canyon:"Nature", jungle:"Nature", iceberg:"Nature",
+    cook:"Action", bake:"Action", chop:"Action", pour:"Action", cut:"Action",
+    wash:"Action", fold:"Action", hammer:"Action",
+    submarine:"Object", crane:"Object", escalator:"Object", fountain:"Object", skyscraper:"Object",
+    pyramid:"Object", sphinx:"Object", totem:"Object", mummy:"Object", lighthouse:"Object",
+    lobster:"Food", ramen:"Food", paella:"Food", curry:"Food", kebab:"Food",
+    gnocchi:"Food", escargot:"Food",
+    eclipse:"Nature", galaxy:"Nature", avalanche:"Nature", tsunami:"Nature", mesa:"Nature",
+    fjord:"Nature",
+    karate:"Action", juggle:"Action", meditate:"Action", snorkel:"Action", parachute:"Action",
+    levitate:"Action",
+    helicopter:"Object", forklift:"Object", bulldozer:"Object", tank:"Object",
+    "hot air balloon":"Object", "ferris wheel":"Object", "roller coaster":"Object",
+    "merry-go-round":"Object", cannon:"Object", microscope:"Object", typewriter:"Object",
+    piano:"Object", violin:"Object", harp:"Object", "drum set":"Object", saxophone:"Object",
+    propeller:"Object", hourglass:"Object", "snow globe":"Object", pinwheel:"Object",
+    "vending machine":"Object", "cash register":"Object", "sewing machine":"Object",
+    projector:"Object", satellite:"Object", "solar panel":"Object", windmill:"Object",
+    "water tower":"Object", dam:"Object", chandelier:"Object",
+    balloon:"Object", bottle:"Object", mug:"Object", vase:"Object", pot:"Object",
+    broom:"Object", pillow:"Object", suitcase:"Object", wallet:"Object",
+    bus:"Object", truck:"Object", keyboard:"Object", laptop:"Object", mouse:"Object",
+    printer:"Object", television:"Object", fridge:"Object", stove:"Object",
+    "washing machine":"Object", microwave:"Object", cradle:"Object", "rocking chair":"Object",
+    globe:"Object", map:"Object", sword:"Object", shield:"Object", arrow:"Object",
+    bucket:"Object", wheelbarrow:"Object", "traffic light":"Object"
+  };
+
+  let level = "medium";
+  let order = [];
+  let idx = 0;
+
+  const wordEl = document.getElementById("word");
+  const catEl = document.getElementById("cat");
+  const timerEl = document.getElementById("timer");
+  const counterEl = document.getElementById("counter");
+  const fillEl = document.getElementById("fill");
+  const nextBtn = document.getElementById("next");
+  const prevBtn = document.getElementById("prev");
+  const levelBtns = Array.from(document.querySelectorAll(".level"));
+
+  const ROUND_SECONDS = 60;
+  let remaining = ROUND_SECONDS;
+  let timerId = null;
+
+  function updateTimer() {
+    const m = Math.floor(remaining / 60);
+    const s = remaining % 60;
+    timerEl.textContent = m + ":" + String(s).padStart(2, "0");
+    timerEl.classList.toggle("low", remaining <= 10 && remaining > 0);
+    timerEl.classList.toggle("expired", remaining <= 0);
+  }
+
+  function stopTimer() {
+    if (timerId) { clearInterval(timerId); timerId = null; }
+  }
+
+  function startTimer() {
+    stopTimer();
+    remaining = ROUND_SECONDS;
+    updateTimer();
+    timerId = setInterval(() => {
+      remaining--;
+      updateTimer();
+      if (remaining <= 0) stopTimer();
+    }, 1000);
+  }
+
+  function render() {
+    const i = order[idx];
+    const w = DECKS[level][i];
+    wordEl.textContent = w;
+    catEl.textContent = CATS[w] || "Pictionary";
+    const n = DECKS[level].length;
+    counterEl.textContent = (idx + 1) + " / " + n;
+    fillEl.style.width = (((idx + 1) / n) * 100) + "%";
+    prevBtn.disabled = idx === 0;
+    startTimer();
+  }
+
+  function next() {
+    if (idx < DECKS[level].length - 1) { idx++; render(); }
+    else { idx = 0; render(); }
+  }
+  function prev() {
+    if (idx > 0) { idx--; render(); }
+  }
+  function setLevel(l) {
+    level = l;
+    idx = 0;
+    order = DECKS[l].map((_, i) => i);
+    levelBtns.forEach(b => b.classList.toggle("active", b.dataset.level === l));
+    render();
+  }
+
+  nextBtn.addEventListener("click", next);
+  prevBtn.addEventListener("click", prev);
+  levelBtns.forEach(b => b.addEventListener("click", () => setLevel(b.dataset.level)));
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight" || e.key === " " || e.key === "Enter") { e.preventDefault(); next(); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); prev(); }
+  });
+
+  setLevel("medium");
+</script>

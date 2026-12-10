@@ -1,0 +1,810 @@
+/**
+ * HERCULES - Multi-LLM Provider Manager
+ * 
+ * Intelligent routing system that manages multiple LLM providers
+ * with rate limiting, load balancing, and automatic failover.
+ */
+
+import { EventEmitter } from 'events';
+import pLimit from 'p-limit';
+import { GeminiProvider } from './providers/gemini.js';
+import { GroqProvider } from './providers/groq.js';
+import { MistralProvider } from './providers/mistral.js';
+import { OpenRouterProvider } from './providers/openrouter.js';
+import { CerebrasProvider } from './providers/cerebras.js';
+import { OllamaProvider } from './providers/ollama.js';
+import { AzureOpenAIProvider } from './providers/azure-openai.js';
+import { DeepSeekProvider } from './providers/deepseek.js';
+import { GPT5NanoProvider } from './providers/gpt5-nano.js';
+
+// Rate limit configurations per provider (requests per minute)
+const PROVIDER_LIMITS = {
+    deepseek: { rpm: 20, tpm: 20000, concurrent: 3, costPer1kInput: 0.027, costPer1kOutput: 0.11 },   // Primary - DeepSeek V3.2 Speciale
+    gpt5nano: { rpm: 100, tpm: 100000, concurrent: 10, costPer1kInput: 0.0001, costPer1kOutput: 0.0002 }, // Fast secondary - 100k TPM!
+    groq: { rpm: 30, tpm: 100000, concurrent: 5, costPer1kInput: 0.0001, costPer1kOutput: 0.0001 },
+    azure: { rpm: 60, tpm: 300000, concurrent: 5, costPer1kInput: 0.005, costPer1kOutput: 0.015 },
+    ollama: { rpm: 60, tpm: 500000, concurrent: 5, costPer1kInput: 0, costPer1kOutput: 0 },
+    gemini: { rpm: 15, tpm: 250000, concurrent: 3, costPer1kInput: 0.00125, costPer1kOutput: 0.005 },
+    mistral: { rpm: 60, tpm: 500000, concurrent: 5, costPer1kInput: 0.0002, costPer1kOutput: 0.0006 },
+    openrouter: { rpm: 20, tpm: 100000, concurrent: 3, costPer1kInput: 0.001, costPer1kOutput: 0.001 },
+    cerebras: { rpm: 30, tpm: 500000, concurrent: 4, costPer1kInput: 0.0001, costPer1kOutput: 0.0001 },
+};
+
+// Error types for classification
+export const ErrorType = {
+    RATE_LIMIT: 'rate_limit',
+    TIMEOUT: 'timeout',
+    AUTH_ERROR: 'auth_error',
+    MODEL_ERROR: 'model_error',
+    NETWORK_ERROR: 'network_error',
+    CONTENT_FILTER: 'content_filter',
+    CONTEXT_LENGTH: 'context_length',
+    UNKNOWN: 'unknown',
+};
+
+// Priority levels for request queue
+export const Priority = {
+    CRITICAL: 'critical',
+    HIGH: 'high',
+    NORMAL: 'normal',
+    LOW: 'low',
+    BACKGROUND: 'background',
+};
+
+const PRIORITY_ORDER = {
+    [Priority.CRITICAL]: 0,
+    [Priority.HIGH]: 1,
+    [Priority.NORMAL]: 2,
+    [Priority.LOW]: 3,
+    [Priority.BACKGROUND]: 4,
+};
+
+/**
+ * Token bucket rate limiter for API calls
+ */
+class TokenBucket {
+    constructor(maxTokens, refillRate) {
+        this.maxTokens = maxTokens;
+        this.tokens = maxTokens;
+        this.refillRate = refillRate; // tokens per second
+        this.lastRefill = Date.now();
+    }
+
+    async acquire(cost = 1) {
+        this.refill();
+
+        if (this.tokens >= cost) {
+            this.tokens -= cost;
+            return true;
+        }
+
+        // Wait for tokens to be available
+        const waitTime = ((cost - this.tokens) / this.refillRate) * 1000;
+        await new Promise(resolve => setTimeout(resolve, waitTime));
+        this.refill();
+        this.tokens -= cost;
+        return true;
+    }
+
+    refill() {
+        const now = Date.now();
+        const elapsed = (now - this.lastRefill) / 1000;
+        this.tokens = Math.min(this.maxTokens, this.tokens + elapsed * this.refillRate);
+        this.lastRefill = now;
+    }
+
+    getAvailableTokens() {
+        this.refill();
+        return this.tokens;
+    }
+}
+
+/**
+ * Provider wrapper with health tracking and rate limiting
+ */
+class ProviderWrapper {
+    constructor(name, provider, limits) {
+        this.name = name;
+        this.provider = provider;
+        this.limits = limits;
+        this.healthy = true;
+        this.consecutiveFailures = 0;
+        this.lastFailure = null;
+        this.totalRequests = 0;
+        this.successfulRequests = 0;
+        this.totalCost = 0; // Track cumulative costs
+
+        // Rate limiting
+        this.rateLimiter = new TokenBucket(limits.rpm, limits.rpm / 60);
+        this.concurrencyLimiter = pLimit(limits.concurrent);
+    }
+
+    async isAvailable() {
+        if (!this.healthy) {
+            // Check if enough time has passed to retry
+            const cooldownMs = Math.min(60000, 1000 * Math.pow(2, this.consecutiveFailures));
+            if (Date.now() - this.lastFailure < cooldownMs) {
+                return false;
+            }
+            // Reset health for retry
+            this.healthy = true;
+        }
+        return this.rateLimiter.getAvailableTokens() >= 1;
+    }
+
+    async complete(messages, options = {}) {
+        await this.rateLimiter.acquire();
+
+        return this.concurrencyLimiter(async () => {
+            this.totalRequests++;
+
+            try {
+                const result = await this.provider.complete(messages, options);
+                this.successfulRequests++;
+                this.consecutiveFailures = 0;
+                this.healthy = true;
+
+                // Track costs
+                if (result.usage) {
+                    const inputCost = (result.usage.promptTokens / 1000) * this.limits.costPer1kInput;
+                    const outputCost = (result.usage.completionTokens / 1000) * this.limits.costPer1kOutput;
+                    this.totalCost += inputCost + outputCost;
+                }
+
+                return result;
+            } catch (error) {
+                this.consecutiveFailures++;
+                this.lastFailure = Date.now();
+
+                // Immediately mark unhealthy on rate limit (429) errors
+                if (error.status === 429 || error.message?.includes('429') || error.message?.includes('quota')) {
+                    this.healthy = false;
+                    console.log(`Provider ${this.name} rate limited, marking unhealthy`);
+                }
+                // Mark unhealthy after 3 consecutive failures for other errors
+                else if (this.consecutiveFailures >= 3) {
+                    this.healthy = false;
+                }
+
+                throw error;
+            }
+        });
+    }
+
+    getStats() {
+        return {
+            name: this.name,
+            healthy: this.healthy,
+            totalRequests: this.totalRequests,
+            successfulRequests: this.successfulRequests,
+            successRate: this.totalRequests > 0
+                ? (this.successfulRequests / this.totalRequests * 100).toFixed(2) + '%'
+                : 'N/A',
+            availableTokens: this.rateLimiter.getAvailableTokens().toFixed(2),
+            consecutiveFailures: this.consecutiveFailures,
+            totalCost: this.totalCost.toFixed(4),
+        };
+    }
+}
+
+/**
+ * Request Queue for priority-based request handling
+ */
+class PriorityQueue {
+    constructor() {
+        this.queues = {
+            [Priority.CRITICAL]: [],
+            [Priority.HIGH]: [],
+            [Priority.NORMAL]: [],
+            [Priority.LOW]: [],
+            [Priority.BACKGROUND]: [],
+        };
+        this.processing = false;
+    }
+
+    /**
+     * Enqueue a request with priority
+     */
+    enqueue(request, priority = Priority.NORMAL, abortController = null) {
+        if (!this.queues[priority]) {
+            priority = Priority.NORMAL;
+        }
+
+        const queueItem = {
+            id: Math.random().toString(36).substr(2, 9),
+            request,
+            priority,
+            abortController,
+            timestamp: Date.now(),
+        };
+
+        this.queues[priority].push(queueItem);
+        return queueItem.id;
+    }
+
+    /**
+     * Dequeue highest priority request
+     */
+    dequeue() {
+        for (const priority of Object.keys(PRIORITY_ORDER).sort((a, b) => PRIORITY_ORDER[a] - PRIORITY_ORDER[b])) {
+            const queue = this.queues[priority];
+            if (queue.length > 0) {
+                // Check for aborted requests
+                while (queue.length > 0) {
+                    const item = queue.shift();
+                    if (!item.abortController || !item.abortController.signal.aborted) {
+                        return item;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Cancel a request by ID
+     */
+    cancel(requestId) {
+        for (const queue of Object.values(this.queues)) {
+            const index = queue.findIndex(item => item.id === requestId);
+            if (index !== -1) {
+                const item = queue.splice(index, 1)[0];
+                if (item.abortController) {
+                    item.abortController.abort();
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Get queue statistics
+     */
+    getStats() {
+        const stats = {
+            total: 0,
+            byPriority: {},
+        };
+
+        for (const [priority, queue] of Object.entries(this.queues)) {
+            const count = queue.length;
+            stats.byPriority[priority] = count;
+            stats.total += count;
+        }
+
+        return stats;
+    }
+
+    /**
+     * Clear all queues
+     */
+    clear() {
+        for (const queue of Object.values(this.queues)) {
+            queue.length = 0;
+        }
+    }
+}
+
+/**
+ * Error classifier for retry strategies
+ */
+class ErrorClassifier {
+    /**
+     * Classify an error
+     */
+    static classify(error) {
+        const message = error.message?.toLowerCase() || '';
+        const status = error.status || error.statusCode;
+
+        // Rate limit errors
+        if (status === 429 || message.includes('rate limit') || message.includes('quota')) {
+            return ErrorType.RATE_LIMIT;
+        }
+
+        // Timeout errors
+        if (message.includes('timeout') || message.includes('timed out') || status === 408) {
+            return ErrorType.TIMEOUT;
+        }
+
+        // Auth errors
+        if (status === 401 || status === 403 || message.includes('unauthorized') || message.includes('forbidden')) {
+            return ErrorType.AUTH_ERROR;
+        }
+
+        // Context length errors
+        if (message.includes('context length') || message.includes('token limit') || message.includes('too long')) {
+            return ErrorType.CONTEXT_LENGTH;
+        }
+
+        // Content filter errors
+        if (message.includes('content filter') || message.includes('content policy') || message.includes('safety')) {
+            return ErrorType.CONTENT_FILTER;
+        }
+
+        // Model errors
+        if (status === 400 || message.includes('model') || message.includes('invalid')) {
+            return ErrorType.MODEL_ERROR;
+        }
+
+        // Network errors
+        if (message.includes('network') || message.includes('econnrefused') || message.includes('enotfound')) {
+            return ErrorType.NETWORK_ERROR;
+        }
+
+        return ErrorType.UNKNOWN;
+    }
+
+    /**
+     * Get retry strategy for error type
+     */
+    static getRetryStrategy(errorType) {
+        const strategies = {
+            [ErrorType.RATE_LIMIT]: {
+                shouldRetry: true,
+                maxRetries: 3,
+                delayMs: 2000,
+                backoffMultiplier: 2,
+                jitter: true,
+            },
+            [ErrorType.TIMEOUT]: {
+                shouldRetry: true,
+                maxRetries: 2,
+                delayMs: 1000,
+                backoffMultiplier: 1.5,
+                extendTimeout: true,
+            },
+            [ErrorType.NETWORK_ERROR]: {
+                shouldRetry: true,
+                maxRetries: 3,
+                delayMs: 1000,
+                backoffMultiplier: 2,
+                switchProvider: true,
+            },
+            [ErrorType.CONTEXT_LENGTH]: {
+                shouldRetry: true,
+                maxRetries: 1,
+                delayMs: 0,
+                truncateContext: true,
+            },
+            [ErrorType.AUTH_ERROR]: {
+                shouldRetry: false,
+                maxRetries: 0,
+            },
+            [ErrorType.CONTENT_FILTER]: {
+                shouldRetry: false,
+                maxRetries: 0,
+            },
+            [ErrorType.MODEL_ERROR]: {
+                shouldRetry: false,
+                maxRetries: 0,
+            },
+            [ErrorType.UNKNOWN]: {
+                shouldRetry: true,
+                maxRetries: 2,
+                delayMs: 1000,
+                backoffMultiplier: 1.5,
+            },
+        };
+
+        return strategies[errorType] || strategies[ErrorType.UNKNOWN];
+    }
+
+    /**
+     * Calculate retry delay with jitter
+     */
+    static calculateDelay(baseDelay, attempt, backoffMultiplier, useJitter) {
+        let delay = baseDelay * Math.pow(backoffMultiplier, attempt);
+        if (useJitter) {
+            delay += Math.random() * delay * 0.5; // Add up to 50% jitter
+        }
+        return Math.min(delay, 30000); // Cap at 30 seconds
+    }
+}
+
+/**
+ * Main Provider Manager - orchestrates all LLM providers
+ */
+export class ProviderManager extends EventEmitter {
+    constructor(config = {}) {
+        super();
+        this.providers = new Map();
+        this.defaultProvider = config.defaultProvider || 'deepseek';
+        this.initialized = false;
+        this.requestQueue = new PriorityQueue();
+
+        this.initializeProviders(config);
+    }
+
+    initializeProviders(config) {
+        // Initialize each provider if API key is available
+        // Order matters - first working provider is used
+        const providerConfigs = [
+            { name: 'deepseek', Provider: DeepSeekProvider, key: process.env.DEEPSEEK_API_KEY, special: true },
+            { name: 'gpt5nano', Provider: GPT5NanoProvider, key: process.env.GPT5_NANO_API_KEY, special: true },
+            { name: 'groq', Provider: GroqProvider, key: config.groqKey || process.env.GROQ_API_KEY },
+            { name: 'azure', Provider: AzureOpenAIProvider, key: process.env.AZURE_OPENAI_API_KEY, special: true },
+            { name: 'ollama', Provider: OllamaProvider, key: config.ollamaKey || process.env.OLLAMA_API_KEY },
+            { name: 'cerebras', Provider: CerebrasProvider, key: config.cerebrasKey || process.env.CEREBRAS_API_KEY },
+            { name: 'gemini', Provider: GeminiProvider, key: config.geminiKey || process.env.GEMINI_API_KEY },
+            { name: 'mistral', Provider: MistralProvider, key: config.mistralKey || process.env.MISTRAL_API_KEY },
+            { name: 'openrouter', Provider: OpenRouterProvider, key: config.openrouterKey || process.env.OPENROUTER_API_KEY },
+        ];
+
+        for (const { name, Provider, key, special } of providerConfigs) {
+            if (key) {
+                try {
+                    // Azure needs special handling (uses config object)
+                    const provider = special ? new Provider() : new Provider(key);
+                    const wrapper = new ProviderWrapper(name, provider, PROVIDER_LIMITS[name]);
+                    this.providers.set(name, wrapper);
+                    console.log(`✓ Initialized ${name} provider`);
+                } catch (error) {
+                    console.warn(`✗ Failed to initialize ${name} provider:`, error.message);
+                }
+            }
+        }
+
+        if (this.providers.size === 0) {
+            throw new Error('No LLM providers available. Please configure at least one API key.');
+        }
+
+        this.initialized = true;
+        console.log(`Provider Manager initialized with ${this.providers.size} providers`);
+    }
+
+    /**
+     * Get the best available provider based on health and availability
+     */
+    async getBestProvider(preferred = null) {
+        // Try preferred provider first
+        if (preferred && this.providers.has(preferred)) {
+            const provider = this.providers.get(preferred);
+            if (await provider.isAvailable()) {
+                return provider;
+            }
+        }
+
+        // Find any available provider, prioritizing by speed/quality
+        const priority = ['deepseek', 'gpt5nano', 'groq', 'azure', 'ollama', 'cerebras', 'gemini', 'mistral', 'openrouter'];
+
+        for (const name of priority) {
+            if (this.providers.has(name)) {
+                const provider = this.providers.get(name);
+                if (await provider.isAvailable()) {
+                    return provider;
+                }
+            }
+        }
+
+        // If no provider immediately available, wait for the one with most tokens
+        let bestProvider = null;
+        let maxTokens = -1;
+
+        for (const [, provider] of this.providers) {
+            const tokens = provider.rateLimiter.getAvailableTokens();
+            if (tokens > maxTokens) {
+                maxTokens = tokens;
+                bestProvider = provider;
+            }
+        }
+
+        return bestProvider;
+    }
+
+    /**
+     * Complete a chat/prompt with automatic routing and failover
+     */
+    async complete(options) {
+        const {
+            messages,
+            preferredProvider = null,
+            fallbackChain = [],
+            model = null,
+            temperature = 0.7,
+            maxTokens = 4096,
+            tools = null,
+            toolChoice = 'auto',
+            costOptimize = false,
+        } = options;
+
+        // Build provider chain: preferred -> fallbacks -> all others
+        let providerChain = [];
+
+        if (costOptimize) {
+            // Use cost-aware routing
+            const cheapest = await this.getCheapestProvider(maxTokens * 2); // Estimate total tokens
+            if (cheapest) {
+                providerChain.push(cheapest);
+            }
+        }
+
+        if (preferredProvider && !providerChain.includes(preferredProvider)) {
+            providerChain.push(preferredProvider);
+        }
+
+        providerChain.push(...fallbackChain.filter(p => !providerChain.includes(p)));
+
+        // Add remaining providers not in chain
+        for (const name of this.providers.keys()) {
+            if (!providerChain.includes(name)) {
+                providerChain.push(name);
+            }
+        }
+
+        let lastError = null;
+        let retryCount = 0;
+
+        for (const providerName of providerChain) {
+            if (!this.providers.has(providerName)) continue;
+
+            const provider = this.providers.get(providerName);
+
+            if (!(await provider.isAvailable())) {
+                continue;
+            }
+
+            try {
+                this.emit('request', { provider: providerName, messages });
+
+                const result = await provider.complete(messages, {
+                    model,
+                    temperature,
+                    maxTokens,
+                    tools,
+                    toolChoice,
+                });
+
+                this.emit('response', { provider: providerName, result });
+
+                return {
+                    ...result,
+                    provider: providerName,
+                };
+            } catch (error) {
+                lastError = error;
+                const errorType = ErrorClassifier.classify(error);
+                const strategy = ErrorClassifier.getRetryStrategy(errorType);
+
+                this.emit('error', { 
+                    provider: providerName, 
+                    error, 
+                    errorType,
+                    strategy 
+                });
+
+                console.warn(`Provider ${providerName} failed (${errorType}):`, error.message);
+
+                // Handle retry strategy
+                if (strategy.shouldRetry && retryCount < strategy.maxRetries) {
+                    retryCount++;
+                    const delay = ErrorClassifier.calculateDelay(
+                        strategy.delayMs,
+                        retryCount - 1,
+                        strategy.backoffMultiplier,
+                        strategy.jitter
+                    );
+
+                    if (delay > 0) {
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                    }
+
+                    // For network errors, switch to next provider
+                    if (!strategy.switchProvider) {
+                        // Retry with same provider
+                        continue;
+                    }
+                }
+
+                continue;
+            }
+        }
+
+        throw new Error(`All providers failed. Last error: ${lastError?.message}`);
+    }
+
+    /**
+     * Stream a completion with unified error handling across providers
+     */
+    async *streamComplete(options) {
+        const {
+            messages,
+            preferredProvider = null,
+            model = null,
+            temperature = 0.7,
+            maxTokens = 4096,
+        } = options;
+
+        const provider = await this.getBestProvider(preferredProvider);
+
+        if (!provider) {
+            throw new Error('No providers available for streaming');
+        }
+
+        if (!provider.provider.stream) {
+            throw new Error(`Provider ${provider.name} does not support streaming`);
+        }
+
+        this.emit('stream_start', { provider: provider.name, messages });
+
+        let fullContent = '';
+        let chunkCount = 0;
+
+        try {
+            for await (const chunk of provider.provider.stream(messages, {
+                model,
+                temperature,
+                maxTokens,
+            })) {
+                chunkCount++;
+                if (chunk.content) {
+                    fullContent += chunk.content;
+                }
+                
+                this.emit('stream_chunk', { 
+                    provider: provider.name, 
+                    chunk: chunk.content,
+                    chunkNumber: chunkCount 
+                });
+
+                yield chunk;
+            }
+
+            this.emit('stream_end', { 
+                provider: provider.name, 
+                fullContent,
+                chunkCount 
+            });
+
+        } catch (error) {
+            this.emit('stream_error', { 
+                provider: provider.name, 
+                error,
+                partialContent: fullContent 
+            });
+            throw error;
+        }
+    }
+
+    /**
+     * Legacy stream method (kept for backward compatibility)
+     */
+    async *stream(options) {
+        yield* this.streamComplete(options);
+    }
+
+    /**
+     * Get cheapest available provider for estimated token count
+     */
+    async getCheapestProvider(estimatedTokens = 4000) {
+        const inputTokens = estimatedTokens * 0.7; // Rough estimate: 70% input
+        const outputTokens = estimatedTokens * 0.3; // 30% output
+
+        let cheapestProvider = null;
+        let lowestCost = Infinity;
+
+        for (const [name, wrapper] of this.providers) {
+            if (!(await wrapper.isAvailable())) {
+                continue;
+            }
+
+            const cost = (inputTokens / 1000) * wrapper.limits.costPer1kInput +
+                        (outputTokens / 1000) * wrapper.limits.costPer1kOutput;
+
+            if (cost < lowestCost) {
+                lowestCost = cost;
+                cheapestProvider = name;
+            }
+        }
+
+        return cheapestProvider;
+    }
+
+    /**
+     * Get cost estimate for messages with specific provider
+     */
+    getCostEstimate(messages, providerName, estimatedOutputTokens = 1000) {
+        const provider = this.providers.get(providerName);
+        if (!provider) {
+            return null;
+        }
+
+        // Rough token estimation (4 chars per token average)
+        let inputTokens = 0;
+        for (const msg of messages) {
+            inputTokens += Math.ceil((msg.content?.length || 0) / 4);
+        }
+
+        const inputCost = (inputTokens / 1000) * provider.limits.costPer1kInput;
+        const outputCost = (estimatedOutputTokens / 1000) * provider.limits.costPer1kOutput;
+
+        return {
+            provider: providerName,
+            inputTokens,
+            estimatedOutputTokens,
+            inputCost: inputCost.toFixed(6),
+            outputCost: outputCost.toFixed(6),
+            totalCost: (inputCost + outputCost).toFixed(6),
+        };
+    }
+
+    /**
+     * Enqueue a request with priority
+     */
+    enqueue(request, priority = Priority.NORMAL, abortController = null) {
+        return this.requestQueue.enqueue(request, priority, abortController);
+    }
+
+    /**
+     * Process queued requests (can be called in a loop)
+     */
+    async processQueue() {
+        const item = this.requestQueue.dequeue();
+        if (!item) {
+            return null;
+        }
+
+        try {
+            const result = await this.complete(item.request);
+            return { id: item.id, result, error: null };
+        } catch (error) {
+            return { id: item.id, result: null, error };
+        }
+    }
+
+    /**
+     * Get queue statistics
+     */
+    getQueueStats() {
+        return this.requestQueue.getStats();
+    }
+
+    /**
+     * Cancel a queued request
+     */
+    cancelRequest(requestId) {
+        return this.requestQueue.cancel(requestId);
+    }
+
+    /**
+     * Get statistics for all providers
+     */
+    getStats() {
+        const stats = {};
+        for (const [name, provider] of this.providers) {
+            stats[name] = provider.getStats();
+        }
+        return stats;
+    }
+
+    /**
+     * Get list of available providers
+     */
+    getAvailableProviders() {
+        return Array.from(this.providers.keys());
+    }
+
+    /**
+     * Force reset a provider's health status
+     */
+    resetProvider(name) {
+        const provider = this.providers.get(name);
+        if (provider) {
+            provider.healthy = true;
+            provider.consecutiveFailures = 0;
+            provider.lastFailure = null;
+        }
+    }
+}
+
+// Singleton instance
+let instance = null;
+
+export function getProviderManager(config = {}) {
+    if (!instance) {
+        instance = new ProviderManager(config);
+    }
+    return instance;
+}
+
+export default ProviderManager;

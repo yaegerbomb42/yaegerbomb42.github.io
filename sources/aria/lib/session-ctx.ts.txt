@@ -1,0 +1,5 @@
+import { AsyncLocalStorage } from 'async_hooks';
+
+/** Per-request bearer-token session used by /api/rpc (GitHub Pages frontend). Cookie flow is untouched. */
+export type SessionCtx = { token: string | null; issued?: string | null; cleared?: boolean };
+export const sessionCtx = new AsyncLocalStorage<SessionCtx>();

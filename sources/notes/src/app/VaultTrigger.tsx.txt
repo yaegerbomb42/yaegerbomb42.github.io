@@ -1,0 +1,110 @@
+'use client';
+
+import React, { useEffect, useState, useRef } from 'react';
+
+
+
+type Corner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+
+export default function VaultTrigger() {
+  const [phase, setPhase] = useState<'corners' | 'triples' | 'unlocked'>('corners');
+  const [singleClicked, setSingleClicked] = useState<Set<Corner>>(new Set());
+  const [tripleClicked, setTripleClicked] = useState<Set<Corner>>(new Set());
+
+  // Track consecutive clicks for triple click detection
+  const clickTrackers = useRef<Record<Corner, { count: number; lastTime: number }>>({
+    'top-left': { count: 0, lastTime: 0 },
+    'top-right': { count: 0, lastTime: 0 },
+    'bottom-left': { count: 0, lastTime: 0 },
+    'bottom-right': { count: 0, lastTime: 0 },
+  });
+
+  useEffect(() => {
+    const handleGlobalClick = (e: MouseEvent) => {
+      const { clientX: x, clientY: y } = e;
+      const { innerWidth: w, innerHeight: h } = window;
+
+      let corner: Corner | null = null;
+      if (x < w / 2 && y < h / 2) corner = 'top-left';
+      else if (x >= w / 2 && y < h / 2) corner = 'top-right';
+      else if (x < w / 2 && y >= h / 2) corner = 'bottom-left';
+      else if (x >= w / 2 && y >= h / 2) corner = 'bottom-right';
+
+      if (!corner) return;
+
+      const now = Date.now();
+      const tracker = clickTrackers.current[corner];
+
+      // Detect Triple Click
+      if (now - tracker.lastTime > 500) {
+        tracker.count = 1;
+      } else {
+        tracker.count++;
+      }
+      tracker.lastTime = now;
+
+      if (phase === 'corners') {
+        setSingleClicked(prev => {
+          const next = new Set(prev);
+          next.add(corner!);
+          return next;
+        });
+      } else if (phase === 'triples') {
+        if (tracker.count === 3) {
+          setTripleClicked(prev => {
+            const next = new Set(prev);
+            next.add(corner!);
+            return next;
+          });
+          tracker.count = 0;
+        }
+      }
+    };
+
+    window.addEventListener('mousedown', handleGlobalClick);
+    return () => window.removeEventListener('mousedown', handleGlobalClick);
+  }, [phase]);
+
+  useEffect(() => {
+    if (phase === 'corners' && singleClicked.size === 4) {
+      setPhase('triples');
+      // Optional: Visual feedback could be added here
+      console.log('Phase 1 Complete: Corners registered. Now triple click each corner.');
+    } else if (phase === 'triples' && tripleClicked.size === 4) {
+      setPhase('unlocked');
+    }
+  }, [singleClicked, tripleClicked, phase]);
+
+  if (phase !== 'unlocked') return null;
+
+  return (
+    <div className="fixed inset-0 z-[9999] bg-black/95 flex flex-col items-center justify-center text-white p-8 animate-in fade-in duration-500">
+      <div className="max-w-2xl w-full border border-zinc-800 rounded-2xl p-12 bg-zinc-900/50 backdrop-blur-xl shadow-2xl">
+        <h1 className="text-4xl font-bold mb-8 bg-gradient-to-r from-blue-400 to-emerald-400 bg-clip-text text-transparent">
+          Yaeger Vault Accessed
+        </h1>
+        <div className="space-y-6 text-zinc-400">
+          <p className="text-lg">Welcome, Orchestrator. The secure infrastructure layer is now exposed.</p>
+          <div className="grid grid-cols-2 gap-4">
+            <a href="https://access.yaeger.info" className="p-4 rounded-xl bg-zinc-800/50 border border-zinc-700 hover:border-blue-500 transition-colors">
+              <div className="font-semibold text-white mb-1">Traffic Controller</div>
+              <div className="text-sm">Manage NPM & Proxies</div>
+            </a>
+            <a href="https://claw.yaeger.info" className="p-4 rounded-xl bg-zinc-800/50 border border-zinc-700 hover:border-emerald-500 transition-colors">
+              <div className="font-semibold text-white mb-1">Claw Agent</div>
+              <div className="text-sm">24/7 Automation Console</div>
+            </a>
+            <a href="https://swarmconnect.site" className="p-4 rounded-xl bg-zinc-800/50 border border-zinc-700 hover:border-purple-500 transition-colors">
+              <div className="font-semibold text-white mb-1">Swarm Hub</div>
+              <div className="text-sm">Bearer Orchestration</div>
+            </a>
+            <button onClick={() => setPhase('corners')} className="p-4 rounded-xl bg-zinc-800/50 border border-zinc-700 hover:border-red-500 transition-colors text-left">
+              <div className="font-semibold text-white mb-1">Close Vault</div>
+              <div className="text-sm">Seal infrastructure layer</div>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

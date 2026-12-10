@@ -1,0 +1,210 @@
+/**
+ * INT-001 — Master Integration: STRIKE LORDS: FACTION WARS
+ * Assembles physics, builder, network, UI, FX, and logic subsystems into a
+ * single game application. Network boot is guarded so the client still runs
+ * standalone (e.g. static dist served without a Socket.io backend).
+ */
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+
+import { BallController } from './physics/BallController.js';
+import { GridPlacement } from './builder/GridPlacement.js';
+import { UIManager } from './ui/index.js';
+import { TutorialFlow } from './prod/TutorialFlow.js';
+import {
+    socketManager, StateSync, LobbyStateMachine, SpectatorCamera, DistractionSync,
+} from './network/index.js';
+import {
+    ParticleSystem, ClutchCam, DiscoFX, CameraShake, ChocolateSplat, ConfettiFX,
+    SoundEngine, SpiritTrapFX, PostProcessingPipeline,
+} from './fx/index.js';
+import { InteriorEnvironment } from './fx/InteriorEnvironment.js';
+import {
+    GameLoop, TurnManager, StorageSync,
+} from './logic/index.js';
+
+import { LiveLeaderboardTicker } from './prod/LiveLeaderboardTicker.js';
+import { CustomBallShaderStudio } from './prod/CustomBallShaderStudio.js';
+import { MobileTouchControls } from './prod/MobileTouchControls.js';
+import { SoundFXEngine } from './prod/SoundFXEngine.js';
+import { DailyLootCalendar } from './prod/DailyLootCalendar.js';
+import { MatchHistoryStore } from './prod/MatchHistoryStore.js';
+import { FactionChatOverlay } from './prod/FactionChatOverlay.js';
+import { TournamentBracketEngine } from './prod/TournamentBracketEngine.js';
+
+const SERVER_URL = import.meta.env?.VITE_SERVER_URL
+    || `${location.protocol}//${location.hostname}:8083`;
+
+class GameApp {
+    constructor() {
+        this.container = document.getElementById('app');
+        const og = document.getElementById('ui-overlay');
+        if (og) og.style.display = 'none';
+
+        this.ui = new UIManager({ container: document.body });
+        this.ui.mainMenu.onStartGame = (mode) => {
+            this.ui.startMatch();
+            if (this.socket) {
+                this.socket.emit('request_match', {
+                    playerId: 'local_' + Date.now(),
+                    playerName: 'RaidLord',
+                    faction: 'CyberSaints',
+                    mode: mode
+                });
+            }
+        };
+        this.ui.mainMenu.onOpenBuilder = () => {
+            this.ui.hideAll();
+            this.ui.hud.show();
+        };
+        this.ui.mainMenu.onOpenBases = () => {
+            this.ui.hideAll();
+            this.ui.baseSelector.show();
+        };
+        this.ui.mainMenu.onOpenCosmetics = () => {
+            this.ui.hideAll();
+            this.ui.cosmetics.show();
+        };
+        this.leaderboardTicker = new LiveLeaderboardTicker({ container: document.body });
+
+        this.scene = new THREE.Scene();
+
+        this.camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 200);
+        this.camera.position.set(0, 10, 13);
+        this.camera.lookAt(0, 0, 0);
+
+        this.renderer = new THREE.WebGLRenderer({
+            antialias: true,
+            preserveDrawingBuffer: true
+        });
+        this.renderer.setSize(window.innerWidth, window.innerHeight);
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        this.renderer.shadowMap.enabled = true;
+        this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        this.renderer.toneMappingExposure = 1.15;
+        this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+        this.container.appendChild(this.renderer.domElement);
+
+        // Lighting rig: bright ambient + hemisphere + overhead key + accents
+        this.ambientLight = new THREE.AmbientLight(0x8899bb, 2.5);
+        this.scene.add(this.ambientLight);
+
+        const hemi = new THREE.HemisphereLight(0xaabbdd, 0x2a2e3e, 1.5);
+        this.scene.add(hemi);
+
+        const keyLight = new THREE.PointLight(0xffe2b8, 150, 60, 1.2);
+        keyLight.position.set(0, 9, 0);
+        keyLight.castShadow = true;
+        keyLight.shadow.mapSize.set(1024, 1024);
+        this.scene.add(keyLight);
+
+        const cyanLight = new THREE.PointLight(0x00e5ff, 60, 25, 1.5);
+        cyanLight.position.set(-8, 4, 0);
+        this.scene.add(cyanLight);
+
+        const magentaLight = new THREE.PointLight(0xff007f, 60, 25, 1.5);
+        magentaLight.position.set(8, 4, 0);
+        this.scene.add(magentaLight);
+
+        // Enclosed interior shell (ceiling, cladding, pillars, holo, dust)
+        this.interior = new InteriorEnvironment(this.scene, 11.5, 7.0);
+        window.__scene = this.scene;
+        window.__camera = this.camera;
+        window.__renderer = this.renderer;
+        window.__app = this;
+        window.__THREE = THREE;
+
+        this.world = new CANNON.World();
+        this.world.gravity.set(0, -9.81, 0);
+
+        this.grid = new GridPlacement(this.scene);
+        this.ball = new BallController(this.scene, this.world, this.camera, this.renderer.domElement);
+
+        // FX layer
+        this.particles = new ParticleSystem(this.scene);
+        this.cameraShake = new CameraShake(this.camera);
+        this.disco = new DiscoFX(this.scene, this.ambientLight);
+        this.clutchCam = new ClutchCam(this.camera);
+        this.confetti = new ConfettiFX(this.scene);
+        this.splat = new ChocolateSplat(this.scene);
+        this.sound = new SoundEngine();
+        this.soundFX = new SoundFXEngine();
+        this.spiritTrapFX = SpiritTrapFX;
+        this.postProcessing = null; // Post-processing disabled for visibility debugging
+
+        this.gameLoop = new GameLoop();
+        this.turnManager = new TurnManager([], 2);
+        this.storage = StorageSync;
+
+        this.mobileControls = new MobileTouchControls(this.camera, this.renderer.domElement, this.ball);
+        
+        this.dailyLoot = new DailyLootCalendar();
+
+        this.networkConnected = false;
+        this.bootstrapNetwork();
+
+        this.shaderStudio = new CustomBallShaderStudio(this.ball, this.particles);
+
+        this.matchHistory = new MatchHistoryStore(this.socket);
+        this.tournamentBracket = new TournamentBracketEngine(document.body);
+
+        this.grid.placePrefab('hole', 5, 8);
+        this.grid.placePrefab('wall', 3, 4);
+        this.grid.placePrefab('wall', 6, 4);
+        this.grid.placePrefab('ramp', 5, 2, 0);
+
+        this.tutorial = new TutorialFlow(document.body);
+        this.tutorial.start();
+
+        window.addEventListener('resize', () => this.onWindowResize());
+        this.animate();
+    }
+
+    bootstrapNetwork() {
+        try {
+            this.socket = socketManager || null;
+            if (!this.socket) return;
+            this.stateSync = new StateSync(this.scene);
+            this.lobby = new LobbyStateMachine(this.socket);
+            this.spectator = new SpectatorCamera(this.camera);
+            this.distractions = new DistractionSync(this.socket);
+            this.factionChat = new FactionChatOverlay(this.scene, this.camera, this.socket);
+            if (typeof this.socket.connect === 'function') {
+                this.socket.connect(SERVER_URL);
+                this.networkConnected = true;
+            }
+        } catch (err) {
+            console.warn('[INT] network layer offline — running standalone', err);
+            this.networkConnected = false;
+        }
+    }
+
+    onWindowResize() {
+        this.camera.aspect = window.innerWidth / window.innerHeight;
+        this.camera.updateProjectionMatrix();
+        this.renderer.setSize(window.innerWidth, window.innerHeight);
+        if (this.postProcessing) this.postProcessing.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    animate() {
+        requestAnimationFrame(() => this.animate());
+
+        this.world.step(1 / 60);
+        this.ball.updateMeshPosition();
+        if (this.interior) this.interior.update(1 / 60);
+
+        if (typeof this.particles.update === 'function') this.particles.update(1 / 60);
+        if (typeof this.cameraShake.update === 'function') this.cameraShake.update(1 / 60);
+        if (typeof this.disco.update === 'function') this.disco.update(performance.now() / 1000);
+        if (typeof this.confetti.update === 'function') this.confetti.update(1 / 60);
+
+        if (this.shaderStudio) this.shaderStudio.update(1 / 60);
+        
+        if (this.soundFX) this.soundFX.updateListener(this.camera);
+
+        this.renderer.render(this.scene, this.camera);
+    }
+}
+
+new GameApp();

@@ -1,0 +1,704 @@
+"use client";
+
+import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { motion, AnimatePresence } from "framer-motion";
+import { 
+  FileIcon, 
+  PlusIcon, 
+  HardDriveIcon, 
+  DownloadIcon,
+  CloudUploadIcon,
+  ShieldIcon,
+  ClipboardPasteIcon,
+  CopyIcon,
+  CheckIcon,
+  XIcon,
+  ImageIcon,
+  VideoIcon,
+  Edit3Icon,
+  SaveIcon,
+  FileTextIcon
+} from "lucide-react";
+import { clsx, type ClassValue } from "clsx";
+import { twMerge } from "tailwind-merge";
+
+function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+
+interface Note {
+  id: string;
+  content: string;
+  workspace: string;
+  createdAt: string;
+}
+
+interface FileMetadata {
+  id: string;
+  name: string;
+  path: string;
+  size: number;
+  type: string;
+  workspace: string;
+  thumbnailPath?: string;
+  createdAt: string;
+}
+
+interface StorageInfo {
+  totalBytes: number;
+  total: string;
+  usedBytes: number;
+  used: string;
+  availableBytes: number;
+  available: string;
+  percent: number;
+  appBytes: number;
+  appUsed: string;
+  source: string;
+}
+
+interface DashboardProps {
+  mode: "regular" | "nsfw";
+  onLogout: () => void;
+}
+
+export const Dashboard: React.FC<DashboardProps> = ({ mode, onLogout }) => {
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [files, setFiles] = useState<FileMetadata[]>([]);
+  const [storage, setStorage] = useState<StorageInfo | null>(null);
+  const [noteInput, setNoteInput] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [selectedFile, setSelectedFile] = useState<FileMetadata | null>(null);
+  const [selectedNote, setSelectedNote] = useState<Note | null>(null);
+  
+  // Note editing state inside modal
+  const [isEditingNote, setIsEditingNote] = useState(false);
+  const [editedNoteContent, setEditedNoteContent] = useState("");
+  const [appendInput, setAppendInput] = useState("");
+  const [savingNote, setSavingNote] = useState(false);
+
+  const [randomBg] = useState(() => {
+    const min = 1;
+    const max = 5;
+    return `bg${Math.floor(Math.random() * (max - min + 1)) + min}.png`;
+  });
+  
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const modalFileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Unified Items View
+  const vaultItems = useMemo(() => {
+    return [
+      ...files.map(f => ({ ...f, itemType: 'file' as const })),
+      ...notes.map(n => ({ 
+        id: n.id, 
+        name: n.content.slice(0, 25) + (n.content.length > 25 ? '...' : ''), 
+        itemType: 'note' as const,
+        content: n.content,
+        createdAt: n.createdAt,
+        type: 'text/plain',
+        size: n.content.length
+      }))
+    ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }, [files, notes]);
+
+  // Sync Logic
+  const fetchData = useCallback(async () => {
+    try {
+      const ts = Date.now();
+      const [notesRes, filesRes, storageRes] = await Promise.all([
+        fetch(`/api/notes?workspace=${mode}&t=${ts}`),
+        fetch(`/api/files?workspace=${mode}&t=${ts}`),
+        fetch(`/api/storage?t=${ts}`),
+      ]);
+
+      const [notesData, filesData, storageData] = await Promise.all([
+        notesRes.json(),
+        filesRes.json(),
+        storageRes.json(),
+      ]);
+
+      setNotes(notesData);
+      setFiles(filesData);
+      setStorage(storageData);
+    } catch (e) {
+      console.error("Fetch error:", e);
+    }
+  }, [mode]);
+
+  useEffect(() => {
+    fetchData();
+    const interval = setInterval(fetchData, 1000);
+    return () => clearInterval(interval);
+  }, [mode, fetchData]);
+
+  const addNote = async () => {
+    if (!noteInput.trim()) return;
+    
+    const optimisticNote: Note = {
+      id: `temp-${Date.now()}`,
+      content: noteInput,
+      workspace: mode,
+      createdAt: new Date().toISOString(),
+    };
+    setNotes((prev) => [optimisticNote, ...prev]);
+    setSelectedNote(optimisticNote);
+    setEditedNoteContent(noteInput);
+    
+    const inputToSave = noteInput;
+    setNoteInput("");
+    
+    try {
+      const res = await fetch("/api/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: inputToSave, workspace: mode }),
+      });
+      const savedNote = await res.json();
+      fetchData();
+      setSelectedNote((current) => current?.id === optimisticNote.id ? savedNote : current);
+    } catch (e) {
+      console.error("Save error:", e);
+      setNotes((prev) => prev.filter((n) => n.id !== optimisticNote.id));
+      setSelectedNote(null);
+    }
+  };
+
+  // Delete container item directly (syncs across all devices)
+  const deleteContainerItem = async (e: React.MouseEvent, item: typeof vaultItems[0]) => {
+    e.stopPropagation();
+    if (item.itemType === 'file') {
+      setFiles(prev => prev.filter(f => f.id !== item.id));
+      try {
+        await fetch(`/api/files/${item.id}`, { method: 'DELETE' });
+        fetchData();
+      } catch (err) {
+        console.error("Failed to delete file:", err);
+      }
+    } else {
+      setNotes(prev => prev.filter(n => n.id !== item.id));
+      try {
+        await fetch(`/api/notes/${item.id}`, { method: 'DELETE' });
+        fetchData();
+      } catch (err) {
+        console.error("Failed to delete note:", err);
+      }
+    }
+  };
+
+  // Save edited note content
+  const handleSaveNoteEdit = async () => {
+    if (!selectedNote || selectedNote.id.startsWith("temp-")) return;
+    setSavingNote(true);
+    try {
+      const res = await fetch(`/api/notes/${selectedNote.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: editedNoteContent }),
+      });
+      const updated = await res.json();
+      setSelectedNote(updated);
+      setNotes(prev => prev.map(n => n.id === updated.id ? updated : n));
+      setIsEditingNote(false);
+      fetchData();
+    } catch (err) {
+      console.error("Save note edit error:", err);
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  // Append text to current note
+  const handleAppendText = async () => {
+    if (!appendInput.trim() || !selectedNote) return;
+    const newContent = selectedNote.content + "\n\n" + appendInput;
+    setEditedNoteContent(newContent);
+    setSavingNote(true);
+    try {
+      const res = await fetch(`/api/notes/${selectedNote.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: newContent }),
+      });
+      const updated = await res.json();
+      setSelectedNote(updated);
+      setNotes(prev => prev.map(n => n.id === updated.id ? updated : n));
+      setAppendInput("");
+      fetchData();
+    } catch (err) {
+      console.error("Append error:", err);
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const pasteFromClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        setNoteInput((prev) => prev + text);
+        textareaRef.current?.focus();
+      }
+    } catch (e) {
+      console.error("Clipboard read error:", e);
+    }
+  };
+
+  const copyInput = async () => {
+    if (!noteInput.trim()) return;
+    try {
+      await navigator.clipboard.writeText(noteInput);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch (e) {
+      console.error("Copy error:", e);
+    }
+  };
+
+  const uploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!e.target.files?.length) return;
+    setUploading(true);
+    const file = e.target.files[0];
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("workspace", mode);
+
+    const optimisticFile: FileMetadata = {
+      id: `temp-${Date.now()}`,
+      name: file.name,
+      path: "",
+      size: file.size,
+      type: file.type,
+      workspace: mode,
+      createdAt: new Date().toISOString(),
+    };
+    setFiles((prev) => [optimisticFile, ...prev]);
+
+    try {
+      const res = await fetch("/api/files", {
+        method: "POST",
+        body: formData,
+      });
+      const savedFile = await res.json();
+      fetchData(); 
+      setSelectedFile(savedFile.file);
+    } catch (e) {
+      console.error("Upload error:", e);
+      setFiles((prev) => prev.filter((f) => f.id !== optimisticFile.id));
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      if (modalFileInputRef.current) modalFileInputRef.current.value = "";
+    }
+  };
+
+  const isImage = (type?: string) => type?.startsWith("image/") || false;
+  const isVideo = (type?: string) => type?.startsWith("video/") || false;
+  const isPdf = (type?: string, name?: string) => type === "application/pdf" || name?.toLowerCase().endsWith(".pdf");
+
+  return (
+    <div className={cn(
+      "min-h-screen bg-black text-white p-6 md:p-12 font-sans selection:bg-white/20",
+      mode === "nsfw" && "selection:bg-red-500/20"
+    )}>
+      {/* Background Decor */}
+      <div className="fixed inset-0 overflow-hidden pointer-events-none">
+        {mode === "nsfw" ? (
+          <>
+            <div className="absolute inset-0 bg-red-950/20 mix-blend-multiply z-10 pointer-events-none" />
+            <div 
+              className="absolute inset-0 bg-cover bg-center opacity-40 blur-[2px]" 
+              style={{ backgroundImage: `url('/vault/${randomBg}')` }} 
+            />
+            <div className="absolute bottom-[-10%] right-[-10%] w-[60%] h-[60%] bg-red-600/10 blur-[150px] rounded-full z-10 pointer-events-none" />
+          </>
+        ) : (
+          <>
+            <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-blue-500/5 blur-[120px] rounded-full" />
+            <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-purple-500/5 blur-[120px] rounded-full" />
+          </>
+        )}
+      </div>
+
+      <div className="relative max-w-6xl mx-auto space-y-8">
+        {/* Header */}
+        <header className="flex flex-col md:flex-row md:items-end justify-between gap-8 mb-4">
+          <div className="space-y-2">
+            <h1 className="text-5xl font-extralight tracking-tighter uppercase flex items-center gap-4">
+              {mode === "nsfw" ? (
+                 <span className="text-red-500/90 inline-flex items-center gap-3 drop-shadow-[0_0_15px_rgba(239,68,68,0.5)]">
+                   <ShieldIcon className="size-8" /> Secret Vault
+                 </span>
+              ) : (
+                <span>Notes & Files</span>
+              )}
+            </h1>
+          </div>
+
+          {/* Storage Meter */}
+          <div className="flex flex-col gap-3 min-w-[240px] bg-white/5 p-4 rounded-2xl border border-white/10 backdrop-blur-md">
+            <div className="flex justify-between text-[11px] uppercase tracking-widest text-white/40">
+              <span className="flex items-center gap-2">
+                <HardDriveIcon className="size-3" /> Storage
+              </span>
+              <span>{storage?.percent ?? 0}% Used</span>
+            </div>
+            <div className="h-1.5 w-full bg-white/5 border border-black/20 rounded-full overflow-hidden shadow-inner">
+              <motion.div 
+                initial={{ width: 0 }}
+                animate={{ width: `${storage?.percent ?? 0}%` }}
+                className={cn(
+                  "h-full bg-white/40 shadow-[0_0_10px_rgba(255,255,255,0.5)]",
+                  mode === "nsfw" && "bg-red-500/80 shadow-[0_0_10px_rgba(239,68,68,0.8)]"
+                )}
+              />
+            </div>
+            <div className="flex justify-between text-[10px] text-white/30 font-light">
+              <span>{storage?.appUsed || storage?.used || "0"}</span>
+              <span>{storage?.available || "0"} free / {storage?.total || "0"}</span>
+            </div>
+          </div>
+        </header>
+
+        {/* Input & Upload Area */}
+        <div className={cn(
+          "group relative p-6 rounded-3xl bg-white/5 border border-white/10 backdrop-blur-xl transition-all duration-500 focus-within:border-white/20",
+          mode === "nsfw" && "focus-within:border-red-500/40 bg-black/40"
+        )}>
+          <textarea
+            ref={textareaRef}
+            value={noteInput}
+            onChange={(e) => setNoteInput(e.target.value)}
+            onKeyDown={(e) => e.metaKey && e.key === "Enter" && addNote()}
+            placeholder="Type note or paste universally..."
+            aria-label="Note Content"
+            className="w-full bg-transparent border-none outline-none resize-none min-h-[100px] text-lg font-light placeholder:text-white/20"
+          />
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center mt-4 gap-4">
+            <div className="flex items-center gap-3">
+              <button 
+                onClick={() => fileInputRef.current?.click()}
+                className={cn(
+                  "flex items-center gap-2 px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 transition-colors text-sm font-medium border border-white/10",
+                  uploading && "opacity-50 pointer-events-none"
+                )}
+              >
+                <CloudUploadIcon className="size-4" />
+                {uploading ? "Uploading..." : "Upload File"}
+              </button>
+              <input 
+                type="file" 
+                ref={fileInputRef} 
+                onChange={uploadFile} 
+                className="hidden" 
+              />
+              <span className="text-[10px] uppercase tracking-widest text-white/20">Up to 10GB Max</span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button 
+                onClick={pasteFromClipboard}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 transition-colors text-xs text-white/40 hover:text-white/70"
+              >
+                <ClipboardPasteIcon className="size-3.5" /> Paste
+              </button>
+              <button 
+                onClick={copyInput}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 transition-colors text-xs text-white/40 hover:text-white/70"
+              >
+                {copied ? <CheckIcon className="size-3.5 text-green-400" /> : <CopyIcon className="size-3.5" />}
+                {copied ? "Copied" : "Copy"}
+              </button>
+              <button 
+                onClick={addNote}
+                className={cn(
+                  "flex items-center gap-2 px-6 py-2 rounded-xl bg-white/10 hover:bg-white/20 transition-colors text-sm font-medium ml-2 shadow-lg",
+                  mode === "nsfw" && "hover:bg-red-500/20"
+                )}
+              >
+                <PlusIcon className="size-4" /> Save Note
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Unified Item Grid / Strip */}
+        <div className="space-y-4">
+          <h3 className="text-[10px] uppercase tracking-widest text-white/30 font-medium px-2">Vault Containers & Media</h3>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+            <AnimatePresence mode="popLayout">
+              {vaultItems.map((item) => (
+                <motion.div
+                  key={item.id}
+                  layout
+                  initial={{ opacity: 0, scale: 0.9 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.9 }}
+                  onClick={() => {
+                    if (item.itemType === 'file') {
+                      setSelectedFile(item as any);
+                    } else {
+                      const n = { id: item.id, content: (item as any).content, createdAt: item.createdAt, workspace: mode };
+                      setSelectedNote(n);
+                      setEditedNoteContent(n.content);
+                      setIsEditingNote(false);
+                    }
+                  }}
+                  className={cn(
+                    "group relative h-40 p-4 rounded-3xl bg-white/5 border border-white/10 backdrop-blur-md flex flex-col justify-between cursor-pointer hover:bg-white/10 hover:border-white/20 transition-all overflow-hidden",
+                    item.id?.toString().startsWith("temp-") && "opacity-50 animate-pulse"
+                  )}
+                >
+                  {/* Container Top Right 'X' Delete Button (Hover) */}
+                  <button
+                    onClick={(e) => deleteContainerItem(e, item)}
+                    title="Delete container from all devices"
+                    className="absolute top-2 right-2 z-30 p-1.5 rounded-full bg-black/70 hover:bg-red-600 text-white/60 hover:text-white border border-white/10 opacity-0 group-hover:opacity-100 transition-all duration-200 shadow-lg hover:scale-110"
+                  >
+                    <XIcon className="size-3.5" />
+                  </button>
+
+                  {item.itemType === 'file' && (item as FileMetadata).thumbnailPath && !item.id?.toString().startsWith("temp-") ? (
+                    <div className="absolute inset-0 z-0">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={`/api/files/thumb/${item.id}`}
+                        alt={item.name}
+                        className="w-full h-full object-cover opacity-60 group-hover:opacity-80 transition-opacity"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-transparent" />
+                    </div>
+                  ) : (
+                    <div className="absolute inset-0 bg-gradient-to-br from-white/5 to-transparent pointer-events-none" />
+                  )}
+
+                  <div className="flex items-start justify-between relative z-10">
+                    {item.itemType === 'note' ? (
+                      <ClipboardPasteIcon className="size-6 text-green-400/70" />
+                    ) : isImage(item.type) ? (
+                      <ImageIcon className="size-6 text-blue-400/70" />
+                    ) : isVideo(item.type) ? (
+                      <VideoIcon className="size-6 text-purple-400/70" />
+                    ) : isPdf(item.type, item.name) ? (
+                      <FileTextIcon className="size-6 text-red-400/70" />
+                    ) : (
+                      <FileIcon className="size-6 text-white/40" />
+                    )}
+                    <span className="text-[9px] uppercase font-mono text-white/50 bg-black/60 px-2 py-0.5 rounded-full border border-white/10">
+                      {item.itemType === 'note' ? 'Note' : (item.size / 1024 / 1024).toFixed(1) + 'M'}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1 relative z-10 mt-auto">
+                    <p className="text-xs font-light truncate text-white/90 group-hover:text-white leading-tight drop-shadow-md">
+                      {item.name}
+                    </p>
+                    <p className="text-[9px] text-white/40 tracking-wider">
+                      {item.id?.toString().startsWith("temp-") ? 'Encrypting...' : new Date(item.createdAt).toLocaleDateString()}
+                    </p>
+                  </div>
+                </motion.div>
+              ))}
+            </AnimatePresence>
+            {vaultItems.length === 0 && (
+              <div className="col-span-full flex flex-col items-center justify-center py-16 text-white/10 border-2 border-dashed border-white/5 rounded-3xl">
+                <HardDriveIcon className="size-12 mb-3 opacity-20" />
+                <p className="text-sm font-extralight uppercase tracking-[0.2em]">Vault Empty</p>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Hidden File Input for Modal Attachments */}
+      <input 
+        type="file" 
+        ref={modalFileInputRef} 
+        onChange={uploadFile} 
+        className="hidden" 
+      />
+
+      {/* Media/File/Note Modal with Content Editing & Multimodal Container Support */}
+      <AnimatePresence>
+        {(selectedFile || selectedNote) && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-2xl"
+            onClick={() => { setSelectedFile(null); setSelectedNote(null); setIsEditingNote(false); }}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0, y: 30 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.95, opacity: 0, y: 30 }}
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-full max-w-4xl bg-[#0a0a0a] border border-white/15 rounded-[2.5rem] overflow-hidden shadow-2xl flex flex-col max-h-[90vh] ring-1 ring-white/10"
+            >
+              {/* Modal Header */}
+              <div className="flex items-center justify-between p-6 border-b border-white/10 bg-white/[0.02]">
+                <div className="flex items-center gap-4">
+                  {selectedFile ? (
+                    isPdf(selectedFile.type, selectedFile.name) ? <FileTextIcon className="size-6 text-red-400" /> : <FileIcon className="size-6 text-white/60" />
+                  ) : (
+                    <ClipboardPasteIcon className="size-6 text-green-400" />
+                  )}
+                  <div>
+                    <h3 className="text-lg font-light text-white/90 truncate max-w-sm tracking-tight">
+                      {selectedFile?.name || (selectedNote ? "Note Container" : "Vault Item")}
+                    </h3>
+                    <p className="text-[10px] text-white/40 uppercase tracking-widest font-mono">
+                      {selectedFile ? selectedFile.type || "Document" : "Text & Attached Content"}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {/* Delete Button in Modal */}
+                  <button
+                    onClick={(e) => {
+                      if (selectedFile) deleteContainerItem(e, { ...selectedFile, itemType: 'file' });
+                      else if (selectedNote) deleteContainerItem(e, { ...selectedNote, itemType: 'note', name: '', size: 0, type: '' });
+                      setSelectedFile(null);
+                      setSelectedNote(null);
+                    }}
+                    title="Delete container"
+                    className="p-2.5 border border-red-500/20 bg-red-500/10 hover:bg-red-600 text-red-400 hover:text-white rounded-full transition-all"
+                  >
+                    <XIcon className="size-4" />
+                  </button>
+
+                  <button 
+                    onClick={() => { setSelectedFile(null); setSelectedNote(null); setIsEditingNote(false); }}
+                    className="p-2.5 border border-white/10 bg-white/5 hover:bg-white/10 rounded-full text-white/60 hover:text-white transition-all"
+                  >
+                    <XIcon className="size-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Modal Main Content View */}
+              <div className="flex-1 overflow-auto p-6 md:p-8 flex flex-col items-center justify-start min-h-[350px]">
+                {selectedFile ? (
+                  isImage(selectedFile.type) ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={`/api/files/${selectedFile.id}`} alt={selectedFile.name} className="max-w-full max-h-[60vh] object-contain rounded-2xl shadow-2xl ring-1 ring-white/10" />
+                  ) : isVideo(selectedFile.type) ? (
+                    <video src={`/api/files/${selectedFile.id}`} controls className="max-w-full max-h-[60vh] rounded-2xl shadow-2xl ring-1 ring-white/10" />
+                  ) : isPdf(selectedFile.type, selectedFile.name) ? (
+                    <iframe src={`/api/files/${selectedFile.id}`} className="w-full h-[60vh] rounded-2xl border border-white/10" />
+                  ) : (
+                    <div className="text-center space-y-6 my-auto">
+                      <div className="mx-auto w-28 h-28 bg-white/5 rounded-3xl flex items-center justify-center border border-white/10 shadow-inner">
+                        <FileIcon className="size-12 text-white/30" />
+                      </div>
+                      <p className="text-white/50 font-extralight text-base">{selectedFile.name}</p>
+                    </div>
+                  )
+                ) : selectedNote ? (
+                  <div className="w-full space-y-6">
+                    {/* Note Content Editor / Viewer */}
+                    <div className="relative bg-white/[0.03] p-6 rounded-2xl border border-white/10">
+                      <div className="flex justify-between items-center mb-3">
+                        <span className="text-[10px] uppercase font-mono tracking-wider text-white/40">Container Text Content</span>
+                        <button
+                          onClick={() => {
+                            if (isEditingNote) handleSaveNoteEdit();
+                            else setIsEditingNote(true);
+                          }}
+                          disabled={savingNote}
+                          className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-white/80 transition-all border border-white/10"
+                        >
+                          {isEditingNote ? (
+                            <> <SaveIcon className="size-3.5" /> Save Changes </>
+                          ) : (
+                            <> <Edit3Icon className="size-3.5" /> Edit Text </>
+                          )}
+                        </button>
+                      </div>
+
+                      {isEditingNote ? (
+                        <textarea
+                          value={editedNoteContent}
+                          onChange={(e) => setEditedNoteContent(e.target.value)}
+                          className="w-full min-h-[160px] bg-black/50 border border-white/20 p-4 rounded-xl text-white font-mono text-sm outline-none resize-y"
+                        />
+                      ) : (
+                        <pre className="whitespace-pre-wrap font-mono text-white/90 text-sm leading-relaxed selection:bg-white/20">
+                          {selectedNote.content}
+                        </pre>
+                      )}
+                    </div>
+
+                    {/* Quick Append Text Box */}
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={appendInput}
+                        onChange={(e) => setAppendInput(e.target.value)}
+                        onKeyDown={(e) => e.key === "Enter" && handleAppendText()}
+                        placeholder="Append additional text to this container..."
+                        className="flex-1 bg-white/5 border border-white/10 px-4 py-2.5 rounded-xl text-sm outline-none focus:border-white/30 text-white placeholder:text-white/20"
+                      />
+                      <button
+                        onClick={handleAppendText}
+                        disabled={savingNote || !appendInput.trim()}
+                        className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-sm font-medium transition-all"
+                      >
+                        Append Text
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Modal Footer Controls */}
+              <div className="p-6 border-t border-white/10 bg-white/[0.02] flex flex-wrap items-center justify-between gap-4">
+                <button
+                  onClick={() => modalFileInputRef.current?.click()}
+                  className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium border border-white/10 text-white/80 transition-all"
+                >
+                  <CloudUploadIcon className="size-4" /> Add File to Vault
+                </button>
+
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={async () => {
+                      const content = selectedFile ? `${window.location.origin}/api/files/${selectedFile.id}` : selectedNote?.content;
+                      if (content) await navigator.clipboard.writeText(content);
+                    }}
+                    className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 transition-all text-xs font-medium border border-white/10"
+                  >
+                    <CopyIcon className="size-4" /> Copy {selectedFile ? "Link" : "Text"}
+                  </button>
+                  {selectedFile && (
+                    <a
+                      href={`/api/files/${selectedFile.id}`}
+                      download
+                      className={cn(
+                        "flex items-center gap-2 px-6 py-2.5 rounded-xl transition-all text-xs font-medium text-black shadow-xl",
+                        mode === "nsfw" ? "bg-red-500 hover:bg-red-400 text-white" : "bg-white hover:bg-white/90"
+                      )}
+                    >
+                      <DownloadIcon className="size-4" /> Download File
+                    </a>
+                  )}
+                </div>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <button 
+        onClick={onLogout}
+        aria-label="Lock Workspace"
+        className="fixed bottom-8 right-8 p-4 rounded-full border border-white/10 bg-white/5 text-white/40 hover:text-white transition-all hover:bg-white/10 hover:scale-110 active:scale-95 shadow-2xl z-40 backdrop-blur-lg"
+      >
+        <ShieldIcon className="size-6" />
+      </button>
+    </div>
+  );
+};

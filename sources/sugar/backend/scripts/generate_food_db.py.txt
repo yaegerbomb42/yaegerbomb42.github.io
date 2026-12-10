@@ -1,0 +1,323 @@
+"""Async food database generator using Azure DeepSeek-V4-Flash.
+
+50 concurrent workers, rate-limit-aware with exponential backoff.
+Outputs JSONL to stdout or --output file.
+
+Usage:
+    export AZURE_DEEPSEEK_KEY="your-key"
+    python scripts/generate_food_db.py --count 2000 --output food_data_generated.jsonl
+
+    # Also configurable via args:
+    python scripts/generate_food_db.py \
+      --endpoint "https://yaegeryaegeryaeger.services.ai.azure.com/openai/v1/chat/completions" \
+      --key "sk-..." \
+      --model DeepSeek-V4-Flash \
+      --count 2000 --workers 50
+"""
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import sys
+import time
+import random
+from pathlib import Path
+
+import aiohttp
+
+# ── Food categories with sub-prompts to diversify generation ──
+FOOD_CATEGORIES = [
+    # Category, sub_prompt, expected_items_per_call
+    ("meat_poultry", "common meats and poultry dishes people eat daily (chicken, beef, pork, turkey, lamb, duck, etc. — include cuts, preparations, and dishes)", 20),
+    ("seafood", "common fish and seafood dishes (salmon, tuna, cod, shrimp, crab, lobster, mussels, etc. — include fillets, preparations, sushi items)", 20),
+    ("grains_pasta", "grain-based dishes, pasta, noodles, and rice dishes from around the world (spaghetti, rice bowls, ramen, couscous, quinoa, bread, wraps, sandwiches, bagels, etc.)", 20),
+    ("vegetables_sides", "common vegetables, side dishes, and salads (broccoli, spinach, carrots, roasted vegetables, coleslaw, potato dishes, corn, etc.)", 20),
+    ("soups_stews", "soups, stews, broths, chilis, and curries from various cuisines", 20),
+    ("dairy_eggs", "dairy products, cheese, yogurt, egg dishes, breakfast items (omelettes, scrambled eggs, cheese varieties, cottage cheese, cream cheese, etc.)", 20),
+    ("fast_food", "popular fast food items from major chains (burgers, chicken sandwiches, fries, onion rings, nuggets, wraps, etc. — include specific well-known items)", 20),
+    ("snacks_savory", "savory snacks and appetizers (chips, pretzels, popcorn, crackers, nuts, trail mix, nachos, spring rolls, samosas, etc.)", 20),
+    ("baked_goods", "breads, pastries, bagels, croissants, muffins, scones, biscuits, pancakes, waffles, crepes, etc.", 20),
+    ("ethnic_dishes", "popular ethnic dishes from Italian, Mexican, Chinese, Indian, Japanese, Thai, Korean, Middle Eastern, Mediterranean cuisines (tacos, pad thai, biryani, falafel, sushi rolls, pizza varieties, etc.)", 20),
+    ("sauces_condiments", "sauces, condiments, dressings, dips, gravies (marinara, alfredo, ranch, vinaigrette, hummus, guacamole, soy sauce, etc.)", 20),
+    ("desserts", "desserts, cakes, pies, tarts, puddings, mousses, tiramisu, crème brûlée, cheesecakes, pastries, etc.", 20),
+    ("beverages", "non-alcoholic beverages beyond sodas: teas, juices, smoothies, protein shakes, coconut water, kombucha, lemonades, iced teas, etc.", 20),
+    ("protein_bars", "protein bars, energy bars, granola bars, meal replacement bars and shakes", 20),
+    ("frozen_meals", "frozen meals, TV dinners, frozen pizzas, frozen burritos, packaged convenience meals", 20),
+    ("baby_foods", "common baby foods, toddler snacks, kids meals, school lunch items", 20),
+    ("nuts_seeds", "nuts, seeds, nut butters, seed butters, trail mixes", 20),
+    ("canned_foods", "canned and jarred foods: beans, soups, vegetables, fruits in syrup, tuna, sardines, etc.", 20),
+]
+
+
+SYSTEM_PROMPT = """You are a nutrition database generator. For the given food category, generate accurate nutrition data for real foods people commonly eat.
+
+Return ONLY a JSON array of objects. No markdown, no explanation. Each object must have these exact keys:
+- "name": string — common name for the food item
+- "sugar_grams": number — ADDED/free sugar grams per serving (NOT total sugar; natural sugars in whole fruit/veg/dairy = 0)
+- "protein_grams": number — grams of protein per serving (1 decimal place)
+- "calories_kcal": number — total calories per serving (integer)
+- "caffeine_mg": number — typical caffeine content in mg (0 for decaf/non-caffeinated items, integer)
+- "serving": string — typical serving description with weight/volume (e.g. "1 cup (240ml)", "1 medium (150g)", "1 slice (28g)")
+- "category": string — one of: drink, food, fruit, sweet, dessert, cereal
+
+Rules:
+- ADDED sugar only. Whole fruit, plain dairy, plain meat/veg = 0 added sugar.
+- Dried fruit with added sugar, sweetened yogurts, sauces, flavored items count their added sugar.
+- Be specific and realistic. Use typical US/UK serving sizes.
+- Do NOT duplicate items that are obvious duplicates of things already in common knowledge bases.
+- Generate at least 25 items per call, focusing on everyday foods people actually track.
+- Protein should be realistic (meat ~25g per 100g, beans ~7g per 100g, etc.).
+- Calories should be realistic and proportional to serving size."""
+
+
+async def fetch_batch(
+    session: aiohttp.ClientSession,
+    endpoint: str,
+    api_key: str,
+    model: str,
+    category: str,
+    sub_prompt: str,
+    target_count: int,
+    semaphore: asyncio.Semaphore,
+    timeout: float = 120.0,
+) -> list[dict]:
+    """One worker: request a batch of food items for a category."""
+    async with semaphore:
+        user_prompt = (
+            f"Generate {target_count} food items in the category '{category}': {sub_prompt}. "
+            f"Return ONLY a JSON array. Each item must have: name, sugar_grams, protein_grams, calories_kcal, caffeine_mg, serving, category. "
+            f"The category must be one of: drink, food, fruit, sweet, dessert, cereal."
+        )
+
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.8,
+            "max_tokens": 4096,
+        }
+
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        }
+
+        for attempt in range(8):
+            try:
+                async with session.post(
+                    endpoint,
+                    json=payload,
+                    headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=timeout),
+                ) as resp:
+                    if resp.status == 429:
+                        delay = min(2 ** attempt + random.uniform(0, 1), 120)
+                        print(f"[rate-limited] {category} attempt {attempt+1}/8, sleeping {delay:.1f}s", file=sys.stderr)
+                        await asyncio.sleep(delay)
+                        continue
+
+                    if resp.status != 200:
+                        body = await resp.text()
+                        print(f"[http {resp.status}] {category}: {body[:200]}", file=sys.stderr)
+                        await asyncio.sleep(2 ** attempt)
+                        continue
+
+                    body = await resp.json()
+                    content = body["choices"][0]["message"]["content"]
+                    return _parse_json_response(content, category)
+
+            except asyncio.TimeoutError:
+                print(f"[timeout] {category} attempt {attempt+1}/8", file=sys.stderr)
+                await asyncio.sleep(5)
+            except Exception as e:
+                print(f"[error] {category} attempt {attempt+1}/8: {e}", file=sys.stderr)
+                await asyncio.sleep(2 ** attempt)
+
+        print(f"[failed] {category} after 8 attempts", file=sys.stderr)
+        return []
+
+
+def _parse_json_response(content: str, category: str) -> list[dict]:
+    """Extract items from LLM response — handles arrays, single objects, and wrapped objects."""
+    # Try to parse as JSON
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        # Try to extract JSON array or object from markdown/text
+        match = re.search(r"\[[\s\S]*?\]", content)
+        if match:
+            try:
+                data = json.loads(match.group())
+            except json.JSONDecodeError:
+                match = re.search(r"\{[\s\S]*?\}", content)
+                if match:
+                    try:
+                        data = json.loads(match.group())
+                    except json.JSONDecodeError:
+                        print(f"[parse-error] {category}: could not extract JSON", file=sys.stderr)
+                        return []
+                else:
+                    print(f"[parse-error] {category}: no JSON found", file=sys.stderr)
+                    return []
+        else:
+            match = re.search(r"\{[\s\S]*?\}", content)
+            if match:
+                try:
+                    data = json.loads(match.group())
+                except json.JSONDecodeError:
+                    print(f"[parse-error] {category}: could not extract JSON object", file=sys.stderr)
+                    return []
+            else:
+                print(f"[parse-error] {category}: no JSON found in response", file=sys.stderr)
+                return []
+
+    items = []
+
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict):
+        # Check for error response
+        if "error" in data:
+            print(f"[api-error] {category}: {data['error']}", file=sys.stderr)
+            return []
+
+        # Check for items/foods/data wrapper keys
+        for key in ("items", "foods", "data", "results", "food_items", "foods_list"):
+            if key in data and isinstance(data[key], list):
+                items = data[key]
+                break
+        else:
+            # Check if the dict itself looks like a single food item (has 'name' key)
+            if "name" in data and "sugar_grams" in data:
+                items = [data]
+            else:
+                # Try first list value among dict values
+                for v in data.values():
+                    if isinstance(v, list):
+                        items = v
+                        break
+                else:
+                    # Try each value for nested food items
+                    for v in data.values():
+                        if isinstance(v, dict) and "name" in v:
+                            items = [v]
+                            break
+                    if not items:
+                        print(f"[parse-error] {category}: dict response, no items extracted. keys: {list(data.keys())}", file=sys.stderr)
+                        return []
+    else:
+        print(f"[parse-error] {category}: unexpected type {type(data)}", file=sys.stderr)
+        return []
+
+    # Validate and fix items
+    valid = []
+    for item in items:
+        if not isinstance(item, dict) or "name" not in item:
+            continue
+        valid.append({
+            "name": str(item.get("name", "")),
+            "sugar_grams": float(item.get("sugar_grams", item.get("sugar", 0)) or 0),
+            "protein_grams": float(item.get("protein_grams", item.get("protein", 0)) or 0),
+            "calories_kcal": int(float(item.get("calories_kcal", item.get("calories", 0)) or 0)),
+            "caffeine_mg": int(float(item.get("caffeine_mg", item.get("caffeine", 0)) or 0)),
+            "serving": str(item.get("serving", "1 serving")),
+            "category": str(item.get("category", "food")),
+        })
+    return valid
+
+
+async def generate(
+    endpoint: str,
+    api_key: str,
+    model: str,
+    count: int,
+    workers: int,
+    output_path: Path | None,
+):
+    """Main generator — spawn workers, write JSONL."""
+    semaphore = asyncio.Semaphore(workers)
+    items_per_batch = 30
+    batches_needed = max(1, count // items_per_batch)
+
+    # Expand categories to fill the request — cycle through categories
+    tasks = []
+    for i in range(batches_needed):
+        cat_idx = i % len(FOOD_CATEGORIES)
+        category, sub_prompt, _ = FOOD_CATEGORIES[cat_idx]
+        tasks.append((category, sub_prompt))
+
+    print(f"[setup] {len(tasks)} batches across {len(FOOD_CATEGORIES)} categories, {workers} workers, target ~{count} items", file=sys.stderr)
+
+    connector = aiohttp.TCPConnector(limit=workers + 10, limit_per_host=workers)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        # Process in parallel chunks
+        all_items: list[dict] = []
+        seen_names: set[str] = set()
+        start_time = time.time()
+        batches_done = 0
+
+        # Process batches in waves to avoid overwhelming the API
+        wave_size = workers
+        for wave_start in range(0, len(tasks), wave_size):
+            wave = tasks[wave_start : wave_start + wave_size]
+            wave_coros = [
+                fetch_batch(session, endpoint, api_key, model, cat, prompt, items_per_batch, semaphore)
+                for cat, prompt in wave
+            ]
+            results = await asyncio.gather(*wave_coros)
+            wave_items = 0
+            for r in results:
+                for item in r:
+                    name_key = item["name"].lower().strip()
+                    if name_key not in seen_names and len(all_items) < count:
+                        seen_names.add(name_key)
+                        all_items.append(item)
+                        wave_items += 1
+            batches_done += len(wave)
+            elapsed = time.time() - start_time
+            print(f"[progress] {len(all_items)}/{count} items ({batches_done}/{len(tasks)} batches, {elapsed:.0f}s, rate: {wave_items/max(1,elapsed)*60:.0f} items/min)", file=sys.stderr)
+
+            if len(all_items) >= count:
+                break
+
+            # Small breather between waves
+            if wave_start + wave_size < len(tasks):
+                await asyncio.sleep(1)
+
+    elapsed = time.time() - start_time
+    print(f"[done] {len(all_items)} items in {elapsed:.0f}s ({len(all_items)/max(1,elapsed)*60:.0f} items/min)", file=sys.stderr)
+
+    out_fh = open(output_path, "w") if output_path else sys.stdout
+    for item in all_items:
+        out_fh.write(json.dumps(item) + "\n")
+    if output_path:
+        out_fh.close()
+        print(f"[saved] {output_path}", file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Generate a large food nutrition database via LLM")
+    parser.add_argument("--endpoint", default=os.environ.get(
+        "AZURE_DEEPSEEK_ENDPOINT",
+        "https://yaegeryaegeryaeger.services.ai.azure.com/openai/v1/chat/completions",
+    ))
+    parser.add_argument("--key", default=os.environ.get("AZURE_DEEPSEEK_KEY", ""))
+    parser.add_argument("--model", default=os.environ.get("AZURE_DEEPSEEK_MODEL", "DeepSeek-V4-Flash"))
+    parser.add_argument("--count", type=int, default=2000, help="Target number of food items")
+    parser.add_argument("--workers", type=int, default=50, help="Concurrent workers")
+    parser.add_argument("--output", type=Path, default=None, help="Output JSONL file (default: stdout)")
+    args = parser.parse_args()
+
+    if not args.key:
+        print("ERROR: Set AZURE_DEEPSEEK_KEY env var or pass --key", file=sys.stderr)
+        sys.exit(1)
+
+    asyncio.run(generate(args.endpoint, args.key, args.model, args.count, args.workers, args.output))
+
+
+if __name__ == "__main__":
+    main()

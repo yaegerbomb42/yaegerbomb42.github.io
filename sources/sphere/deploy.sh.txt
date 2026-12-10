@@ -1,0 +1,50 @@
+#!/bin/bash
+
+# Exit on error
+set -e
+
+# Load environment variables
+if [ -f .env ]; then
+  export $(cat .env | grep -v '^#' | xargs)
+fi
+
+# Generate a secure secret key if not provided
+if [ -z "$SECRET_KEY" ]; then
+  SECRET_KEY=$(openssl rand -hex 32)
+  echo "Generated SECRET_KEY: $SECRET_KEY"
+  echo "SECRET_KEY=$SECRET_KEY" >> .env
+fi
+
+# Build and start the containers
+echo "Building and starting containers..."
+docker-compose build
+docker-compose up -d
+
+# Wait for services to be healthy
+echo "Waiting for services to be healthy..."
+sleep 10
+
+# Check if services are running
+echo "Checking service status..."
+docker-compose ps
+
+# Display access information
+echo "Deployment complete!"
+echo "Frontend: http://localhost:3000"
+echo "Backend API: http://localhost:8000"
+echo "Database: localhost:5432"
+
+# Instructions for production deployment
+echo ""
+echo "For production deployment:"
+echo "1. Update the .env file with production values"
+echo "2. Set up a reverse proxy (like Nginx) to handle SSL/TLS"
+echo "3. Configure domain names and DNS settings"
+echo "4. Consider using a managed database service"
+echo "5. Set up monitoring and logging"
+echo ""
+echo "For cloud deployment options:"
+echo "- AWS: Use ECS or EKS for container orchestration"
+echo "- Google Cloud: Use GKE or Cloud Run"
+echo "- Azure: Use AKS or Container Instances"
+echo "- DigitalOcean: Use App Platform or Kubernetes" 

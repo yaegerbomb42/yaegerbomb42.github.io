@@ -1,0 +1,999 @@
+import React, { useState, useEffect } from "react";
+import { motion, AnimatePresence } from "framer-motion";
+import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, BarChart, Bar, XAxis, YAxis } from 'recharts';
+import './App.css';
+
+const YAEGER_API_ORIGIN = typeof window !== 'undefined' && window.location.hostname.endsWith('github.io')
+  ? 'https://147-224-158-118.sslip.io'
+  : (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? 'https://147-224-158-118.sslip.io' : '');
+
+const PROJECT_DOMAINS: { [key: string]: string } = {
+  guinea: "/apps/guinea/",
+  sugar: "/apps/sugar/",
+  notes: "/apps/notes/",
+  swarmconnect: "/apps/swarmconnect-orig/",
+  allinone: "/apps/allinone/",
+  cal: "/apps/cal/",
+  gamewithfam: "/apps/gamewithfam/",
+  raidball: "/apps/raidball/",
+  "yaeger-info": "/apps/info/",
+  puckoff: "/apps/puckoff/",
+  swarmagents: "/apps/swarmagents-orig/",
+  turbotoolbox: "/apps/turbotoolbox/",
+  earnwithai: "/apps/earnwithai/",
+  curaitor: "/apps/curaitor/",
+  ourai: "/apps/ourai/",
+};
+
+const CATEGORY_MAP: { [key: string]: string } = {
+  // Private / Personal
+  guinea: "Personal",
+  sugar: "Personal",
+  notes: "Personal",
+  swarmconnect: "Personal",
+  // Public
+  allinone: "Public",
+  cal: "Public",
+  gamewithfam: "Public",
+  raidball: "Public",
+  earnwithai: "Public",
+  "yaeger-info": "Public",
+  // Startups
+  puckoff: "Startups",
+  swarmagents: "Startups",
+  turbotoolbox: "Startups",
+  // Questioning
+  curaitor: "Questioning",
+  ourai: "Questioning",
+};
+
+const CATEGORIES = [
+  { id: "Personal", title: "Private Infrastructure", badgeClass: "border-indigo-500/30 text-indigo-400 bg-indigo-500/10" },
+  { id: "Public", title: "Public SaaS & Apps", badgeClass: "border-sky-500/30 text-sky-400 bg-sky-500/10" },
+  { id: "Startups", title: "Startups", badgeClass: "border-purple-500/30 text-purple-400 bg-purple-500/10" },
+  { id: "Questioning", title: "Questioning / Incubation", badgeClass: "border-amber-500/30 text-amber-400 bg-amber-500/10" },
+];
+
+const DELETED_NODES = ['market', 'claw', 'tv', 'aria', 'adaptivelearn', 'justgoals', 'mynow', 'chattube', 'myaicoach', 'printer-view', 'access-alexa', 'access-bridge', 'whatisbest', 'roadmap', 'smartworkai', 'myainow', 'loop', 'alexa'];
+
+const PIE_COLORS = [
+  '#6366f1', '#8b5cf6', '#a855f7', '#d946ef', '#ec4899', 
+  '#f472b6', '#f97316', '#eab308', '#84cc16', '#22c55e', 
+  '#10b981', '#06b6d4', '#0ea5e9', '#3b82f6', '#4f46e5'
+];
+
+export default function App() {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  
+  // Admin Panel States
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [passwordInput, setPasswordInput] = useState("");
+  const [editedProjects, setEditedProjects] = useState<any[]>([]);
+  const [passwordError, setPasswordError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [posts, setPosts] = useState<any[]>([]);
+  const [postTitle, setPostTitle] = useState("");
+  const [postCategory, setPostCategory] = useState("Thoughts");
+  const [postContent, setPostContent] = useState("");
+
+  const fetchPosts = async () => {
+    try {
+      const res = await fetch(`${YAEGER_API_ORIGIN}/api/posts`);
+      if (res.ok) {
+        const json = await res.json();
+        setPosts(json || []);
+      }
+    } catch (e) {
+      console.error("Error fetching posts:", e);
+    }
+  };
+
+  const handleCreatePost = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!postContent.trim()) return;
+    const p = localStorage.getItem('yaeger_pass') || 'yaeger';
+    try {
+      const res = await fetch(`${YAEGER_API_ORIGIN}/api/admin/posts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: p, title: postTitle, category: postCategory, content: postContent })
+      });
+      const json = await res.json();
+      if (json.success) {
+        setPostTitle("");
+        setPostContent("");
+        setPosts(json.posts || []);
+      }
+    } catch (e) {
+      console.error("Error creating post:", e);
+    }
+  };
+
+  const handleDeletePost = async (id: string) => {
+    if (!window.confirm("Delete entry?")) return;
+    const p = localStorage.getItem('yaeger_pass') || 'yaeger';
+    try {
+      const res = await fetch(`${YAEGER_API_ORIGIN}/api/admin/posts/${id}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: p })
+      });
+      const json = await res.json();
+      if (json.success) {
+        setPosts(json.posts || []);
+      }
+    } catch (e) {
+      console.error("Error deleting post:", e);
+    }
+  };
+
+  useEffect(() => {
+    fetchPosts();
+  }, []);
+
+  useEffect(() => {
+    if (localStorage.getItem('isAdmin') === 'true') {
+      setIsAdmin(true);
+    }
+  }, []);
+
+  const fetchData = async () => {
+    try {
+      const res = await fetch(`${YAEGER_API_ORIGIN}/api/metrics?t=${Date.now()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      if (!json || !json.projects) throw new Error("Invalid metrics format");
+
+      // Exclude deleted nodes
+      json.projects = json.projects.filter((p: any) => !DELETED_NODES.includes(p.id));
+
+      setData(json);
+      localStorage.setItem('yaeger_cached_metrics', JSON.stringify(json));
+      setLoading(false);
+    } catch (e) {
+      console.error("Dashboard fetch error:", e);
+      const localCached = localStorage.getItem('yaeger_cached_metrics');
+      if (localCached) {
+        try {
+          const parsed = JSON.parse(localCached);
+          parsed.projects = (parsed.projects || []).filter((p: any) => !DELETED_NODES.includes(p.id));
+          setData(parsed);
+        } catch (err) {}
+      }
+      
+      setData((prev: any) => prev || {
+        projects: [
+          { id: "swarmconnect", name: "Swarmconnect", summary: "AI Infrastructure Hub", value: 75, hours: 115, loc: 643, is_online: true, earnings: 0 },
+          { id: "cal", name: "Cal", summary: "Smart Scheduler", value: 65, hours: 324, loc: 16038, is_online: true, earnings: 450 }
+        ],
+        system: { name: "INFRA", loc: 24700, hours: 850, progress: 72 },
+        last_updated: new Date().toISOString()
+      });
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchData();
+    const interval = setInterval(fetchData, 60000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const handlePasswordSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (passwordInput === "yaeger") {
+      setIsAdmin(true);
+      setShowPasswordModal(false);
+      localStorage.setItem('isAdmin', 'true');
+      localStorage.setItem('yaeger_user', 'yaeger');
+      localStorage.setItem('yaeger_pass', passwordInput);
+      if (data && data.projects) {
+        setEditedProjects(JSON.parse(JSON.stringify(data.projects)));
+      }
+      setPasswordInput("");
+      setPasswordError("");
+    } else {
+      setPasswordError("Invalid credentials");
+      setPasswordInput("");
+    }
+  };
+
+  const handleFieldChange = (projectId: string, field: string, val: any) => {
+    setEditedProjects((prev: any[]) => prev.map((p: any) => {
+      if (p.id === projectId) {
+        return { ...p, [field]: val };
+      }
+      return p;
+    }));
+  };
+
+  const handleDrag = (e: React.MouseEvent, projectId: string, field: string, initialVal: number) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      const deltaX = moveEvent.clientX - startX;
+      let stepSize = 1;
+      let minVal = 0;
+      let maxVal = Infinity;
+      
+      if (field === 'loc') {
+        stepSize = 100;
+      } else if (field === 'hours') {
+        stepSize = 1;
+      } else if (field === 'value') {
+        stepSize = 1;
+        maxVal = 100;
+      }
+      
+      let newVal = initialVal + Math.round(deltaX / 5) * stepSize;
+      newVal = Math.max(minVal, Math.min(maxVal, newVal));
+      if (field === 'hours') {
+        newVal = Math.round(newVal * 10) / 10;
+      }
+      
+      handleFieldChange(projectId, field, newVal);
+    };
+    
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      document.body.style.cursor = 'default';
+    };
+    
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    document.body.style.cursor = 'ew-resize';
+  };
+
+  const handleCancel = () => {
+    setIsAdmin(false);
+    setEditedProjects([]);
+  };
+
+  const handleSignOut = () => {
+    setIsAdmin(false);
+    localStorage.removeItem('isAdmin');
+    localStorage.removeItem('yaeger_user');
+    localStorage.removeItem('yaeger_pass');
+    setEditedProjects([]);
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const savedPass = localStorage.getItem('yaeger_pass') || 'yaeger';
+      const res = await fetch(`${YAEGER_API_ORIGIN}/api/admin/save`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'yaeger',
+          password: savedPass,
+          projects: editedProjects
+        })
+      });
+      const result = await res.json();
+      if (result.success) {
+        setData(result.stats);
+        localStorage.setItem('yaeger_cached_metrics', JSON.stringify(result.stats));
+        setIsAdmin(false);
+        setEditedProjects([]);
+      } else {
+        alert("Error saving baselines: " + (result.error || "Unknown error"));
+      }
+    } catch (error: any) {
+      alert("Network error: " + error.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading || !data) return (
+    <div className="min-h-screen flex items-center justify-center bg-[#030712]">
+      <div className="w-8 h-8 border-2 border-sky-400/20 border-t-sky-400 rounded-full animate-spin" />
+    </div>
+  );
+
+  const activeProjects = (data.projects || []).filter((p: any) => !DELETED_NODES.includes(p.id));
+
+  // Prepare Pie Chart Data
+  const pieData = activeProjects
+    .filter((p: any) => p.hours > 0)
+    .sort((a: any, b: any) => b.hours - a.hours)
+    .slice(0, 10)
+    .map((p: any) => ({
+      name: p.name,
+      value: p.hours,
+      loc: p.loc,
+      progress: p.value
+    }));
+
+  // Prepare Bar Chart Data
+  const nowSec = Date.now() / 1000;
+  const barData = activeProjects
+    .map((p: any) => {
+      const hours = p.hours || 0;
+      const loc = p.loc || 0;
+      const progress = p.value || 0;
+      const lastActive = p.last_active || 0;
+      const daysSince = lastActive > 0 ? Math.max(0, (nowSec - lastActive) / 86400) : 100;
+      const recencyBoost = Math.max(0, 100 - (daysSince * 10));
+      const score = Math.round((hours * 8) + (loc / 80) + (progress * 0.5) + recencyBoost);
+      return {
+        name: p.name,
+        score: score,
+        hours,
+        loc,
+        progress,
+        recency: daysSince.toFixed(1)
+      };
+    })
+    .sort((a: any, b: any) => b.score - a.score)
+    .slice(0, 10);
+
+  const BarTooltip = ({ active, payload }: any) => {
+    if (active && payload && payload.length) {
+      const p = payload[0].payload;
+      return (
+        <div className="bg-[#0c0c0c] border border-white/10 p-4 rounded-xl shadow-2xl font-mono text-[10px]">
+          <p className="text-xs font-black text-sky-400 uppercase mb-2 tracking-widest">{p.name}</p>
+          <div className="space-y-1">
+            <div className="flex justify-between gap-6">
+              <span className="text-[9px] text-white/40 uppercase font-bold">Algorithmic Score</span>
+              <span className="text-[9px] font-black text-white">{p.score}</span>
+            </div>
+            <div className="flex justify-between gap-6">
+              <span className="text-[9px] text-white/40 uppercase font-bold">Effort</span>
+              <span className="text-[9px] font-black text-white">{p.hours.toFixed(1)}h</span>
+            </div>
+            <div className="flex justify-between gap-6">
+              <span className="text-[9px] text-white/40 uppercase font-bold">Source LOC</span>
+              <span className="text-[9px] font-black text-white">{p.loc.toLocaleString()}</span>
+            </div>
+            <div className="flex justify-between gap-6">
+              <span className="text-[9px] text-white/40 uppercase font-bold">Progress</span>
+              <span className="text-[9px] font-black text-emerald-400">{p.progress}%</span>
+            </div>
+            <div className="flex justify-between gap-6">
+              <span className="text-[9px] text-white/40 uppercase font-bold">Last Deployed</span>
+              <span className="text-[9px] font-black text-indigo-400">{p.recency} days ago</span>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const CustomTooltip = ({ active, payload }: any) => {
+    if (active && payload && payload.length) {
+      const p = payload[0].payload;
+      return (
+        <div className="bg-[#0c0c0c] border border-white/10 p-4 rounded-xl shadow-2xl font-mono">
+          <p className="text-xs font-black text-sky-400 uppercase mb-2 tracking-widest">{p.name}</p>
+          <div className="space-y-1">
+            <div className="flex justify-between gap-6">
+              <span className="text-[10px] text-white/40 uppercase font-bold">Effort</span>
+              <span className="text-[10px] font-black text-white">{p.value.toFixed(1)}h</span>
+            </div>
+            <div className="flex justify-between gap-6">
+              <span className="text-[10px] text-white/40 uppercase font-bold">Source LOC</span>
+              <span className="text-[10px] font-black text-white">{p.loc.toLocaleString()}</span>
+            </div>
+            <div className="flex justify-between gap-6">
+              <span className="text-[10px] text-white/40 uppercase font-bold">Progress</span>
+              <span className="text-[10px] font-black text-emerald-400">{p.progress}%</span>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return null;
+  };
+
+  return (
+    <div className="min-h-screen p-4 sm:p-8 md:p-16 bg-[#030712] text-white font-mono selection:bg-sky-500/30 relative">
+      <div className="max-w-[1500px] mx-auto">
+        
+        <header className="mb-12 flex flex-col md:flex-row justify-between items-start md:items-baseline border-b border-white/10 pb-8 gap-4">
+          <div>
+            <h1 className="text-4xl font-black tracking-tighter uppercase">yaeger<span className="text-sky-400">.</span>info</h1>
+            <p className="text-[10px] text-slate-500 font-bold uppercase tracking-[0.3em] mt-1">developer : james yaeger</p>
+          </div>
+          <div className="flex items-center gap-6 text-right w-full md:w-auto justify-between md:justify-end">
+             <div>
+                <p className="text-[10px] text-slate-500 uppercase tracking-widest">Last Updated</p>
+                <p className="text-[10px] font-bold text-white/40">{new Date(data.last_updated || Date.now()).toLocaleString()}</p>
+             </div>
+             
+             {/* Admin Lock / Unlock Toggle Button */}
+             <button 
+               onClick={() => {
+                 if (isAdmin) {
+                   handleSignOut();
+                 } else {
+                   setShowPasswordModal(true);
+                 }
+               }}
+               className={`py-2 px-4 rounded-xl border text-[10px] font-bold font-mono tracking-wider transition-all duration-300 shadow-lg ${isAdmin ? 'border-emerald-500/40 text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 shadow-emerald-500/10' : 'border-white/10 text-white/60 hover:text-white hover:border-white/20 bg-slate-900/50'}`}
+               title={isAdmin ? "Exit Admin Mode" : "Admin Mode Login"}
+             >
+               {isAdmin ? "🔓 SIGN OUT" : "🔒 ADMIN"}
+             </button>
+          </div>
+        </header>
+
+        {/* Analytics Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 mb-16">
+          <div className="glass-panel rounded-3xl p-8 flex flex-col items-center justify-center min-h-[460px] relative overflow-hidden">
+            <div className="absolute top-6 left-6">
+              <h3 className="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1">Hours Allocation</h3>
+              <p className="text-xs text-white/40 italic">Hours spent per project</p>
+            </div>
+            <div className="w-full h-[320px] mt-8 relative">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <defs>
+                    <filter id="recharts3dShadow" x="-20%" y="-20%" width="140%" height="140%">
+                      <feDropShadow dx="6" dy="10" stdDeviation="6" floodColor="#000000" floodOpacity="0.8"/>
+                    </filter>
+                  </defs>
+                  <Pie
+                    data={pieData}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={55}
+                    outerRadius={80}
+                    paddingAngle={2.5}
+                    dataKey="value"
+                    stroke="none"
+                    label={({ name, percent }) => `${name} (${((percent || 0) * 100).toFixed(0)}%)`}
+                    labelLine={{ stroke: 'rgba(255, 255, 255, 0.3)', strokeWidth: 1 }}
+                  >
+                    {pieData.map((entry: any, index: number) => (
+                      <Cell 
+                        key={`cell-${index}`} 
+                        fill={PIE_COLORS[index % PIE_COLORS.length]} 
+                        style={{ filter: 'url(#recharts3dShadow)' }}
+                        className="hover:opacity-90 transition-opacity outline-none" 
+                      />
+                    ))}
+                  </Pie>
+                  <Tooltip content={<CustomTooltip />} />
+                </PieChart>
+              </ResponsiveContainer>
+              <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-center pointer-events-none">
+                <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest">Total Effort</p>
+                <p className="text-2xl font-black text-white">{(data.system?.hours || 0).toFixed(0)}<span className="text-xs text-sky-400 ml-0.5">h</span></p>
+              </div>
+            </div>
+          </div>
+
+          <div className="glass-panel rounded-3xl p-8 flex flex-col justify-center min-h-[460px] relative overflow-hidden">
+            <div className="absolute top-6 left-6">
+              <h3 className="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1">Project Velocity</h3>
+              <p className="text-xs text-white/40 italic">Based on hours, LOC, progress, and updates</p>
+            </div>
+            <div className="w-full h-[320px] mt-8">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={barData}
+                  layout="vertical"
+                  margin={{ top: 5, right: 10, left: 10, bottom: 5 }}
+                >
+                  <XAxis type="number" hide />
+                  <YAxis 
+                    type="category" 
+                    dataKey="name" 
+                    stroke="rgba(255,255,255,0.4)" 
+                    fontSize={8} 
+                    tickLine={false} 
+                    axisLine={false} 
+                    width={70}
+                  />
+                  <Tooltip content={<BarTooltip />} />
+                  <Bar 
+                    dataKey="score" 
+                    fill="url(#barGradient)" 
+                    radius={[0, 4, 4, 0]}
+                  >
+                    {barData.map((entry: any, index: number) => (
+                      <Cell key={`cell-${index}`} fill={PIE_COLORS[index % PIE_COLORS.length]} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          <div className="glass-panel rounded-3xl p-8 flex flex-col justify-center">
+            <h3 className="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-6">Top Projects</h3>
+            <div className="space-y-3">
+              {pieData.slice(0, 8).map((p: any, i: number) => (
+                <div key={p.name} className="flex items-center justify-between group">
+                  <div className="flex items-center gap-3">
+                    <div className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: PIE_COLORS[i % PIE_COLORS.length] }} />
+                    <span className="text-[10px] font-bold text-white/60 group-hover:text-white transition-colors uppercase font-mono">{p.name}</span>
+                  </div>
+                  <div className="flex gap-4 items-center font-mono">
+                    <span className="text-[8px] text-white/20 group-hover:text-white/40 transition-colors">{(p.loc/1000).toFixed(1)}k loc</span>
+                    <span className="text-[10px] font-black text-white/40 group-hover:text-sky-400 tabular-nums w-12 text-right">{p.value.toFixed(1)}h</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Public Journal & Micro-Log Feed */}
+        <div className="glass-panel p-8 rounded-3xl mb-16 border border-sky-500/20 shadow-2xl relative overflow-hidden">
+          <div className="absolute -right-24 -top-24 w-80 h-80 bg-sky-500/10 rounded-full blur-[100px]" />
+          
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6 pb-6 border-b border-white/10">
+            <div>
+              <h2 className="text-2xl font-black uppercase tracking-tight text-white flex items-center gap-3">
+                <span className="p-2 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-400 text-lg">📝</span>
+                Public Journal &amp; Notes
+              </h2>
+              <p className="text-slate-400 text-xs font-mono mt-1">Book thoughts, technical commentary, and public thoughts by James Yaeger.</p>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="text-xs font-mono px-3 py-1 rounded-full bg-slate-900 border border-white/10 text-sky-400 font-bold">
+                {posts.length} {posts.length === 1 ? 'Entry' : 'Entries'}
+              </span>
+            </div>
+          </div>
+
+          {/* Admin Composer */}
+          {isAdmin && (
+            <form onSubmit={handleCreatePost} className="mb-8 p-6 rounded-2xl bg-slate-950/70 border border-sky-500/30 space-y-4">
+              <h3 className="text-xs font-black uppercase tracking-wider text-sky-400 flex items-center gap-2">
+                <span>✨</span> Create New Public Entry
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="md:col-span-2">
+                  <label className="text-[10px] font-mono uppercase font-bold text-slate-400 block mb-1">Post Title (Optional)</label>
+                  <input
+                    type="text"
+                    value={postTitle}
+                    onChange={(e) => setPostTitle(e.target.value)}
+                    className="w-full bg-slate-900 border border-white/10 rounded-xl p-3 text-sm text-white focus:border-sky-400 outline-none"
+                    placeholder="e.g. Chapter 4 Reflection or Swarm Node Deployment"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-mono uppercase font-bold text-slate-400 block mb-1">Category / Tag</label>
+                  <select
+                    value={postCategory}
+                    onChange={(e) => setPostCategory(e.target.value)}
+                    className="w-full bg-slate-900 border border-white/10 rounded-xl p-3 text-sm text-white focus:border-sky-400 outline-none"
+                  >
+                    <option value="Book Notes">📚 Book Notes</option>
+                    <option value="Thoughts">💭 Thoughts</option>
+                    <option value="Startup Log">🚀 Startup Log</option>
+                    <option value="Ideas">💡 Ideas</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="text-[10px] font-mono uppercase font-bold text-slate-400 block mb-1">Entry Content</label>
+                <textarea
+                  rows={3}
+                  value={postContent}
+                  onChange={(e) => setPostContent(e.target.value)}
+                  className="w-full bg-slate-900 border border-white/10 rounded-xl p-3 text-sm text-white focus:border-sky-400 outline-none"
+                  placeholder="Write your public thought, book insight, or log entry here..."
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  className="px-6 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-black rounded-xl text-xs uppercase tracking-wider transition-all shadow-lg shadow-sky-500/20"
+                >
+                  Publish Entry
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Posts Feed */}
+          <div className="space-y-4 max-h-[500px] overflow-y-auto pr-2">
+            {posts.length === 0 ? (
+              <div className="text-center py-8 text-slate-500 font-mono text-xs">No public entries yet.</div>
+            ) : (
+              posts.map((post: any) => {
+                const catColors: any = {
+                  'Book Notes': 'border-purple-500/30 text-purple-400 bg-purple-500/10',
+                  'Thoughts': 'border-sky-500/30 text-sky-400 bg-sky-500/10',
+                  'Startup Log': 'border-emerald-500/30 text-emerald-400 bg-emerald-500/10',
+                  'Ideas': 'border-amber-500/30 text-amber-400 bg-amber-500/10'
+                };
+                const catClass = catColors[post.category] || 'border-slate-500/30 text-slate-400 bg-slate-500/10';
+                const formattedDate = new Date(post.timestamp).toLocaleDateString(undefined, {
+                  month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit'
+                });
+
+                return (
+                  <div key={post.id} className="p-5 rounded-2xl bg-slate-950/40 border border-white/5 hover:border-sky-500/30 transition-all group relative">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <div className="flex items-center gap-3">
+                        <span className={`text-[10px] font-mono px-2.5 py-0.5 rounded-full ${catClass} uppercase font-bold`}>
+                          {post.category}
+                        </span>
+                        {post.title && <h4 className="text-sm font-bold text-white tracking-tight">{post.title}</h4>}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="text-[10px] font-mono text-slate-500">{formattedDate}</span>
+                        {isAdmin && (
+                          <button
+                            onClick={() => handleDeletePost(post.id)}
+                            className="text-xs text-slate-500 hover:text-rose-400 transition-colors p-1"
+                            title="Delete Entry"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-slate-300 text-xs leading-relaxed font-sans whitespace-pre-wrap">{post.content}</p>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Categorized Infrastructure Matrix */}
+        <div className="space-y-12 mb-20">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-2xl font-black uppercase tracking-tight text-white flex items-center gap-3">
+              <span>⚡</span> Categorized Node Matrix
+            </h2>
+            <span className="text-xs font-mono text-slate-400">26 Active / Unstarted Nodes</span>
+          </div>
+
+          {CATEGORIES.map(cat => {
+            const categoryProjects = activeProjects.filter((p: any) => (CATEGORY_MAP[p.id] || "Public") === cat.id);
+            if (categoryProjects.length === 0) return null;
+
+            return (
+              <div key={cat.id} className="space-y-4">
+                <div className="flex items-center gap-3">
+                  <span className={`px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider ${cat.badgeClass}`}>
+                    {cat.title}
+                  </span>
+                  <span className="text-xs text-slate-500 font-bold">({categoryProjects.length} nodes)</span>
+                  <div className="h-[1px] flex-grow bg-white/5" />
+                </div>
+
+                {/* Mobile Responsive Grid: grid-cols-1 sm:grid-cols-2 md:grid-cols-1 */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-1 gap-4">
+                  {categoryProjects.map((app: any, index: number) => {
+                    const isEditing = isAdmin && editedProjects.length > 0;
+                    const projectEdits = isEditing ? editedProjects.find(p => p.id === app.id) : null;
+                    const currentProgress = projectEdits ? projectEdits.value : (app.value || 0);
+                    const currentHours = projectEdits ? projectEdits.hours : (app.hours || 0);
+                    const currentLoc = projectEdits ? projectEdits.loc : (app.loc || 0);
+                    const currentSummary = projectEdits ? projectEdits.summary : (app.summary || "Active Infrastructure Node");
+                    const currentEarnings = projectEdits ? projectEdits.earnings : (app.earnings || 0);
+                    const isActive = currentProgress > 0 && currentProgress < 100;
+                    const rowColor = PIE_COLORS[index % PIE_COLORS.length];
+                    const url = PROJECT_DOMAINS[app.id] || "#";
+                    const isClickable = url && url !== "#";
+
+                    // Health Indicator logic
+                    let healthDot = 'bg-emerald-400 shadow-[0_0_8px_rgba(74,222,128,0.5)]';
+                    let healthLabel = 'LIVE';
+                    let healthTextColor = 'text-emerald-400';
+
+                    if (app.is_online === false) {
+                      healthDot = 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.5)]';
+                      healthLabel = `DOWN (${app.status_code || 'Err'})`;
+                      healthTextColor = 'text-rose-400';
+                    } else if (isActive) {
+                      healthDot = 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.5)]';
+                      healthLabel = 'ACTIVE';
+                      healthTextColor = 'text-sky-400';
+                    }
+
+                    return (
+                      <div 
+                        key={app.id} 
+                        onClick={() => {
+                          if (isClickable) window.open(url, '_blank');
+                        }}
+                        className={`group relative glass-panel rounded-2xl p-5 transition-all duration-300 ${isClickable ? 'cursor-pointer hover:-translate-y-1 hover:border-sky-400/40 hover:shadow-[0_12px_30px_rgba(56,189,248,0.15)]' : ''}`}
+                        style={{ borderLeft: `3px solid ${rowColor}` }}
+                      >
+                         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                            
+                            {/* Name, LOC & Summary */}
+                            <div className="flex-1 min-w-[240px] space-y-1">
+                               <div className="flex items-center gap-3 flex-wrap">
+                                  <div className="w-2 h-2 rounded-full" style={{ backgroundColor: rowColor }} />
+                                  <a 
+                                    href={url} 
+                                    target="_blank" 
+                                    rel="noopener noreferrer" 
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="text-sm font-black uppercase tracking-wider text-white hover:text-sky-400 transition-colors flex items-center gap-1.5 font-mono"
+                                  >
+                                    {app.name}
+                                    {isClickable && (
+                                      <svg className="w-3 h-3 opacity-40 group-hover:opacity-100 transition-opacity text-sky-400" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
+                                      </svg>
+                                    )}
+                                  </a>
+         
+                                   {/* Health Indicator */}
+                                   <div className="flex items-center gap-1.5">
+                                     <div className={`w-1.5 h-1.5 rounded-full ${healthDot}`} />
+                                     <span className={`text-[8px] font-black uppercase tracking-widest ${healthTextColor}`}>
+                                       {healthLabel}
+                                     </span>
+                                   </div>
+                                   
+                                   <span className="text-[8px] bg-white/5 border border-white/10 text-white/40 px-1.5 py-0.5 rounded font-black uppercase tracking-widest">
+                                     {cat.id}
+                                   </span>
+                                </div>
+                                
+                                {isAdmin && projectEdits ? (
+                                  <input 
+                                    type="text"
+                                    value={currentSummary}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={(e) => handleFieldChange(app.id, 'summary', e.target.value)}
+                                    className="bg-black border border-white/20 text-white focus:border-sky-400 focus:outline-none rounded py-0.5 px-2 font-mono text-[10px] w-full mt-1"
+                                    placeholder="Enter summary..."
+                                  />
+                                ) : (
+                                  <p className="text-[10px] text-white/40 truncate max-w-md mt-1 font-mono">{currentSummary}</p>
+                                )}
+                             </div>
+         
+                             {/* Telemetry Bar & Inputs */}
+                             <div className="flex-[2] flex flex-col sm:flex-row items-center gap-6">
+                                <div className="w-full sm:flex-1 h-1.5 bg-white/5 relative overflow-hidden rounded-full">
+                                   <motion.div 
+                                     initial={{ width: 0 }}
+                                     animate={{ width: `${currentProgress}%` }}
+                                     transition={{ duration: 0.5, ease: "easeOut" }}
+                                     className="absolute h-full rounded-full"
+                                     style={{ backgroundColor: rowColor }}
+                                   />
+                                </div>
+                                
+                                <div className="flex gap-6 min-w-[200px] justify-between sm:justify-end tabular-nums font-mono w-full sm:w-auto">
+                                   <div className="text-right">
+                                      <p 
+                                        className={`text-[8px] uppercase font-black mb-0.5 ${isAdmin ? 'text-sky-400 cursor-ew-resize select-none' : 'text-slate-600'}`}
+                                        onMouseDown={(e) => { e.stopPropagation(); isAdmin && handleDrag(e, app.id, 'value', currentProgress); }}
+                                      >
+                                        Progress{isAdmin ? " ↔" : ""}
+                                      </p>
+                                      {isAdmin && projectEdits ? (
+                                        <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+                                          <input 
+                                            type="number"
+                                            min="0"
+                                            max="100"
+                                            value={currentProgress}
+                                            onChange={(e) => handleFieldChange(app.id, 'value', Math.min(100, Math.max(0, parseInt(e.target.value) || 0)))}
+                                            className="bg-black border border-white/20 text-sky-400 focus:outline-none rounded py-0.5 px-1 font-mono text-xs w-12 text-right font-black"
+                                          />
+                                          <span className="text-[9px] text-slate-500 font-bold">%</span>
+                                        </div>
+                                      ) : (
+                                        <p className="text-xs font-black">{currentProgress}%</p>
+                                      )}
+                                   </div>
+                                   <div className="text-right tabular-nums">
+                                      <p 
+                                        className={`text-[8px] uppercase font-black mb-0.5 ${isAdmin ? 'text-sky-400 cursor-ew-resize select-none' : 'text-slate-600'}`}
+                                        onMouseDown={(e) => { e.stopPropagation(); isAdmin && handleDrag(e, app.id, 'loc', currentLoc); }}
+                                      >
+                                        LOC{isAdmin ? " ↔" : ""}
+                                      </p>
+                                      {isAdmin && projectEdits ? (
+                                        <input 
+                                          type="number"
+                                          value={currentLoc}
+                                          onClick={(e) => e.stopPropagation()}
+                                          onChange={(e) => handleFieldChange(app.id, 'loc', parseInt(e.target.value) || 0)}
+                                          className="bg-black border border-white/20 text-sky-400 focus:outline-none rounded py-0.5 px-1 font-mono text-xs w-20 text-right font-black"
+                                        />
+                                      ) : (
+                                        <p className="text-xs font-black">{(currentLoc).toLocaleString()}</p>
+                                      )}
+                                   </div>
+                                   <div className="text-right">
+                                      <p 
+                                        className={`text-[8px] uppercase font-black mb-0.5 ${isAdmin ? 'text-sky-400 cursor-ew-resize select-none' : 'text-slate-600'}`}
+                                        onMouseDown={(e) => { e.stopPropagation(); isAdmin && handleDrag(e, app.id, 'hours', currentHours); }}
+                                      >
+                                        Hours{isAdmin ? " ↔" : ""}
+                                      </p>
+                                      {isAdmin && projectEdits ? (
+                                        <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+                                          <input 
+                                            type="number"
+                                            step="any"
+                                            value={currentHours}
+                                            onChange={(e) => handleFieldChange(app.id, 'hours', parseFloat(e.target.value) || 0)}
+                                            className="bg-black border border-white/20 text-sky-400 focus:outline-none rounded py-0.5 px-1 font-mono text-xs w-12 text-right font-black"
+                                          />
+                                          <span className="text-[9px] text-slate-500 font-bold">h</span>
+                                        </div>
+                                      ) : (
+                                        <p className="text-xs font-black">{Number(currentHours).toFixed(1)}h</p>
+                                      )}
+                                   </div>
+
+                                   {/* Gated Revenue column in App.tsx */}
+                                   <div className="text-right">
+                                      <p className="text-[8px] uppercase font-black text-slate-600 mb-0.5">Earnings</p>
+                                      <p className={`text-xs font-black ${isAdmin ? 'text-emerald-400' : 'text-slate-500'}`}>
+                                        {isAdmin ? `$${Number(currentEarnings).toFixed(2)}` : '$••••••'}
+                                      </p>
+                                   </div>
+                                </div>
+                             </div>
+         
+                          </div>
+                       </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* System Snapshot Footer */}
+        {data.system && (
+          <div className="mt-20 p-10 glass-panel rounded-3xl flex flex-col md:flex-row justify-between items-center gap-8">
+            <div>
+              <h2 className="text-4xl font-black tracking-tighter text-sky-400">INFRA</h2>
+              <p className="text-[10px] text-slate-500 uppercase font-bold tracking-[0.5em] mt-1">System Telemetry Snapshot</p>
+            </div>
+            
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-8 text-center w-full md:w-auto">
+               <div>
+                  <p className="text-[10px] text-slate-500 uppercase font-black mb-1">Total Assets</p>
+                  <p className="text-2xl font-black">{activeProjects.length}</p>
+               </div>
+               <div>
+                  <p className="text-[10px] text-slate-500 uppercase font-black mb-1">Total LOC</p>
+                  <p className="text-2xl font-black">{(data.system.loc || 0).toLocaleString()}</p>
+               </div>
+               <div>
+                  <p className="text-[10px] text-slate-500 uppercase font-black mb-1">Total Effort</p>
+                  <p className="text-2xl font-black">{Number(data.system.hours || 0).toFixed(1)}h</p>
+               </div>
+               <div>
+                  <p className="text-[10px] text-slate-500 uppercase font-black mb-1">Avg Health</p>
+                  <p className="text-2xl font-black text-sky-400">{data.system.progress || 0}%</p>
+               </div>
+            </div>
+          </div>
+        )}
+
+        <footer className="mt-12 text-center pb-24 h-24">
+        </footer>
+
+      </div>
+
+      {/* Floating Save Actions Bar for Admin Override Mode */}
+      <AnimatePresence>
+        {isAdmin && (
+          <motion.div 
+            initial={{ y: 100, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: 100, opacity: 0 }}
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-[#0c0c0c]/95 backdrop-blur-md border border-sky-400/30 px-6 py-4 rounded-2xl flex flex-col sm:flex-row items-center gap-4 sm:gap-8 shadow-2xl shadow-sky-500/20 z-50 min-w-[320px] max-w-[90%] sm:max-w-none font-mono"
+          >
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-sky-400 animate-ping" />
+              <span className="text-xs font-black text-sky-400 tracking-wider">ADMIN OVERRIDES ACTIVE</span>
+            </div>
+            
+            <div className="flex gap-3">
+              <button 
+                onClick={handleCancel}
+                disabled={saving}
+                className="px-3.5 py-1.5 border border-white/10 hover:border-white/20 hover:bg-white/5 text-white/60 hover:text-white rounded-xl text-[10px] font-bold tracking-wider transition-all disabled:opacity-50"
+              >
+                CANCEL
+              </button>
+              <button 
+                onClick={handleSave}
+                disabled={saving}
+                className="px-4 py-1.5 bg-sky-500 hover:bg-sky-400 disabled:bg-sky-500/50 text-bg font-black rounded-xl text-[10px] tracking-wider transition-all shadow-md shadow-sky-500/30 active:scale-95 flex items-center gap-2"
+              >
+                {saving ? (
+                  <>
+                    <span className="w-2.5 h-2.5 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+                    SAVING...
+                  </>
+                ) : (
+                  "SAVE BASELINES"
+                )}
+              </button>
+              <button 
+                onClick={handleSignOut}
+                disabled={saving}
+                className="px-3.5 py-1.5 border border-rose-500/20 hover:border-rose-500/40 hover:bg-rose-500/10 text-rose-400 rounded-xl text-[10px] font-bold tracking-wider transition-all"
+              >
+                SIGN OUT
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Floating Password Modal Overlay */}
+      <AnimatePresence>
+        {showPasswordModal && (
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center z-50 p-4">
+            <motion.div 
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="glass-panel p-8 rounded-3xl max-w-sm w-full font-mono relative overflow-hidden"
+            >
+              <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-sky-400 via-indigo-500 to-purple-500" />
+              
+              <div className="flex justify-between items-center mb-6">
+                <h3 className="text-sm font-black uppercase tracking-wider text-sky-400">Security Credentials</h3>
+                <button 
+                  onClick={() => { setShowPasswordModal(false); setPasswordError(""); setPasswordInput(""); }}
+                  className="text-white/40 hover:text-white text-xs font-bold font-mono transition-colors"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <form onSubmit={handlePasswordSubmit} className="space-y-4">
+                <div>
+                  <label className="block text-[9px] text-slate-400 uppercase font-black tracking-widest mb-1.5">Enter Admin Password</label>
+                  <input 
+                    type="password"
+                    autoFocus
+                    value={passwordInput}
+                    onChange={(e) => { setPasswordInput(e.target.value); setPasswordError(""); }}
+                    className="w-full bg-slate-950 border border-white/10 focus:border-sky-400 focus:outline-none rounded-xl px-3.5 py-2.5 text-white font-mono text-xs focus:ring-1 focus:ring-sky-400 tracking-widest"
+                    placeholder="••••••••"
+                  />
+                  {passwordError && (
+                    <p className="text-[10px] text-rose-500 font-bold uppercase tracking-wider mt-1">{passwordError}</p>
+                  )}
+                </div>
+
+                <div className="flex gap-3 justify-end pt-2">
+                  <button 
+                    type="button"
+                    onClick={() => { setShowPasswordModal(false); setPasswordError(""); setPasswordInput(""); }}
+                    className="px-3.5 py-2 border border-white/10 hover:border-white/20 text-white/60 hover:text-white rounded-xl text-[10px] font-bold font-mono transition-colors"
+                  >
+                    CANCEL
+                  </button>
+                  <button 
+                    type="submit"
+                    className="px-4 py-2 bg-sky-500 hover:bg-sky-400 text-bg font-black rounded-xl text-[10px] font-mono transition-all shadow-md shadow-sky-500/30 active:scale-95"
+                  >
+                    AUTHENTICATE
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+    </div>
+  );
+}

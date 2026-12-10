@@ -1,0 +1,169 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-primary: #06b6d4;
+  --color-surface: #0a0a0a;
+  --color-success: #10b981;
+}
+
+:root {
+  --background: #020202;
+  --foreground: #ffffff;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+/* =========================================
+   SwarmConnect Logo Glow Animation
+   ========================================= */
+@keyframes subtle-glow {
+  0%, 100% {
+    filter: drop-shadow(0 0 12px rgba(0, 229, 255, 0.5)) drop-shadow(0 0 20px rgba(124, 58, 237, 0.4));
+    transform: scale(1);
+  }
+  50% {
+    filter: drop-shadow(0 0 20px rgba(0, 229, 255, 0.7)) drop-shadow(0 0 30px rgba(124, 58, 237, 0.6));
+    transform: scale(1.02);
+  }
+}
+
+.swarmconnect-glow {
+  animation: subtle-glow 4s ease-in-out infinite;
+}
+
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-10px); }
+}
+
+.animate-float {
+  animation: float 6s ease-in-out infinite;
+}
+
+
+/* =========================================
+   Input Exit Animations
+   ========================================= */
+.snap-out {
+    transform: scale(0);
+    opacity: 0;
+    color: #00f3ff;
+}
+.fade-out {
+    transform: translateY(-10px) scale(0.9);
+    opacity: 0;
+    color: #bc13fe;
+}
+
+/* =========================================
+   ANIMATION 1: Quantum Snap
+   ========================================= */
+.snap-in {
+    opacity: 0;
+    display: inline-block;
+    animation: quantumSnap 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+}
+@keyframes quantumSnap {
+    0% { transform: scale(1.5) translateX(-20px); opacity: 0; letter-spacing: -5px; color: #bc13fe; }
+    50% { opacity: 1; color: #00f3ff; text-shadow: 0 0 10px #00f3ff; }
+    100% { transform: scale(1) translateX(0); opacity: 1; letter-spacing: normal; color: inherit; }
+}
+
+/* =========================================
+   ANIMATION 2: Quantum Scatter
+   ========================================= */
+.flying-word {
+    position: absolute;
+    font-size: 1.1rem;
+    font-weight: 600;
+    color: #00e5ff;
+    text-shadow: 0 0 15px #00e5ff;
+    pointer-events: none;
+    z-index: 100;
+    opacity: 0;
+}
+.scatter-move {
+    animation: quantumMove 0.6s cubic-bezier(0.68, -0.55, 0.26, 1.55) forwards;
+}
+@keyframes quantumMove {
+    0% { opacity: 0; transform: translate(0, 0) scale(0); filter: brightness(5) blur(10px); }
+    30% { opacity: 1; transform: translate(0, 0) scale(1.5); filter: brightness(3) blur(0); }
+    50% { opacity: 1; transform: translate(var(--dx), var(--dy)) scale(0.5); filter: brightness(5) blur(10px); }
+    80% { opacity: 1; transform: translate(var(--dx), var(--dy)) scale(1.2); filter: brightness(2) blur(0); }
+    100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(1); filter: brightness(1) blur(0); }
+}
+.scatter-final {
+    opacity: 0;
+    display: inline-block;
+    animation: revealFinal 0.4s ease forwards;
+}
+@keyframes revealFinal {
+    0% { opacity: 0; transform: scale(0.8); filter: blur(5px); color: #00e5ff; }
+    100% { opacity: 1; transform: scale(1); filter: blur(0); color: inherit; }
+}
+
+/* =========================================
+   ANIMATION 3: Neon Sweep
+   ========================================= */
+@keyframes neonSweepIn {
+    0% { transform: translateX(-50px); opacity: 0; color: #bc13fe; filter: drop-shadow(0 0 15px #bc13fe); }
+    70% { transform: translateX(5px); opacity: 1; color: #bc13fe; filter: drop-shadow(0 0 15px #bc13fe); }
+    100% { transform: translateX(0); opacity: 1; color: inherit; filter: drop-shadow(0 0 0px); }
+}
+.neon-in {
+    display: inline-block;
+    animation: neonSweepIn 0.8s cubic-bezier(0.2, 1, 0.3, 1) forwards;
+    opacity: 0;
+}
+
+/* =========================================
+   ANIMATION 4: Swarm Fluid Flow
+   ========================================= */
+@keyframes fluidFlowIn {
+    0% { transform: translateY(20px) scale(0.9); opacity: 0; color: #00e5ff; filter: blur(10px); }
+    50% { transform: translateY(-5px) scale(1.05); opacity: 1; color: #00e5ff; filter: blur(5px); }
+    100% { transform: translateY(0) scale(1); opacity: 1; color: inherit; filter: blur(0); }
+}
+.fluid-in {
+    display: inline-block;
+    animation: fluidFlowIn 1s cubic-bezier(0.23, 1, 0.32, 1) forwards;
+    opacity: 0;
+}
+
+/* =========================================
+   ANIMATION 5: Holographic Depth
+   ========================================= */
+@keyframes holographicFlipIn {
+    0% { transform: perspective(1000px) rotateX(90deg) translateY(20px); opacity: 0; color: #00e5ff; filter: drop-shadow(0 0 15px #00e5ff); }
+    50% { transform: perspective(1000px) rotateX(45deg) translateY(-10px); opacity: 1; color: #00e5ff; filter: drop-shadow(0 0 15px #00e5ff); }
+    100% { transform: perspective(1000px) rotateX(0deg) translateY(0); opacity: 1; color: inherit; filter: drop-shadow(0 0 0px); }
+}
+.holo-in {
+    display: inline-block;
+    animation: holographicFlipIn 0.8s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+    opacity: 0;
+}
+
+/* =========================================
+   3D Receding Perspective Grid Plane
+   ========================================= */
+@keyframes grid-travel {
+  0% { background-position: 0 0; }
+  100% { background-position: 0 40px; }
+}
+
+.perspective-grid-plane {
+  background-image: 
+    linear-gradient(rgba(255, 255, 255, 0.02) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
+  background-size: 40px 40px;
+  transform: perspective(500px) rotateX(60deg);
+  animation: grid-travel 14s linear infinite;
+}
+
+

@@ -1,0 +1,43 @@
+"use client";
+
+import React from 'react';
+
+interface CategoryHUDProps {
+  onSelect: (category: string) => void;
+  onSearch: () => void;
+  currentCategory?: string;
+}
+
+export default function CategoryHUD({ onSelect, onSearch, currentCategory }: CategoryHUDProps) {
+  const commonCategories = ["Trending", "Step", "Flashing", "Blowjob", "Anal", "POV", "Amateur"];
+
+  return (
+    <div className="flex items-center gap-2 p-1.5 bg-black/40 backdrop-blur-xl border border-white/5 rounded-full pointer-events-auto">
+      <button 
+        onClick={onSearch}
+        className="w-8 h-8 flex items-center justify-center rounded-full bg-white/5 hover:bg-white/10 text-white/40 hover:text-white transition-all mr-2"
+        title="Custom Search"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-3 h-3">
+          <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+        </svg>
+      </button>
+
+      <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-w-[200px] md:max-w-md">
+        {commonCategories.map(cat => (
+          <button
+            key={cat}
+            onClick={() => onSelect(cat)}
+            className={`px-3 py-1 rounded-full text-[8px] tracking-[0.2em] uppercase transition-all whitespace-nowrap ${
+              currentCategory === cat 
+                ? "bg-emerald-500 text-black font-bold shadow-[0_0_10px_rgba(16,185,129,0.4)]" 
+                : "bg-white/5 text-white/30 hover:text-white/60"
+            }`}
+          >
+            {cat}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}

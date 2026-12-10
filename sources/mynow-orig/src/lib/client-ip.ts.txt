@@ -1,0 +1,87 @@
+/**
+ * Resolve the client address used as the primary rate-limit key.
+ *
+ * `x-forwarded-for` and `x-real-ip` are attacker-controlled unless the request
+ * arrived through a proxy we operate, so they are only consulted when
+ * MYNOW_TRUST_PROXY is enabled. With MYNOW_PROXY_HOPS=N the address is read N
+ * entries from the right of the X-Forwarded-For chain. That entry was appended
+ * by our outermost trusted proxy and cannot be chosen by the client, unlike the
+ * left-most value an attacker can prepend.
+ */
+export interface IpRequestLike {
+  headers: { get(name: string): string | null };
+  ip?: string | null;
+  socket?: { remoteAddress?: string | null } | null;
+}
+
+/** Shared key for requests whose peer address is unavailable (safe default). */
+export const UNKNOWN_CLIENT_IP = "unknown";
+
+/** Default hop count when the proxy is trusted but MYNOW_PROXY_HOPS is unset. */
+const DEFAULT_PROXY_HOPS = 1;
+
+export function trustProxyEnabled(): boolean {
+  const value = process.env.MYNOW_TRUST_PROXY?.trim().toLowerCase();
+  return value === "1" || value === "true" || value === "yes";
+}
+
+/**
+ * Number of trusted proxies between the client and this process.
+ *
+ * 0 explicitly trusts the whole chain (left-most value), which is only safe
+ * when there is exactly one hop and it always overwrites the header.
+ */
+export function proxyHopCount(): number {
+  const raw = process.env.MYNOW_PROXY_HOPS?.trim();
+  if (!raw) return DEFAULT_PROXY_HOPS;
+  const hops = Number(raw);
+  return Number.isInteger(hops) && hops >= 0 ? hops : DEFAULT_PROXY_HOPS;
+}
+
+function normalizeIp(value: string | null | undefined): string | null {
+  if (!value) return null;
+  let ip = value.trim();
+  if (!ip) return null;
+  // "[2001:db8::1]" -> "2001:db8::1"
+  if (ip.startsWith("[") && ip.endsWith("]")) {
+    ip = ip.slice(1, -1);
+  }
+  // "::ffff:203.0.113.7" -> "203.0.113.7"
+  if (/^::ffff:\d{1,3}(\.\d{1,3}){3}$/i.test(ip)) {
+    ip = ip.slice("::ffff:".length);
+  }
+  return ip.toLowerCase();
+}
+
+function peerAddress(req: IpRequestLike): string {
+  return (
+    normalizeIp(req.ip) ??
+    normalizeIp(req.socket?.remoteAddress) ??
+    UNKNOWN_CLIENT_IP
+  );
+}
+
+export function resolveClientIp(req: IpRequestLike): string {
+  const peer = peerAddress(req);
+
+  // Untrusted peer: proxy headers are client-controlled and must be ignored.
+  if (!trustProxyEnabled()) return peer;
+
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const chain = forwarded
+      .split(",")
+      .map(normalizeIp)
+      .filter((entry): entry is string => entry !== null);
+
+    const hops = proxyHopCount();
+    if (chain.length > 0) {
+      if (hops === 0) return chain[0];
+      // A chain shorter than the configured hop count did not pass through the
+      // expected proxies; do not trust the values it does contain.
+      if (chain.length >= hops) return chain[chain.length - hops];
+    }
+  }
+
+  return normalizeIp(req.headers.get("x-real-ip")) ?? peer;
+}

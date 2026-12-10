@@ -1,0 +1,130 @@
+// src/agent/memory/SharedMemory.js
+/**
+ * Federated shared memory with role-based scoping.
+ * Agents only see memory relevant to their role, preventing context overload.
+ * Based on best practices from Manus AI and GenSpark.
+ */
+
+// Role-based namespace mappings
+const ROLE_NAMESPACES = {
+    'Frontend Developer': ['ui', 'components', 'styles', 'shared'],
+    'Backend Developer': ['api', 'database', 'auth', 'shared'],
+    'Full Stack Developer': ['ui', 'api', 'database', 'components', 'shared'],
+    'DevOps Engineer': ['deploy', 'infra', 'build', 'shared'],
+    'QA Engineer': ['bugs', 'tests', 'quality', 'shared'],
+    'Project Manager': ['planning', 'decisions', 'milestones', 'shared'],
+    'Dream Manager': ['dreams', 'ideas', 'shared'],
+    'Strategic Planner': ['strategy', 'planning', 'decisions', 'shared'],
+    'Researcher': ['research', 'docs', 'shared'],
+    'default': ['shared'], // Minimal access for unknown roles
+};
+
+export class SharedMemory {
+    constructor() {
+        this.store = new Map();
+    }
+
+    /**
+     * Set a value in memory with namespace
+     * @param {string} key - The key (can include namespace like "ui:componentList")
+     * @param {*} value - The value to store
+     * @param {string} namespace - Optional explicit namespace (defaults to 'shared')
+     */
+    set(key, value, namespace = 'shared') {
+        const fullKey = key.includes(':') ? key : `${namespace}:${key}`;
+        this.store.set(fullKey, { value, ts: Date.now(), namespace });
+    }
+
+    /**
+     * Get a value from memory (no role filtering for direct access)
+     */
+    get(key) {
+        // Try exact key first
+        let entry = this.store.get(key);
+        if (entry) return entry.value;
+
+        // Try with shared namespace
+        entry = this.store.get(`shared:${key}`);
+        return entry ? entry.value : undefined;
+    }
+
+    /**
+     * Get all values visible to a specific role
+     * @param {string} role - The agent's role
+     * @returns {object} - Key-value pairs visible to this role
+     */
+    getForRole(role) {
+        const allowedNamespaces = ROLE_NAMESPACES[role] || ROLE_NAMESPACES['default'];
+        const result = {};
+
+        for (const [fullKey, { value, namespace }] of this.store.entries()) {
+            if (allowedNamespaces.includes(namespace)) {
+                result[fullKey] = value;
+            }
+        }
+
+        return result;
+    }
+
+    /**
+     * Delete a key
+     */
+    delete(key) {
+        this.store.delete(key);
+    }
+
+    /**
+     * Retrieve entries from the last N minutes (optionally filtered by role)
+     */
+    recent(minutes = 5, role = null) {
+        const cutoff = Date.now() - minutes * 60 * 1000;
+        const allowedNamespaces = role
+            ? (ROLE_NAMESPACES[role] || ROLE_NAMESPACES['default'])
+            : null;
+
+        return Array.from(this.store.entries())
+            .filter(([, { ts, namespace }]) => {
+                const timeOk = ts >= cutoff;
+                const roleOk = !allowedNamespaces || allowedNamespaces.includes(namespace);
+                return timeOk && roleOk;
+            })
+            .map(([k, { value }]) => ({ key: k, value }));
+    }
+
+    /**
+     * Get all shared memories (for strategic planner and observability)
+     */
+    getAllShared() {
+        const result = {};
+        for (const [key, { value }] of this.store.entries()) {
+            result[key] = value;
+        }
+        return result;
+    }
+
+    /**
+     * Get all project context (compatibility with existing code)
+     */
+    getAllProjectContext() {
+        return this.getForRole('Strategic Planner');
+    }
+
+    /**
+     * Get available namespaces for a role
+     */
+    static getNamespacesForRole(role) {
+        return ROLE_NAMESPACES[role] || ROLE_NAMESPACES['default'];
+    }
+}
+
+// Singleton instance
+let sharedMemoryInstance = null;
+
+export function getSharedMemory() {
+    if (!sharedMemoryInstance) {
+        sharedMemoryInstance = new SharedMemory();
+    }
+    return sharedMemoryInstance;
+}
+
+export default SharedMemory;

@@ -1,0 +1,538 @@
+import { useState, type ReactNode } from 'react';
+import {
+  BeforeAfterSlider,
+  Button,
+  Card,
+  Chip,
+  CodeBlock,
+  CommandPalette,
+  DiffView,
+  EmptyState,
+  Icon,
+  Input,
+  Modal,
+  ProgressBar,
+  Select,
+  Sheet,
+  Skeleton,
+  Sparkline,
+  StatusPill,
+  Stepper,
+  Tabs,
+  TerminalView,
+  Textarea,
+  Toggle,
+  Tooltip,
+  icons,
+  tokens,
+  useToast,
+} from '@director/ui';
+import { useApp } from '../lib/store.js';
+
+const STATUS = [
+  { name: 'ok', value: tokens.color.ok, label: 'OK' },
+  { name: 'waiting', value: tokens.color.waiting, label: 'Waiting / needs you' },
+  { name: 'failed', value: tokens.color.failed, label: 'Failed / stalled' },
+  { name: 'running', value: tokens.color.running, label: 'Running' },
+] as const;
+
+const SECTIONS = [
+  ['tokens', 'Design tokens'],
+  ['button', 'Button'],
+  ['forms', 'Input, Textarea, Select, Toggle'],
+  ['status', 'Chip & StatusPill'],
+  ['card', 'Card'],
+  ['tabs', 'Tabs'],
+  ['stepper', 'Stepper'],
+  ['data', 'Sparkline & ProgressBar'],
+  ['toast', 'Toast'],
+  ['modal', 'Modal & Sheet'],
+  ['tooltip', 'Tooltip'],
+  ['palette', 'CommandPalette'],
+  ['code', 'CodeBlock & DiffView'],
+  ['terminal', 'TerminalView'],
+  ['slider', 'BeforeAfterSlider'],
+  ['empty', 'EmptyState & Skeleton'],
+] as const;
+
+function Section({
+  id,
+  title,
+  usage,
+  children,
+}: {
+  id: string;
+  title: string;
+  usage: string;
+  children: ReactNode;
+}): ReactNode {
+  return (
+    <section id={id} className="mt-6 scroll-mt-6 rounded-xl border border-border bg-surface p-6">
+      <h2 className="text-lg font-medium">{title}</h2>
+      <p className="mt-1 text-sm text-text-muted">{usage}</p>
+      <div className="mt-4 flex flex-wrap items-start gap-3">{children}</div>
+    </section>
+  );
+}
+
+function DemoCode({ code }: { code: string }): ReactNode {
+  return (
+    <div className="mt-4 w-full">
+      <CodeBlock code={code} language="tsx" />
+    </div>
+  );
+}
+
+const PHASE_STEPS = [
+  { id: 'discover', label: 'Discover' },
+  { id: 'plan', label: 'Plan' },
+  { id: 'build', label: 'Build' },
+  { id: 'verify', label: 'Verify' },
+  { id: 'integrate', label: 'Integrate' },
+  { id: 'review', label: 'Review' },
+];
+
+function ToastDemo(): ReactNode {
+  const { push } = useToast();
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button variant="secondary" onClick={() => push({ title: 'Cycle finished', description: 'Milestone merged to main.', tone: 'ok' })}>
+        Success toast
+      </Button>
+      <Button variant="secondary" onClick={() => push({ title: 'Build failed', description: 'Tests failed on the worker.', tone: 'failed' })}>
+        Failure toast
+      </Button>
+      <Button variant="secondary" onClick={() => push({ title: 'Waiting for approval', description: 'Director wants a human call.', tone: 'waiting' })}>
+        Waiting toast
+      </Button>
+    </div>
+  );
+}
+
+function ModalDemo(): ReactNode {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button variant="secondary" onClick={() => setModalOpen(true)}>Open modal</Button>
+      <Button variant="secondary" onClick={() => setSheetOpen(true)}>Open sheet</Button>
+      <Modal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title="Approve plan"
+        description="Director wants to start the next Big Bet."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setModalOpen(false)}>Veto</Button>
+            <Button onClick={() => setModalOpen(false)}>Approve</Button>
+          </>
+        }
+      >
+        <p className="text-sm text-text-muted">Rebuild the combat feel: heavier hits, screen shake, new sounds.</p>
+      </Modal>
+      <Sheet open={sheetOpen} onClose={() => setSheetOpen(false)} title="Milestone details">
+        <p className="text-sm text-text-muted">Build phase, worker opencode, model qwen3-coder.</p>
+      </Sheet>
+    </div>
+  );
+}
+
+function PaletteDemo(): ReactNode {
+  const { push } = useToast();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button variant="secondary" onClick={() => setOpen(true)}>Open palette</Button>
+      <CommandPalette
+        open={open}
+        onOpenChange={setOpen}
+        commands={[
+          { id: 'pause', title: 'Pause all runs', hint: 'Global', run: () => push({ title: 'Paused (demo)', tone: 'info' }) },
+          { id: 'harden', title: 'Directive: harden', hint: 'Queue a directive', run: () => push({ title: 'Harden queued (demo)', tone: 'info' }) },
+          { id: 'diff', title: 'Show last diff', hint: 'Review', run: () => push({ title: 'Last diff (demo)', tone: 'info' }) },
+        ]}
+      />
+    </div>
+  );
+}
+
+function StepperDemo(): ReactNode {
+  const [current, setCurrent] = useState(2);
+  return (
+    <div className="w-full">
+      <Stepper steps={PHASE_STEPS} currentIndex={current} />
+      <div className="mt-4 flex gap-2">
+        <Button variant="secondary" size="sm" disabled={current === 0} onClick={() => setCurrent((c) => Math.max(0, c - 1))}>
+          Previous phase
+        </Button>
+        <Button variant="secondary" size="sm" disabled={current === PHASE_STEPS.length - 1} onClick={() => setCurrent((c) => Math.min(PHASE_STEPS.length - 1, c + 1))}>
+          Next phase
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function TabsDemo(): ReactNode {
+  const [value, setValue] = useState('now');
+  return (
+    <Tabs
+      aria-label="Project sections demo"
+      value={value}
+      onChange={setValue}
+      tabs={[
+        { id: 'now', label: 'Now', panel: <p className="text-sm text-text-muted">Current phase, active milestones, live agent cards.</p> },
+        { id: 'roadmap', label: 'Roadmap', panel: <p className="text-sm text-text-muted">Big Bets as large cards, milestones as a checklist.</p> },
+        { id: 'history', label: 'History', panel: <p className="text-sm text-text-muted">Cycle timeline with before/after sliders.</p>, disabled: true },
+      ]}
+    />
+  );
+}
+
+export function Design(): ReactNode {
+  const { theme, toggleTheme } = useApp();
+  const [toggleOn, setToggleOn] = useState(true);
+  const [chipRemoved, setChipRemoved] = useState(false);
+
+  return (
+    <div className="mx-auto w-full max-w-5xl p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold">Design tokens</h1>
+          <p className="mt-1 text-sm text-text-muted">
+            Single source of truth: <span className="font-mono">packages/ui/src/tokens.ts</span>.
+            Every component below is built from these tokens.
+          </p>
+        </div>
+        <Button
+          variant="secondary"
+          onClick={toggleTheme}
+          aria-label={
+            theme === 'dark' ? 'Switch to light theme on this page' : 'Switch to dark theme on this page'
+          }
+        >
+          {theme === 'dark' ? '☀ Light theme' : '☾ Dark theme'}
+        </Button>
+      </div>
+
+      <nav aria-label="Design sections" className="mt-4 flex flex-wrap gap-2">
+        {SECTIONS.map(([id, label]) => (
+          <a key={id} href={`#${id}`} className="rounded-full border border-border px-3 py-1 text-xs text-text-muted transition-colors hover:text-text">
+            {label}
+          </a>
+        ))}
+      </nav>
+
+      <section id="tokens" className="mt-6 scroll-mt-6 rounded-xl border border-border bg-surface p-6">
+        <h2 className="text-lg font-medium">Colours</h2>
+        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {(
+            [
+              ['Background', tokens.color.bg],
+              ['Surface', tokens.color.surface],
+              ['Surface raised', tokens.color.surfaceRaised],
+              ['Accent', tokens.color.accent],
+              ['Accent hover', tokens.color.accentHover],
+              ['Text', tokens.color.text],
+              ['Text muted', tokens.color.textMuted],
+            ] as const
+          ).map(([name, value]) => (
+            <div key={name} className="rounded-lg border border-border p-3">
+              <div className="h-12 rounded-md border border-border" style={{ backgroundColor: value }} />
+              <p className="mt-2 text-sm font-medium">{name}</p>
+              <p className="font-mono text-xs text-text-muted">{value}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="mt-6 rounded-xl border border-border bg-surface p-6">
+        <h2 className="text-lg font-medium">Status</h2>
+        <div className="mt-4 flex flex-wrap gap-2">
+          {STATUS.map((status) => (
+            <span key={status.name} className="inline-flex items-center gap-2 rounded-full border border-border px-3 py-1 text-sm">
+              <span aria-hidden="true" className="inline-block h-2 w-2 rounded-full" style={{ backgroundColor: status.value }} />
+              {status.label}
+              <span className="font-mono text-xs text-text-muted">{status.value}</span>
+            </span>
+          ))}
+        </div>
+        <p className="mt-3 text-sm text-text-muted">Status is always icon + text, never colour alone (§19.6).</p>
+      </section>
+
+      <section className="mt-6 rounded-xl border border-border bg-surface p-6">
+        <h2 className="text-lg font-medium">Type scale</h2>
+        <div className="mt-4 space-y-3">
+          {(Object.entries(tokens.font.size) as [string, string][]).map(([name, size]) => (
+            <p key={name} style={{ fontSize: size }}>
+              {name} · {size} — Director is planning the next big change
+            </p>
+          ))}
+          <p className="font-mono text-sm">JetBrains Mono — sk-or-…a1b2 · dir-sess-abc123</p>
+        </div>
+      </section>
+
+      <section className="mt-6 rounded-xl border border-border bg-surface p-6">
+        <h2 className="text-lg font-medium">Shape &amp; space</h2>
+        <div className="mt-4 flex flex-wrap items-center gap-4">
+          <div className="border border-border bg-surface-raised px-4 py-2 text-sm" style={{ borderRadius: tokens.radius.card }}>
+            Card radius {tokens.radius.card}
+          </div>
+          <div className="border border-border bg-surface-raised px-4 py-2 text-sm" style={{ borderRadius: tokens.radius.input }}>
+            Input radius {tokens.radius.input}
+          </div>
+          <div className="border border-border bg-surface-raised px-4 py-2 text-sm" style={{ borderRadius: tokens.radius.pill }}>
+            Pill {tokens.radius.pill}
+          </div>
+          <p className="text-sm text-text-muted">
+            Card padding {tokens.spacing.cardPadding} · max content width {tokens.spacing.maxContentWidth} · 8px grid
+          </p>
+        </div>
+      </section>
+
+      <Section
+        id="button"
+        title="Button"
+        usage="Primary for the one action that matters, secondary for the rest, ghost for quiet actions, danger for destructive ones. Loading disables the button and announces itself; icon-only buttons always carry an aria-label."
+      >
+        <Button>Primary</Button>
+        <Button variant="secondary">Secondary</Button>
+        <Button variant="ghost">Ghost</Button>
+        <Button variant="danger">Danger</Button>
+        <Button disabled>Disabled</Button>
+        <Button loading>Loading</Button>
+        <Button icon={<Icon icon={icons.Plus} />}>With icon</Button>
+        <Button iconOnly icon={<Icon icon={icons.Plus} />} aria-label="Add project">Add project</Button>
+        <Button size="sm">Small</Button>
+        <Button size="lg">Large</Button>
+        <DemoCode code={`<Button variant="primary" onClick={start}>Start run</Button>\n<Button variant="danger" loading={deleting}>Delete</Button>`} />
+      </Section>
+
+      <Section
+        id="forms"
+        title="Input, Textarea, Select, Toggle"
+        usage="Every field has a visible label. Errors set aria-invalid and are announced via role=alert. Textarea auto-grows up to 8 rows. Select is a native <select> (D-012) so keyboard and mobile behaviour come free."
+      >
+        <div className="grid w-full gap-4 sm:grid-cols-2">
+          <Input label="Project name" placeholder="cozy-farm-game" hint="Shown in the rail and the top bar." />
+          <Input label="API key" defaultValue="sk-or-abc" error="That key failed its test — check it and try again." />
+          <Input label="Disabled" defaultValue="cannot edit" disabled />
+          <Input label="Search" icon={<Icon icon={icons.Search} />} placeholder="Search models…" />
+          <Textarea label="Directive" defaultValue="Improve the combat feel." hint="Plain text — Director classifies it." />
+          <Textarea label="Notes" defaultValue="" error="Notes cannot be empty." />
+          <Select
+            label="Approval mode"
+            options={[
+              { value: 'auto', label: 'Auto — Director decides everything' },
+              { value: 'plan', label: 'Plan approval' },
+              { value: 'merge', label: 'Merge approval' },
+            ]}
+            defaultValue="plan"
+            hint="Changeable any time from Settings."
+          />
+          <Select
+            label="Model"
+            options={[
+              { value: 'qwen', label: 'qwen3-coder' },
+              { value: 'deepseek', label: 'deepseek-v4' },
+            ]}
+            error="No model selected."
+          />
+          <Toggle checked={toggleOn} onCheckedChange={setToggleOn} label="Advanced mode" description="Shows Router and Logs in the rail." />
+          <Toggle checked={false} onCheckedChange={() => undefined} label="Notifications" description="Disabled until a channel is configured." disabled />
+        </div>
+        <DemoCode code={`<Input label="API key" error={error} hint="Paste any key" />\n<Textarea label="Directive" autoGrow />\n<Toggle checked={advanced} onCheckedChange={setAdvanced} label="Advanced mode" />`} />
+      </Section>
+
+      <Section
+        id="status"
+        title="Chip & StatusPill"
+        usage="Status is always icon + text, never colour alone. Chips are for tags and filters; StatusPill is for run/session states."
+      >
+        <StatusPill status="ok" />
+        <StatusPill status="waiting" />
+        <StatusPill status="failed" />
+        <StatusPill status="running" />
+        <StatusPill status="running" label="Running · Cycle 12 · Build" />
+        <Chip tone="neutral">qwen3-coder</Chip>
+        <Chip tone="accent">Big Bet</Chip>
+        <Chip tone="ok">Merged</Chip>
+        {!chipRemoved && (
+          <Chip onRemove={() => setChipRemoved(true)} removeLabel="Remove tag deepseek">deepseek</Chip>
+        )}
+        <DemoCode code={`<StatusPill status="running" label="Running · Cycle 12 · Build" />\n<Chip tone="accent" onRemove={remove}>deepseek</Chip>`} />
+      </Section>
+
+      <Section
+        id="card"
+        title="Card"
+        usage="The basic surface: 12px radius, 24px padding, hairline border. Title + description + optional actions in the header."
+      >
+        <Card title="Farm game" description="Directive: improve · Cycle 12" actions={<Button size="sm" variant="secondary">Open</Button>} className="w-full max-w-md">
+          <p className="text-sm text-text-muted">Latest merged change: heavier combat, screen shake, new hit sounds.</p>
+        </Card>
+        <DemoCode code={`<Card title="Farm game" description="Cycle 12" actions={<Button>Open</Button>}>\n  …\n</Card>`} />
+      </Section>
+
+      <Section
+        id="tabs"
+        title="Tabs"
+        usage="Arrow keys move between tabs (Home/End jump), Enter/Space is not needed — selection follows focus. Disabled tabs are skipped."
+      >
+        <div className="w-full">
+          <TabsDemo />
+        </div>
+        <DemoCode code={`<Tabs aria-label="Project sections" value={tab} onChange={setTab}\n  tabs={[{ id: 'now', label: 'Now', panel: <Now /> }]} />`} />
+      </Section>
+
+      <Section
+        id="stepper"
+        title="Stepper"
+        usage="The cycle phases (Discover → Review). The current step carries aria-current=step; completed steps show a check. The progress line animates forward."
+      >
+        <StepperDemo />
+        <Stepper steps={[{ id: 'a', label: 'Discover', status: 'done' }, { id: 'b', label: 'Plan', status: 'failed' }, { id: 'c', label: 'Build' }]} currentIndex={2} />
+        <DemoCode code={`<Stepper steps={PHASE_STEPS} currentIndex={currentPhase} />`} />
+      </Section>
+
+      <Section
+        id="data"
+        title="Sparkline & ProgressBar"
+        usage="Sparklines are role=img with a text summary (low/high/latest). Progress bars are role=progressbar with values; no value means indeterminate."
+      >
+        <div className="flex w-full flex-col gap-4">
+          <div className="flex items-center gap-4">
+            <Sparkline data={[12, 18, 15, 30, 28, 44, 40]} label="Tokens per second" tone="running" />
+            <Sparkline data={[4, 5, 5, 7, 6, 8, 9]} label="Impact score trend" tone="ok" />
+            <Sparkline data={[]} label="No data yet" />
+            <span className="text-sm text-text-muted">Impact trend, last 7 cycles</span>
+          </div>
+          <ProgressBar value={62} label="Context window" tone="running" showValue />
+          <ProgressBar value={100} label="Build" tone="ok" showValue />
+          <ProgressBar value={0} label="Not started" showValue />
+          <ProgressBar label="Verifying…" />
+        </div>
+        <DemoCode code={`<Sparkline data={tokensPerSecond} label="Tokens per second" tone="running" />\n<ProgressBar value={62} label="Context window" showValue />`} />
+      </Section>
+
+      <Section
+        id="toast"
+        title="Toast"
+        usage="Push via useToast() inside ToastProvider (mounted at the app root). Failures use role=alert; the rest use role=status. Hover pauses auto-dismiss; every toast has a labelled dismiss button."
+      >
+        <ToastDemo />
+        <DemoCode code={`const { push } = useToast();\npush({ title: 'Cycle finished', tone: 'ok' });`} />
+      </Section>
+
+      <Section
+        id="modal"
+        title="Modal & Sheet"
+        usage="role=dialog, aria-modal, focus trapped while open, Escape and overlay click close, focus returns to the trigger. Sheet is the same dialog docked to the side."
+      >
+        <ModalDemo />
+        <DemoCode code={`<Modal open={open} onClose={close} title="Approve plan" footer={<Button>Approve</Button>}>\n  …\n</Modal>\n<Sheet open={open} onClose={close} title="Details">…</Sheet>`} />
+      </Section>
+
+      <Section
+        id="tooltip"
+        title="Tooltip"
+        usage="Shows on hover and on focus, hides on blur and Escape. Never the only place essential information lives."
+      >
+        <Tooltip content="Electric violet accent">
+          <Button variant="secondary">Hover or focus me</Button>
+        </Tooltip>
+        <Tooltip content="Bottom placement" placement="bottom">
+          <Button variant="ghost">Bottom tooltip</Button>
+        </Tooltip>
+        <DemoCode code={`<Tooltip content="Electric violet accent">\n  <Button variant="secondary">Hover me</Button>\n</Tooltip>`} />
+      </Section>
+
+      <Section
+        id="palette"
+        title="CommandPalette"
+        usage="⌘K / Ctrl-K anywhere in the app. Arrow keys move, Enter runs, Esc closes. Only commands that can actually run are listed."
+      >
+        <PaletteDemo />
+        <p className="text-sm text-text-muted">Press ⌘K / Ctrl-K to open the real palette, or use the demo button.</p>
+        <DemoCode code={`<CommandPalette open={open} onOpenChange={setOpen}\n  commands={[{ id: 'pause', title: 'Pause all runs', run: pause }]} />`} />
+      </Section>
+
+      <Section
+        id="code"
+        title="CodeBlock & DiffView"
+        usage="CodeBlock copies to the clipboard and announces 'Copied'. DiffView renders the +/- sign on every line plus a hidden 'added'/'removed' word, so colour is never the only signal."
+      >
+        <div className="grid w-full gap-4">
+          <CodeBlock code={'director say "make the combat feel heavier"'} language="bash" />
+          <CodeBlock code={'const speed = 2;\nconst shake = 0.4;'} language="ts" showLineNumbers />
+          <DiffView
+            fileName="src/combat.ts"
+            diff={'--- a/src/combat.ts\n+++ b/src/combat.ts\n@@ -1,3 +1,3 @@\n-const speed = 1;\n+const speed = 2;\n const shake = 0.4;'}
+          />
+        </div>
+        <DemoCode code={`<CodeBlock code={brief} language="ts" showLineNumbers />\n<DiffView fileName="src/combat.ts" diff={diff} />`} />
+      </Section>
+
+      <Section
+        id="terminal"
+        title="TerminalView"
+        usage="role=log with aria-live=polite. Error lines are prefixed with 'stderr:' for screen readers. Auto-scroll sticks to the bottom only while the user is already there."
+      >
+        <div className="w-full">
+          <TerminalView
+            title="worker · opencode · qwen3-coder"
+            lines={[
+              { text: 'pnpm build', kind: 'cmd' },
+              { text: '✓ built in 1.2s', kind: 'out' },
+              { text: 'pnpm test', kind: 'cmd' },
+              { text: '12 passed, 0 failed', kind: 'out' },
+              { text: 'warning: flaky test retried once', kind: 'err' },
+            ]}
+          />
+        </div>
+        <DemoCode code={`<TerminalView title="worker" lines={[{ text: 'pnpm build', kind: 'cmd' }]} />`} />
+      </Section>
+
+      <Section
+        id="slider"
+        title="BeforeAfterSlider"
+        usage="The divider is a native range input: arrow keys move 1%, PageUp/PageDown 10%. Labels are always visible chips, never hover-only."
+      >
+        <div className="w-full max-w-lg">
+          <BeforeAfterSlider
+            before={<div className="flex h-full items-center justify-center bg-[#3a3a44] text-sm text-white">Before — flat combat</div>}
+            after={<div className="flex h-full items-center justify-center bg-accent text-sm text-white">After — heavier hits, screen shake</div>}
+            beforeLabel="Before"
+            afterLabel="After"
+            initialPosition={50}
+          />
+        </div>
+        <DemoCode code={`<BeforeAfterSlider before={<img src={before} />} after={<img src={after} />}\n  beforeLabel="Before" afterLabel="After" />`} />
+      </Section>
+
+      <Section
+        id="empty"
+        title="EmptyState & Skeleton"
+        usage="Every empty state has one obvious next action. Skeletons are aria-hidden; the loading container carries aria-busy and a label."
+      >
+        <div className="grid w-full gap-4 sm:grid-cols-2">
+          <EmptyState
+            title="No projects yet"
+            description="Add a project to start your first run."
+            actionLabel="Add project"
+            onAction={() => undefined}
+          />
+          <div role="status" aria-busy="true" aria-label="Loading projects" className="rounded-xl border border-border p-6">
+            <Skeleton variant="text" lines={3} />
+            <Skeleton variant="rect" height={48} className="mt-4" />
+            <div className="mt-4 flex gap-2">
+              <Skeleton variant="circle" width={32} height={32} />
+              <Skeleton variant="circle" width={32} height={32} />
+            </div>
+          </div>
+        </div>
+        <DemoCode code={`<EmptyState title="No projects yet" actionLabel="Add project" onAction={add} />\n<div role="status" aria-busy="true" aria-label="Loading projects"><Skeleton variant="text" lines={3} /></div>`} />
+      </Section>
+    </div>
+  );
+}

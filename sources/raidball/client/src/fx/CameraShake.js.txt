@@ -1,0 +1,89 @@
+import * as THREE from 'three';
+
+/**
+ * Camera Shake Engine for STRIKE LORDS: FACTION WARS (FX-005)
+ * Trauma-decay camera screen shake triggered on high-velocity wall bounces and explosions.
+ */
+
+export class CameraShake {
+    /**
+     * @param {THREE.PerspectiveCamera} camera 
+     */
+    constructor(camera) {
+        this.camera = camera;
+        this.trauma = 0.0;
+        this.decayRate = 1.4; // trauma decay per second
+        this.maxPositionOffset = 0.6; // max position displacement
+        this.maxAngleOffset = 0.08;   // max angle displacement in radians
+
+        this.time = 0;
+        this.offset = new THREE.Vector3();
+        this.rotationOffset = new THREE.Euler();
+        
+        // Base camera orientation cache
+        this.basePosition = camera.position.clone();
+        this.baseRotation = camera.rotation.clone();
+    }
+
+    /**
+     * Add trauma directly (0.0 to 1.0).
+     * @param {number} amount 
+     */
+    addTrauma(amount) {
+        this.trauma = Math.min(1.0, this.trauma + amount);
+    }
+
+    /**
+     * Trigger impact shake scaled by velocity magnitude.
+     * @param {number} velocityMagnitude 
+     * @param {number} [threshold=5.0] 
+     */
+    triggerImpact(velocityMagnitude, threshold = 5.0) {
+        if (velocityMagnitude > threshold) {
+            const traumaAmount = Math.min(1.0, (velocityMagnitude - threshold) / 20.0 + 0.2);
+            this.addTrauma(traumaAmount);
+        }
+    }
+
+    /**
+     * Simple deterministic pseudo-random noise generator [-1.0, 1.0].
+     * @param {number} seed 
+     * @returns {number}
+     */
+    noise(seed) {
+        return Math.sin(seed * 12.9898 + 78.233) * 2.0 - 1.0;
+    }
+
+    /**
+     * Update camera position and rotation shake.
+     * @param {number} dt 
+     */
+    update(dt) {
+        if (this.trauma <= 0) return;
+
+        this.time += dt * 30.0;
+        const shake = Math.pow(this.trauma, 2); // Quadratic trauma for non-linear decay curve
+
+        // Translational Jitter
+        const offsetX = this.noise(this.time) * this.maxPositionOffset * shake;
+        const offsetY = this.noise(this.time + 10.0) * this.maxPositionOffset * shake;
+        const offsetZ = this.noise(this.time + 20.0) * this.maxPositionOffset * shake;
+
+        this.offset.set(offsetX, offsetY, offsetZ);
+
+        // Apply position jitter relative to current camera position
+        this.camera.position.add(this.offset);
+
+        // Rotational Jitter
+        const roll = this.noise(this.time + 30.0) * this.maxAngleOffset * shake;
+        const pitch = this.noise(this.time + 40.0) * this.maxAngleOffset * shake;
+        const yaw = this.noise(this.time + 50.0) * this.maxAngleOffset * shake;
+
+        this.camera.rotation.x += pitch;
+        this.camera.rotation.y += yaw;
+        this.camera.rotation.z += roll;
+
+        // Decay trauma over time
+        this.trauma = Math.max(0.0, this.trauma - this.decayRate * dt);
+    }
+}

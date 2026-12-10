@@ -1,0 +1,266 @@
+# EVERGROVE — Master Architecture & Systems Specification (v3 Merged Master)
+
+> **Document Status**: Canonical Reference & Primary Working Contract for designing and building **EVERGROVE**.  
+> **Precedence Rule**: Where v3 and v2 disagree, v3 wins. Cross-system decisions adhere to: *P0 Core Experience > P1 Depth & Charm > P2 Expansion & Wonder*.
+
+---
+
+## 0. Document Purpose, Vision & Priority Tiers
+
+### 0.1 Core Fantasy
+*You arrive in an untouched world. It is quiet, ancient, colorful, and alive. You gather what you need. You choose a place that speaks to you. You build. You plant. You decorate. You return. Over time, the world becomes yours — not because you conquered it, but because you lived in it.*
+
+### 0.2 Priority Tiers
+- **P0 — Core Experience**: Beautiful world, player movement, gathering, inventory, crafting, building, farming, saving, stable performance.
+- **P1 — Depth and Charm**: Wildlife, weather, seasons, exploration, decoration, animals, audio, cozy feedback, Coziness scoring.
+- **P2 — Expansion and Wonder**: Gentle automation, collections and Naturalist's Lodge, rare events/festivals, Restoration Sites, gentle terraforming, modding, multiplayer readiness.
+
+### 0.3 Anti-Goals (Strict Guardrails)
+- **NO** constant hunger, thirst, or starvation pressure.
+- **NO** base raiding, destructive enemy sieges, or structural destruction by hostile mobs.
+- **NO** harsh death loops or corpse runs (see *Tuckered Out* in §9).
+- **NO** mandatory intrusive tutorial popups or locked initial doors.
+- **NO** dark/grim tones, paywalls, or live-service grind mechanics.
+
+---
+
+## 1. Onboarding & The First 30 Minutes
+
+### 1.1 Spawn Contract
+The procedural generator must place the player in a meadow or forest edge with:
+- A flat 40 m × 40 m clearing.
+- At least 3 oaks within 40 m.
+- A flint outcrop within 60 m.
+- A stream or pond within 300 m.
+- A distant ridge or forest line in view.
+- The **Hearth Circle** (Restoration Site 1: mossy standing stones around a dormant hearthstone) at the exact spawn point.
+
+### 1.2 Opening Timeline (0:00 – 30:00)
+- **0:00**: Spawn inside Hearth Circle at 15:00 golden hour. Slow camera push-in with warm solo-guitar motif.
+- **0:30**: Satchel beside hearthstone contains: flint axe, flint pickaxe, hoe, battered watering can, 8 carrot seeds, 8 lettuce seeds, 2 torches.
+- **1:00**: Lone oak 25 m away catches a light shaft; prompt reads `Chop Oak`.
+- **3:00**: First log pickup pulses Crafting hotkey once with a single toast: *Planks, stakes, campfire*.
+- **4:00**: Dusk arrives (18:00 in 20-min day). Campfire placed within 12 m of hearthstone makes stones glow and fireflies gather.
+- **6:00**: Building Hammer (3 planks + 1 rope) unlocks upon crafting planks.
+- **10:00**: First foundation placed with clear green ghost preview.
+- **20:00**: Roofed cabin shell standing; bedroll crafted from fiber.
+- **25:00–30:00**: Sleep in finished cabin, watch first sunrise from your doorway.
+
+### 1.3 20-Hour Progression Pacing
+| Hours | Tier | Key Milestone |
+| :--- | :--- | :--- |
+| **0 – 0.5** | Tier 1 | Campfire, flint tools, 4×6 m cabin shell |
+| **0.5 – 1.5** | Tier 1 → 2 | Finished cabin with door/windows, bed, workbench, first garden |
+| **1.5 – 4** | Tier 2 | Copper expedition, first harvest and cooked meal, fences, copper tools |
+| **4 – 8** | Tier 3 | Furnace & forge, iron tools, stone house upgrade, loom, first animal pen |
+| **8 – 14** | Tier 3 → 4 | Steel, water mill, irrigation, greenhouse, second Restoration Site, cartography |
+| **14 – 20+** | Tier 4 → 5 | Crystal Mountains, Everdium, gentle automation, village-scale projects, finale |
+
+---
+
+## 2. Starter Economy & The 10-Minute Cabin
+
+### 2.1 Gathering Numbers
+- **Cadence:** Fixed 0.9 s per swing across all tiers. Tool tier raises damage, never swing speed.
+- **Tool Damage by Tier:** 18 (T1 Flint) / 29 (T2 Copper) / 41 (T3 Iron) / 54 (T4 Steel) / 72 (T5 Everdium).
+- **Oak HP:** 100 HP (T1 fells in 6 hits ~5s; T2 in 4 hits).
+- **No Carry Weight:** Slot count limit only. Dropped items auto-merge within 1.5 m.
+
+### 2.2 Starter Cabin Bill of Materials (Verified Testable)
+*Footprint: 4 m × 6 m (2 × 3 modules), gabled plank roof, 10 perimeter wall segments.*
+- Wood foundation (doubles as floor): 6 × 6 = **36 planks**
+- Solid wall: 7 × 4 = **28 planks**
+- Shuttered window wall: 2 × 5 = **10 planks**
+- Door frame: 1 × 4 = **4 planks**
+- Door: 1 × 6 = **6 planks (+ 2 rope)**
+- Roof panel (30°): 6 × 5 = **30 planks**
+- Ridge cap: 3 × 3 = **9 planks**
+- Gable end: 2 × 4 = **8 planks**
+- **TOTAL:** **131 planks + 2 rope** (= 33 logs [4 planks/log] + 4 fiber for rope = 4–5 oaks).
+- **The 10-Minute Rule**: Total assembly time from satchel to roof is 8–9 minutes. Any intermediate material must be obtainable in ≤10 minutes of focused play at tier.
+
+---
+
+## 3. Player Controller & Camera Physics
+
+| Parameter | Value | Details |
+| :--- | :--- | :--- |
+| **Capsule** | Radius 0.35 m, Height 1.8 m | Crouched: 1.1 m |
+| **Walk / Sprint / Crouch** | 3.5 / 6.5 / 1.8 m/s | 5° FOV kick on sprint; head bob off by default |
+| **Swim / Dive** | 2.5 / 1.8 m/s | No drowning; max dive depth 6 m |
+| **Jump** | 1.1 m apex | 0.12 s coyote time, 0.12 s input buffer |
+| **Auto Step-up & Vault** | Step 0.5 m, Vault up to 1.4 m | 0.6 s duration, requires 0.3 m overhead clearance |
+| **Slopes** | Walk ≤ 50° | Gentle controlled slide above 55° |
+| **Stamina** | 100 max | Sprint costs 10/s, regens 20/s after 1 s delay; empty = walk speed only |
+| **Reach** | Interact 3.0 m, Tool 2.4 m | Build: 8 m grid / 14 m free placement |
+| **Third-Person Camera** | Default 4.0 m (scroll 2–8 m) | 0.5 m shoulder offset, pitch -60° to +70°, FOV 70° |
+| **Camera Collision** | Sphere cast r = 0.25 m | 0.1 s pull-in smoothing, character mesh fades under 0.8 m |
+| **First-Person** | Toggle `V` | Visible tool animations, zero clipped geometry |
+
+---
+
+## 4. Terrain Editing & Cave Systems (Hybrid Model)
+
+- **D1. Canonical Heightfield:** Surface chunks are 64 m × 64 m (65 × 65 vertex grid at LOD0, 0–320 m range).
+- **D2. Terrain Deltas:** Per-chunk `int8` grid stores height offsets in 5 cm units (±6.35 m capacity). Player edits clamped to ±3 m from generated height. Seams sync in same frame across boundaries.
+- **D3. Ponds & Foundations:** Digging below water table (1.5 m in wetlands/coasts, 4 m elsewhere) dynamically fills with water and attracts ducks. Placing foundations flattens terrain with a 2 m smooth feather.
+- **D4. 3D Caves:** Generated via 2 m cell signed distance fields (surface nets). Entrances punch a 1-bit hole mask into the heightfield, sealed with a procedural mesh collar. Density: 1 entrance / 1.5 km².
+- **D5. Modular Kit Fallback:** Tunnel, chamber, junction, sinkhole, root-vault pieces stitched deterministically if SDF surface nets exceed frame budgets.
+
+---
+
+## 5. Water Systems & Log Drives
+
+- **Sea Level:** Fixed at $y = 48\text{ m}$.
+- **Rivers & Splines:** Continuous downhill splines with width, depth, and per-vertex flow vectors (0.5–2.0 m/s). Swimmers drift at 50% flow rate.
+- **Waterfalls:** Auto-generated wherever rivers drop > 4 m (mist particles, audio emitter audible at 150 m, sunlight rainbows).
+- **Log Drives:** Felled logs and planks float and drift downstream (capped at 20 floating entities). Cut upstream, gather at your dock.
+- **Winter Freezing:** Winter freezes shores, slows river current by 50%, and transforms cold biome lakes into walkable ice.
+
+---
+
+## 6. Building Mechanics, Support Graph & Coziness
+
+### 6.1 Data-Driven Sockets
+Every piece declares sockets (`bottom`, `top`, `left`, `right`, `sub_decor`) with local positions, orientations, and acceptable mating types.
+- **Snap Priority:** (1) Matching socket within 0.6 m and 25° of aim ray; (2) surface alignment in free mode; (3) terrain contact.
+
+### 6.2 Support Graph & "Precarious" State
+- Grounded foundations have support distance 0. Each attached wall/floor adds +1; horizontal cantilevers add +2 per module.
+- Pieces beyond distance 6 cannot be placed.
+- If support is severed, dependent pieces enter **Precarious State**: they glow soft amber, **never collapse**, and reject new attachments until support is restored or pieces are salvaged (75% material refund).
+
+### 6.3 Room Detection & Roles
+- Incremental 2D flood fill of 2.0 m × 2.5 m cells (cap 400 cells/room). Closed doors/windows seal; open gaps do not.
+- **Inferred Roles:** Bedroom (bed), Kitchen (cooking station), Workshop (benches), Library (3+ bookcases), Greenhouse (glass roof + crops), Barn (animals), Gallery (curator desk + 3+ displays).
+
+### 6.4 Coziness Score (0–100)
+- **Factors:** Rugs (8 pts ea, cap 16), Warm lights (6 pts ea, cap 18), Fireplace (10 pts), Furniture categories (4 pts ea, cap 20), Plants/flowers (3 pts ea, cap 12), Wall art (3 pts ea, cap 12), Scenic view window (10 pts), Rain on roof while lit (5 pts).
+- **Tiers:** Humble (0–24), Homey (25–49), Snug (50–74), Cozy (75–100).
+- **Buff:** Sleeping in Snug room grants *Well-Rested* (+15% gather speed for 1 in-game day). Cozy unlocks Hearthside journal entries and warm orchestral music variations.
+
+---
+
+## 7. Collections & Naturalist's Lodge
+
+- **Categories:** Shells (24), Pressed Flowers (40), Feathers (12), Fossils (20), Relics (30, 5 sets of 6), Butterflies (16), Spore Prints (24), Crystals/Gems (16), Photo Journal (60).
+- **Display Furniture:** Display cases, shadow boxes, bug terrariums, curator desks, aquariums.
+- **Progression:** Every 25% unlocks decorative blueprints or dyes. 100% completion unlocks an interactive showpiece (e.g. Relic Orrery). Collections grant zero combat power, only beauty and prestige.
+
+---
+
+## 8. Lore, Restoration Sites & The Bloom
+
+### 8.1 Lore Bible & Tone
+- *The Wardens* tended the Grove, planted the colossal *Everroot*, and scattered glowing hearthstones before disappearing.
+- No villains, no combat bosses, no cutscenes. Ruins feel like a peaceful held breath.
+- **Three-Object Rule:** Every ruin tells a micro-story with at least 3 arranged props (e.g., child's carved horse by cold hearth, set table with one chair pulled back).
+
+### 8.2 The 12 Restoration Sites
+Rebuilding a site within 80% blueprint tolerance triggers **The Bloom** across 150 m (flower surge, rare spring resource, new wildlife, regional music motif).
+1. **Hearth Circle** (Sunflower Meadows) — Relight starting hearthstone.
+2. **Wardens' Mill** (Greenwood) — Rebuild waterwheel and grain chute.
+3. **Observatory Stair** (Crystal Mountains) — Vista spiral staircase.
+4. **Glasshouse** (Blossom Hills) — Glazed Victorian conservatory.
+5. **Seasons Shrine** (Pine Highlands) — Four seasonal stone pillars.
+6. **Lantern Bridge** (Willow Wetlands) — River arch bridge with hanging lanterns.
+7. **Beacon Light** (Coastal Shores) — Coastal lighthouse tower with beacon lamp.
+8. **Orchard Terraces** (Autumn Valley) — Terraced retaining walls + 6 fruit trees.
+9. **Spore Library** (Mushroom Hollow) — Mushroom bookcases and glowcap lanterns.
+10. **Tidal Steps** (Mist Archipelago) — Stepping stone piers between islets.
+11. **Drowned Gate** (Sunken Grove) — Raised stone archway above water.
+12. **Heartwood Dais** (Deep Forest) — Finale: Ring of 12 lanterns around the great tree.
+
+- **The Waking Arc:** Global world progression through Bloom stages: *Quiet (0) → Stirring (1–3) → Waking (4–7) → Blooming (8–11) → Everbloom (12)* (spawns night auroras and floating wisps).
+
+---
+
+## 9. Food, Comfort & The "Tuckered Out" Rule
+
+- **Zero Starvation:** Food is purely positive buffs (max 2 active simultaneously, cap +30% total boost).
+- **Meals:** Carrot Soup (+15% stamina regen), Hearty Stew (+25 max stamina), Berry Tart (+8% sprint speed), Roast Corn (+10% gather speed), Honey Tea (+20% double-harvest chance), Mushroom Skewer (+10% mining speed), Pumpkin Pie (+10% chopping speed), Baker's Loaf (+25% pickup radius).
+- **Tuckered Out:** If health hits 0 (from > 8 m fall or Wild mode boars/wolves), the screen softens to black and the player wakes up in their bed or nearest hearthstone with a groggy stretch. **Zero items lost. Zero corpse runs.**
+
+---
+
+## 10. Gentle Automation (Tiers 4–5)
+
+- **Power Currency:** *Motion* (Mechanical torque). Waterwheel: 20 power; Windmill: 5–25 power (altitude/wind dependent); Hand crank: 2 power.
+- **Consumers:** Mill (10), Sawmill (15), Lift (8), Sprinkler (2), Auto-feeder (3), Lamp array (1).
+- **Kinetic Transmission:** Placeable wooden axles, gearboxes, gravity chutes, and hoppers. Everything visibly spins and creaks. Ticks at 2 Hz in active chunks; runs on timestamp catch-up when away.
+
+---
+
+## 11. Biome Content & Color Script Bible
+
+| Biome | Foliage / Fog / Sun Tint | Signature Flora | Signature Fauna | Soundscape Motif |
+| :--- | :--- | :--- | :--- | :--- |
+| **Greenwood Forest** | `#2E6F3E` / `#A9CBB5` / `#FFE9B8` | Giant oaks, ferns, foxglove | Deer, fox, owl, squirrel | Canopy wind, low cello drone |
+| **Sunflower Meadows** | `#8DB63C` / `#E6E2B0` / `#FFF0C0` | Sunflowers, clover, poppies | Rabbit, bees, butterflies | Cicadas, fingerpicked guitar |
+| **Pine Highlands** | `#2C5E54` / `#B5CCD2` / `#F2F0E6` | Tall pines, juniper, heather | Fox, hawk, wild goat | Needle-hiss wind, hawk cry |
+| **Crystal Mountains** | `#6F8FA0` / `#C9DCEB` / `#E3EEFF` | Crystal clusters, edelweiss | Wild goat, eagle | Thin alpine wind, crystal drone |
+| **Willow Wetlands** | `#6B8A5A` / `#B9C4A8` / `#F0E7C5` | Weeping willows, cattails, lotus | Frog, heron, dragonfly, duck | Frog chorus, water drops |
+| **Coastal Shores** | `#7FB27E` / `#D8E6EA` / `#FFF4D6` | Dune grass, driftwood | Crab, gull, otter, seals | Ocean surf, distant buoy bells |
+| **Autumn Valley** | `#D2742B` / `#E8CBA4` / `#FFD59A` | Sugar maples, bracket fungi | Deer, squirrel, geese | Crisp leaf rustle, warm cello |
+| **Deep Forest** | `#1F4A33` / `#8FA89B` / `#D8E8C8` | Ancient hardwoods, glow moss | Owl, moth, wandering wisps | Deep forest hush, wood creaks |
+| **Blossom Hills** | `#F1A7C0` / `#F3DCE3` / `#FFE4EA` | Cherry & plum blossoms | Songbirds, bees | Wind chimes, bamboo flute |
+| **Mushroom Hollow** | `#5B4B8A` / `#B4A7D1` / `#E2D4FF` | Bioluminescent caps, spore motes | Frogs, moon moths | Glass harmonica, bubbling spring |
+| **Mist Archipelago** | `#5E8F8A` / `#CED9DC` / `#EAF2F4` | Kelp, sea thrift, cliff grass | Seabirds, seals, fish | Lapping waves, wind through rocks |
+| **Sunken Grove** | `#3F7F6B` / `#A3C2B8` / `#E6F0D0` | Half-drowned oaks, hanging vines | Koi, heron, frog | Deep water drips, lush echo |
+
+---
+
+## 12. Festivals & Ambient Magic
+
+- **Seasonal Festivals (Day 14 of Season):**
+  - *Bloomtide (Spring)*: Blossom garlands, flower crowns.
+  - *Sunfeast (Summer)*: Long tables, picnic sets, firefly swarms.
+  - *Lanternfall (Autumn)*: Floating paper lanterns on rivers.
+  - *Frostlight (Winter)*: Winter lights waking in bare tree canopies.
+- **Ambient Magic:** Wardens' Wisps (lead towards undiscovered ruins), Post-rain rainbows (sun elevation < 35°), Shooting stars (1-in-6 chance of rare seed), High-latitude auroras, Greenwood fairy rings (dusk rare herbs), Blossom petal storms.
+
+---
+
+## 13. Audio & Music Architecture
+
+- **Instrumentation:** Fingerpicked acoustic guitar, felt piano, cello, wooden flute, hand pan, music box, soft brushed percussion. Zero synthetic elements (except glass harmonica in Mushroom Hollow).
+- **Structure:** 2–4 minute melodic pieces separated by 3–8 minutes of complete natural silence.
+- **Adaptive Mix:** Music sits at -12 dBFS relative; ducks 6 dB under heavy axe chops and building impacts.
+
+---
+
+## 14. Technical Architecture, Determinism & Pipeline
+
+- **Target Stack:** TypeScript, Three.js (WebGL2 primary, WebGPU flag), Rapier3D (WASM physics), bitECS (hot entity loops), Vite, Vitest, Playwright.
+- **Threads & Tick Rates:**
+  - *Main Thread:* Render, input, UI, player controller.
+  - *Worker Pool (Cores - 2):* Chunk heightfield generation, SDF cave meshing, save compression.
+  - *Fixed 20 Hz Simulation:* Crops, animals, automation, room status. Render loop interpolates.
+- **RNG Determinism:** PCG32 / xxHash integer streams. No `Math.random()`. Quantized trigonometry lookups. Golden CRC32 hash tests run on seeds `1`, `42`, `0xDEADBEEF`.
+- **Procedural Asset Pipeline:** Parametric tree and rock generators sharing a single 512×512 palette atlas + vertex AO. Vertex shader wind sway.
+
+---
+
+## 15. Difficulty Presets & Hardware Targets
+
+| Mode | Material Cost | Gather Speed | Hostile Wildlife | Regrowth | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Creative** | Free | Instant | None | Fast | Fly mode, full catalog, no damage |
+| **Peaceful** | ×0.5 | ×1.25 | None | Normal | Zero failure state, tranquil |
+| **Cozy (Default)** | ×1.0 | ×1.0 | None (ambient only) | Normal | The intended creative wilderness experience |
+| **Wild** | ×1.0 | ×0.85 | Wolves & boar (warnings first) | Slower | Optional wilderness tension |
+
+---
+
+## 16. Definition of Done (v1 Release Checklist)
+
+- [ ] **Cabin Bot**: Completes the 131-plank Starter Cabin in under 10 simulated minutes.
+- [ ] **Onboarding**: Plays first 30 minutes without mandatory popups; first sunrise is reachable.
+- [ ] **Ponds**: Player can dig a pond with the shovel that fills with water and attracts ducks.
+- [ ] **Restoration**: At least one Restoration Site can be rebuilt to trigger The Bloom.
+- [ ] **Coziness**: Furnished room displays Coziness score; Snug room grants *Well-Rested*.
+- [ ] **Collections**: At least one collection completed and displayed in a Gallery.
+- [ ] **Log Drives**: Felled logs float downriver to a player dock.
+- [ ] **Biome Readability**: Every biome is instantly distinguishable in a HUD-free screenshot.
+- [ ] **Zero Penalty**: Waking up after *Tuckered Out* loses zero inventory.
+- [ ] **Automation**: One waterwheel visibly drives one grain mill.

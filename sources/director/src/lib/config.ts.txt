@@ -1,0 +1,50 @@
+/**
+ * Global API, Auth and WebSocket base configuration.
+ * When hosted on GitHub Pages or external domain, points to the VPS backend.
+ */
+const DEFAULT_PROD_API = 'https://147-224-158-118.sslip.io';
+const DEFAULT_PROD_WS = 'wss://147-224-158-118.sslip.io/ws';
+const AUTH_STORAGE_KEY = 'director_auth_token';
+const DEFAULT_PASSWORD = 'yaeger';
+
+export function getAuthToken(): string {
+  if (typeof window === 'undefined') return DEFAULT_PASSWORD;
+  const stored = localStorage.getItem(AUTH_STORAGE_KEY);
+  if (stored) return stored;
+  // Default to yaeger if not set
+  localStorage.setItem(AUTH_STORAGE_KEY, DEFAULT_PASSWORD);
+  return DEFAULT_PASSWORD;
+}
+
+export function setAuthToken(token: string): void {
+  if (typeof window !== 'undefined') {
+    localStorage.setItem(AUTH_STORAGE_KEY, token);
+  }
+}
+
+export function getApiBase(): string {
+  if (typeof window === 'undefined') return '';
+  const override = localStorage.getItem('director_api_url') || (window as unknown as { __DIRECTOR_API__?: string }).__DIRECTOR_API__;
+  if (override) return override.replace(/\/+$/, '');
+  // If hosted on GitHub Pages
+  if (window.location.hostname.endsWith('github.io')) {
+    return DEFAULT_PROD_API;
+  }
+  // Local development or same-host deployment
+  return '';
+}
+
+export function getWsUrl(): string {
+  if (typeof window === 'undefined') return '';
+  const token = encodeURIComponent(getAuthToken());
+  const override = localStorage.getItem('director_ws_url') || (window as unknown as { __DIRECTOR_WS__?: string }).__DIRECTOR_WS__;
+  if (override) {
+    const sep = override.includes('?') ? '&' : '?';
+    return `${override}${sep}token=${token}`;
+  }
+  if (window.location.hostname.endsWith('github.io')) {
+    return `${DEFAULT_PROD_WS}?token=${token}`;
+  }
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws?token=${token}`;
+}

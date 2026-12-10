@@ -1,0 +1,524 @@
+import { useEffect, useState } from 'react';
+import { useGameStore } from './store/useGameStore';
+import type { GameStore } from './store/useGameStore';
+import HostLogic from './components/HostLogic';
+import PlayerLogic from './components/PlayerLogic';
+import { SoundProvider } from './context/SoundContext';
+import { motion, AnimatePresence } from 'framer-motion';
+
+import { useSound } from './context/SoundContext';
+import { HostModal } from './components/HostModal';
+import { NarratorHUD } from './components/NarratorHUD';
+import { CelebrationOverlay } from './components/CelebrationOverlay';
+import { GAME_CATALOG } from './data/gameCatalog';
+import { SoloGamesHub } from './components/SoloGamesHub';
+import { PersonaProvider } from './context/PersonaContext';
+import LoadingScreen from './components/LoadingScreen';
+import { RoomViewer } from './components/RoomViewer';
+import { Admin } from './components/Admin';
+
+const GAME_DESCRIPTIONS: Record<string, string> = {
+  ACRONYM_MAYHEM: 'Invent what a mystery acronym means, vote the funniest.',
+  FACT_OR_CAP: 'Finish a bizarre fact, fool the room, reveal the truth.',
+  PITCH_PANIC: 'Slogan + doodle a ridiculous product, vote the best pitch.',
+  LIE_WEAVER: 'Build a story together — bust the secret Chaos Weaver.',
+  CAPTION_CLASH: 'Caption an absurd scene, funniest take wins.',
+  QUIP_OFF: 'Answer a prompt, face off head-to-head, room votes.',
+  FIB_FINDER: 'Write a fake answer, then spot the real one.',
+  DOODLE_DASH: 'One draws, everyone races to guess it first.',
+  MAJORITY_RULES: 'Pick A or B — score for matching the crowd.',
+  FAM_AWARDS: '"Most likely to…" — vote a player, crown the winner.',
+};
+
+const GAME_TAGS = ['Brainy', 'Creative', 'Fast', 'Social'];
+
+type ArcadeSubGame = {
+  id: string;
+  title: string;
+  description: string;
+  type: 'Multiplayer' | 'Solo / Co-Op' | 'Solo';
+  players: string;
+  icon: string;
+  path: string;
+  accent: string;
+  tag: string;
+  badge?: string;
+};
+
+const ARCADE_GAMES: ArcadeSubGame[] = [
+  {
+    id: 'dweebs',
+    title: 'DWEEBS: Knockout Brawl',
+    description: '3D physics stadium brawler with ragdoll squashes, wacky weapons, and live multiplayer knockout matches.',
+    type: 'Multiplayer',
+    players: '1 - 8 Players',
+    icon: '🥊',
+    path: 'games/dweebs/index.html',
+    accent: 'from-amber-500/20 to-yellow-500/10 border-amber-400/40 hover:border-amber-400 text-amber-300',
+    tag: '3D Arena Physics',
+    badge: 'LIVE MATCHES'
+  },
+  {
+    id: 'bro-vs-bro',
+    title: 'Bro vs Bro: Neon Grid',
+    description: 'Fast-paced 3D tactical space grid. Deploy energy force fields, fire heavy plasma, and climb the leaderboard.',
+    type: 'Multiplayer',
+    players: '1 - 10 Players',
+    icon: '⚔️',
+    path: 'games/bro-vs-bro.html',
+    accent: 'from-pink-500/20 to-purple-500/10 border-pink-400/40 hover:border-pink-400 text-pink-300',
+    tag: '3D Shooter',
+    badge: 'ACTIVE PVP'
+  },
+  {
+    id: 'stickshot',
+    title: 'StickShot',
+    description: 'Jump the gaps, dash through ink, and complete missions with live 2-player online co-op matchmaking.',
+    type: 'Solo / Co-Op',
+    players: '1 - 2 Players',
+    icon: '🔫',
+    path: 'games/stickshot/index.html',
+    accent: 'from-red-500/20 to-rose-500/10 border-red-400/40 hover:border-red-400 text-red-300',
+    tag: 'Co-Op Platformer',
+    badge: 'LIVE CO-OP'
+  },
+  {
+    id: 'star-rider',
+    title: 'Star-Rider',
+    description: 'Neon survival arena shooter. Collect XP, upgrade energy weapons, and dodge escalating bullet waves.',
+    type: 'Solo',
+    players: '1 Player',
+    icon: '⭐',
+    path: 'games/star-rider/index.html',
+    accent: 'from-cyan-500/20 to-blue-500/10 border-cyan-400/40 hover:border-cyan-400 text-cyan-300',
+    tag: 'Bullet Hell Survival'
+  },
+  {
+    id: 'mind-games',
+    title: 'Mind Games: Cognitive Benchmark',
+    description: '10 neuro-cognitive tests evaluating working memory, spatial reasoning, and processing speed.',
+    type: 'Solo',
+    players: '1 Player',
+    icon: '🧠',
+    path: 'mindgames/index.html',
+    accent: 'from-purple-500/20 to-indigo-500/10 border-purple-400/40 hover:border-purple-400 text-purple-300',
+    tag: 'Cognitive IQ'
+  },
+  {
+    id: 'stairway',
+    title: 'Stairway Shootout',
+    description: 'Ascend the spiral arena stairs in a vertical deathmatch showdown with tactical ricochet physics.',
+    type: 'Multiplayer',
+    players: '2 - 6 Players',
+    icon: '🪜',
+    path: 'games/stairway-shootout.html',
+    accent: 'from-emerald-500/20 to-teal-500/10 border-emerald-400/40 hover:border-emerald-400 text-emerald-300',
+    tag: 'Vertical Combat'
+  }
+];
+
+const getGameUrl = (path: string) => {
+  const cleanPath = path.startsWith('/') ? path.slice(1) : path;
+  const base = import.meta.env.BASE_URL || './';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  return `${normalizedBase}${cleanPath}`;
+};
+
+function Home({ navigateTo }: { navigateTo: (path: string) => void }) {
+  const setRole = useGameStore((state: GameStore) => state.setRole);
+  const initSocket = useGameStore((state: GameStore) => state.initSocket);
+  const publicRoomPreference = useGameStore((state: GameStore) => state.publicRoomPreference);
+  const setPublicRoomPreference = useGameStore((state: GameStore) => state.setPublicRoomPreference);
+  const { playClick } = useSound();
+
+  const [showHostModal, setShowHostModal] = useState(false);
+  const [activeOverlayGame, setActiveOverlayGame] = useState<ArcadeSubGame | null>(null);
+  const totalGames = GAME_CATALOG.length;
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('code');
+    if (code) setRole('PLAYER');
+    initSocket();
+  }, [initSocket, setRole]);
+
+  // Keyboard shortcut ESC to close overlay game
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && activeOverlayGame) {
+        setActiveOverlayGame(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeOverlayGame]);
+
+  return (
+    <div className="min-h-screen bg-[#0d0f1a] text-white flex flex-col items-center p-6 relative font-['Outfit'] select-none overflow-y-auto">
+      {/* Dynamic Glowing Background Accents */}
+      <motion.div
+        animate={{ scale: [1, 1.3, 1], opacity: [0.08, 0.15, 0.08] }}
+        transition={{ duration: 8, repeat: Infinity }}
+        className="fixed top-[-15%] left-[-15%] w-[70%] h-[70%] bg-cyan-500/15 blur-[180px] rounded-full pointer-events-none"
+      />
+      <motion.div
+        animate={{ scale: [1.3, 1, 1.3], opacity: [0.05, 0.12, 0.05] }}
+        transition={{ duration: 10, repeat: Infinity }}
+        className="fixed bottom-[-15%] right-[-15%] w-[70%] h-[70%] bg-pink-500/10 blur-[180px] rounded-full pointer-events-none"
+      />
+
+      <main className="relative z-10 w-full max-w-6xl flex flex-col items-center gap-10 md:gap-14 pt-8 md:pt-12 pb-24">
+        {/* Playful Branding */}
+        <motion.div
+          initial={{ opacity: 0, y: -30 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="text-center"
+        >
+          <div className="inline-block px-5 py-2 rounded-full bg-gradient-to-r from-cyan-500 to-pink-500 mb-6 shadow-[0_0_30px_rgba(0,255,255,0.4)]">
+            <span className="text-xs font-black uppercase tracking-[0.3em] text-white">Family Party & Arcade Arena</span>
+          </div>
+          <h1 className="text-6xl md:text-[8rem] font-black tracking-tight leading-none mb-4 flex flex-wrap justify-center">
+            {['G','A','M','E','W','I','T','H','F','A','M'].map((letter, i) => (
+              <motion.span
+                key={i}
+                initial={{ opacity: 0, y: 20, rotateX: -90 }}
+                animate={{ opacity: 1, y: 0, rotateX: 0 }}
+                transition={{ delay: i * 0.04, duration: 0.5, ease: 'easeOut' }}
+                className={`bg-clip-text text-transparent inline-block ${
+                  i < 4
+                    ? 'bg-gradient-to-br from-cyan-300 via-cyan-400 to-blue-500 drop-shadow-[0_0_35px_rgba(6,182,212,0.6)]'
+                    : i < 8
+                    ? 'bg-gradient-to-br from-pink-400 via-fuchsia-500 to-purple-600 drop-shadow-[0_0_35px_rgba(217,70,239,0.6)]'
+                    : 'bg-gradient-to-br from-amber-300 via-orange-400 to-red-500 drop-shadow-[0_0_35px_rgba(245,158,11,0.6)]'
+                }`}
+              >
+                {letter}
+              </motion.span>
+            ))}
+          </h1>
+          <p className="text-white/40 font-bold uppercase tracking-[0.4em] text-xs">Play Together • Laugh Together • Battle Instantly</p>
+        </motion.div>
+
+        {/* Primary Action Cards: Host or Join Party Games */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 w-full max-w-3xl justify-center items-stretch">
+          {/* HOST CARD */}
+          <motion.button
+            whileHover={{ y: -6, scale: 1.02 }}
+            whileTap={{ scale: 0.97 }}
+            onClick={() => { playClick(); setRole('HOST'); }}
+            className="flex flex-col items-center gap-5 group p-7 rounded-[32px] border-4 border-cyan-400/30 bg-gradient-to-br from-cyan-900/20 to-cyan-500/10 backdrop-blur-sm transition-all duration-300 hover:border-cyan-400 hover:shadow-[0_0_40px_rgba(0,255,255,0.3)]"
+          >
+            <div className="w-24 h-24 rounded-[24px] bg-gradient-to-br from-cyan-400 to-cyan-600 flex items-center justify-center text-5xl shadow-[0_0_25px_rgba(0,255,255,0.5)] group-hover:scale-105 transition-all duration-300">
+              🎮
+            </div>
+            <div className="text-center">
+              <h2 className="text-3xl font-black mb-1 text-cyan-300">Host Party</h2>
+              <p className="text-white/50 font-semibold uppercase tracking-wider text-xs">Start Phone-Controller Lobby</p>
+            </div>
+          </motion.button>
+
+          {/* JOIN CARD */}
+          <motion.button
+            whileHover={{ y: -6, scale: 1.02 }}
+            whileTap={{ scale: 0.97 }}
+            onClick={() => { playClick(); setRole('PLAYER'); }}
+            className="flex flex-col items-center gap-5 group p-7 rounded-[32px] border-4 border-pink-400/30 bg-gradient-to-br from-pink-900/20 to-pink-500/10 backdrop-blur-sm transition-all duration-300 hover:border-pink-400 hover:shadow-[0_0_40px_rgba(255,0,128,0.3)]"
+          >
+            <div className="w-24 h-24 rounded-[24px] bg-gradient-to-br from-pink-400 to-pink-600 flex items-center justify-center text-5xl shadow-[0_0_25px_rgba(255,0,128,0.5)] group-hover:scale-105 transition-all duration-300">
+              👨‍👩‍👧‍👦
+            </div>
+            <div className="text-center">
+              <h2 className="text-3xl font-black mb-1 text-pink-300">Join Room</h2>
+              <p className="text-white/50 font-semibold uppercase tracking-wider text-xs">Enter 4-Letter Room Code</p>
+            </div>
+          </motion.button>
+        </div>
+
+        {/* ── ARCADE SUITE: Direct Play Containers on Front Page ── */}
+        <section className="w-full flex flex-col gap-6">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-white/10 pb-4">
+            <div>
+              <div className="flex items-center gap-2 mb-1">
+                <span className="text-2xl">🕹️</span>
+                <span className="text-amber-400 uppercase tracking-[0.25em] text-xs font-black">Arcade Arena</span>
+              </div>
+              <h2 className="text-3xl md:text-4xl font-black text-white">Instant Play Games</h2>
+            </div>
+            <p className="text-white/60 text-sm font-semibold">
+              Live multiplayer physics, co-op missions & 3D arenas — no room code needed
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {ARCADE_GAMES.map((game) => (
+              <motion.div
+                key={game.id}
+                whileHover={{ y: -6, scale: 1.02 }}
+                onClick={() => { playClick(); setActiveOverlayGame(game); }}
+                className={`group p-6 rounded-3xl border-2 bg-gradient-to-br backdrop-blur-md transition-all duration-300 cursor-pointer flex flex-col justify-between shadow-xl hover:shadow-[0_0_30px_rgba(251,191,36,0.2)] relative overflow-hidden ${game.accent}`}
+              >
+                {game.badge && (
+                  <div className="absolute top-3 right-4 bg-gradient-to-r from-amber-400 to-pink-500 text-black text-[9px] font-black uppercase tracking-widest px-2.5 py-0.5 rounded-full shadow-md">
+                    {game.badge}
+                  </div>
+                )}
+                <div>
+                  <div className="flex items-center gap-3 mb-3">
+                    <span className="text-4xl p-2 rounded-2xl bg-white/10 group-hover:scale-110 transition-transform">
+                      {game.icon}
+                    </span>
+                    <div>
+                      <h3 className="text-xl font-black text-white group-hover:text-amber-300 transition-colors">
+                        {game.title}
+                      </h3>
+                      <div className="flex items-center gap-2 text-[10px] uppercase font-bold text-white/50 tracking-wider">
+                        <span>{game.tag}</span>
+                        <span>•</span>
+                        <span className="text-cyan-400 font-extrabold">{game.players}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-white/70 text-xs leading-relaxed mb-6">
+                    {game.description}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between pt-4 border-t border-white/10">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-white/40 group-hover:text-white transition-colors">
+                    {game.type}
+                  </span>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      playClick();
+                      setActiveOverlayGame(game);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 hover:from-cyan-300 hover:to-blue-400 text-black font-black text-xs uppercase tracking-wider shadow-[0_0_20px_rgba(0,243,255,0.4)] flex items-center gap-1.5 transition-all group-hover:scale-105"
+                  >
+                    <span>▶</span> PLAY NOW
+                  </button>
+                </div>
+              </motion.div>
+            ))}
+          </div>
+        </section>
+
+        {/* Party Games Library Overview */}
+        <section className="w-full rounded-[2rem] border border-white/10 bg-white/5 backdrop-blur-md p-6 md:p-8 shadow-2xl">
+          <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4 mb-6">
+            <div>
+              <p className="text-cyan-300 uppercase tracking-[0.25em] text-xs font-black">Party Games Library</p>
+              <h3 className="text-2xl md:text-3xl font-black">Play on TV or Tablet using Phones</h3>
+            </div>
+            <p className="text-white/70 text-sm md:text-base font-semibold">
+              {totalGames} games • short rounds • live narrator ready
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+            {GAME_CATALOG.map((game, index) => (
+              <motion.div
+                key={game.id}
+                whileHover={{ y: -4, scale: 1.01 }}
+                className="rounded-2xl border border-white/10 bg-black/20 p-4 flex items-start gap-4 transition-all hover:border-cyan-300/40 hover:bg-black/30"
+              >
+                <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cyan-400/80 to-pink-500/80 text-xl flex items-center justify-center shadow-lg">
+                  {game.icon}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap mb-1">
+                    <p className="font-black text-white leading-tight">{game.name}</p>
+                    <span className="text-[10px] uppercase tracking-widest px-2 py-1 rounded-full bg-white/10 text-white/70 font-bold">
+                      {GAME_TAGS[index % GAME_TAGS.length]}
+                    </span>
+                  </div>
+                  <p className="text-white/70 text-sm leading-snug">{GAME_DESCRIPTIONS[game.id] ?? 'Party-ready mini game for all ages.'}</p>
+                  <p className="text-[11px] mt-2 uppercase tracking-[0.15em] text-white/50 font-bold">
+                    Min players: {game.minPlayers ?? 1}
+                  </p>
+                </div>
+              </motion.div>
+            ))}
+          </div>
+        </section>
+      </main>
+
+      {/* Top Bar Options */}
+      <div className="absolute top-8 right-8 z-50 flex flex-col gap-4">
+        <div className="bg-white/5 backdrop-blur-md rounded-[2rem] p-2 border border-white/10 flex items-center shadow-2xl">
+           <button
+             onClick={() => { playClick(); setPublicRoomPreference(true); }}
+             className={`px-6 py-3 rounded-[1.5rem] font-black text-[10px] uppercase tracking-widest transition-all ${publicRoomPreference ? 'bg-cyan-500 text-white shadow-[0_0_20px_rgba(0,255,255,0.4)]' : 'text-white/40 hover:text-white'}`}
+           >
+             Public Event
+           </button>
+           <button
+             onClick={() => { playClick(); setPublicRoomPreference(false); }}
+             className={`px-6 py-3 rounded-[1.5rem] font-black text-[10px] uppercase tracking-widest transition-all ${!publicRoomPreference ? 'bg-pink-500 text-white shadow-[0_0_20px_rgba(255,0,128,0.4)]' : 'text-white/40 hover:text-white'}`}
+           >
+             Private Match
+           </button>
+        </div>
+
+        <button
+          onClick={() => { playClick(); setShowHostModal(true); }}
+          title="Create a host profile to track stats"
+          className="bg-white/5 backdrop-blur-md rounded-full px-6 py-3 border border-white/10 flex items-center gap-2 group transition-all hover:bg-white/10 shadow-xl"
+        >
+          <span className="text-[10px] font-black uppercase tracking-widest text-white/40 group-hover:text-cyan-400 transition-colors">Host Sign In</span>
+          <div className="w-2 h-2 rounded-full bg-cyan-500 animate-pulse" />
+        </button>
+
+        <HostModal isOpen={showHostModal} onClose={() => setShowHostModal(false)} />
+      </div>
+
+      {/* Footer Navigation */}
+      <div className="fixed bottom-6 z-40 flex gap-4 bg-black/40 backdrop-blur-md px-6 py-3 rounded-full border border-white/10 shadow-2xl">
+        <button 
+          onClick={() => navigateTo('/rooms')}
+          className="px-5 py-2 rounded-full bg-gradient-to-r from-emerald-400/20 to-teal-400/20 border border-emerald-400/30 text-xs font-black uppercase tracking-[0.2em] text-emerald-300 hover:text-emerald-100 flex items-center gap-2 transition-all hover:scale-105"
+        >
+          <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"/>
+          Live Lobbies
+        </button>
+        <button 
+          onClick={() => navigateTo('/arcade')}
+          className="px-5 py-2 rounded-full bg-gradient-to-r from-cyan-400/20 to-blue-400/20 border border-cyan-400/30 text-xs font-black uppercase tracking-[0.2em] text-cyan-300 hover:text-cyan-100 flex items-center gap-2 transition-all hover:scale-105"
+        >
+          <div className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"/>
+          Fullscreen Arcade
+        </button>
+      </div>
+
+      {/* ── IMMERSIVE IN-PAGE GAME MODAL OVERLAY ── */}
+      <AnimatePresence>
+        {activeOverlayGame && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-black/95 flex flex-col backdrop-blur-md"
+          >
+            {/* Control Bar */}
+            <div className="bg-[#05060f] border-b border-white/10 px-6 py-3 flex justify-between items-center z-10 shadow-lg">
+              <div className="flex items-center gap-4">
+                <button
+                  onClick={() => setActiveOverlayGame(null)}
+                  className="px-4 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 transition-all text-xs font-black uppercase tracking-wider flex items-center gap-2"
+                >
+                  <span>✕</span> Close Game <span className="opacity-50 text-[10px] hidden sm:inline">(ESC)</span>
+                </button>
+                <div className="h-5 w-px bg-white/10 hidden sm:block" />
+                <div className="hidden sm:flex items-center gap-2">
+                  <span className="text-xl">{activeOverlayGame.icon}</span>
+                  <span className="font-black text-white text-base">{activeOverlayGame.title}</span>
+                  <span className="text-[10px] uppercase font-bold text-cyan-400 tracking-wider bg-cyan-500/10 px-2 py-0.5 rounded-full border border-cyan-400/30">
+                    {activeOverlayGame.players}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={() => {
+                    const iframe = document.getElementById('main-game-iframe') as HTMLIFrameElement;
+                    if (iframe) iframe.src = iframe.src;
+                  }}
+                  className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 hover:border-white/20 transition-all text-xs font-bold uppercase tracking-wider flex items-center gap-1.5"
+                >
+                  <span>↻</span> Restart
+                </button>
+                <button
+                  onClick={() => {
+                    window.open(getGameUrl(activeOverlayGame.path), '_blank');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 hover:border-white/20 transition-all text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 text-white/70 hover:text-white"
+                >
+                  <span>↗</span> New Tab
+                </button>
+              </div>
+            </div>
+
+            {/* Game Iframe */}
+            <div className="flex-1 w-full h-full relative bg-[#020205]">
+              <iframe
+                id="main-game-iframe"
+                src={getGameUrl(activeOverlayGame.path)}
+                className="w-full h-full border-none"
+                title={activeOverlayGame.title}
+                allow="autoplay; payment; microphone; camera; midi; fullscreen"
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+function App() {
+  const role = useGameStore((state: GameStore) => state.role);
+  const [loading, setLoading] = useState(true);
+  const [path, setPath] = useState(window.location.pathname);
+
+  useEffect(() => {
+    const handleLocationChange = () => setPath(window.location.pathname);
+    window.addEventListener('popstate', handleLocationChange);
+    return () => window.removeEventListener('popstate', handleLocationChange);
+  }, []);
+
+  const navigateTo = (newPath: string) => {
+    window.history.pushState({}, '', newPath);
+    setPath(newPath);
+  };
+
+  const isConnected = useGameStore((state: GameStore) => state.isConnected);
+
+  useEffect(() => {
+    const fallbackTimer = setTimeout(() => {
+      setLoading(false);
+    }, 1200);
+    return () => clearTimeout(fallbackTimer);
+  }, []);
+
+  useEffect(() => {
+    if (isConnected) {
+      const releaseTimer = setTimeout(() => {
+        setLoading(false);
+      }, 300);
+      return () => clearTimeout(releaseTimer);
+    }
+  }, [isConnected]);
+
+  return (
+    <SoundProvider>
+      <PersonaProvider>
+        <AnimatePresence mode="wait">
+          {path === '/rooms' ? (
+            <RoomViewer key="rooms" onBack={() => navigateTo('/')} />
+          ) : path === '/arcade' ? (
+            <SoloGamesHub key="games" onBack={() => navigateTo('/')} />
+          ) : path === '/admin' ? (
+            <Admin key="admin" onBack={() => navigateTo('/')} />
+          ) : loading ? (
+            <LoadingScreen key="loading" />
+          ) : (
+            <>
+              {role === 'NONE' && <Home key="home" navigateTo={navigateTo} />}
+              {role === 'HOST' && <HostLogic key="host" />}
+              {role === 'PLAYER' && <PlayerLogic key="player" />}
+              {role !== 'NONE' && (
+                <>
+                  <NarratorHUD />
+                  <CelebrationOverlay />
+                </>
+              )}
+            </>
+          )}
+        </AnimatePresence>
+      </PersonaProvider>
+    </SoundProvider>
+  );
+}
+
+export default App;

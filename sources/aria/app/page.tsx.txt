@@ -1,0 +1,28 @@
+import React from 'react';
+import { AriaApp } from '../components/flow-app';
+import { ConfettiCanvas } from '../components/confetti';
+
+export default function Home() {
+  return (
+    <main className="relative min-h-screen w-full overflow-hidden font-sans">
+      {/* Aurora Background System */}
+      <div className="starfield" />
+      <div className="aurora" />
+      <div className="grid-overlay" />
+      <div className="aurora-orb orb-volt" />
+      <div className="aurora-orb orb-pulse" />
+      <div className="aurora-orb orb-nova" />
+
+      {/* Vignette to draw focus toward the center console */}
+      <div className="vignette" />
+
+      {/* Main Content Dashboard */}
+      <div className="relative z-10 w-full">
+        <AriaApp />
+      </div>
+
+      {/* Lightweight Canvas Confetti Layer */}
+      <ConfettiCanvas />
+    </main>
+  );
+}

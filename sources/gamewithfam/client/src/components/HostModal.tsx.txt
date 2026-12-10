@@ -1,0 +1,366 @@
+import React, { useState, useEffect } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { useGameStore } from '../store/useGameStore';
+import { useSound } from '../context/SoundContext';
+
+interface HostModalProps {
+    isOpen: boolean;
+    onClose: () => void;
+}
+
+interface SavedApiKey {
+    provider: string;
+    model?: string;
+    hasKey: boolean;
+    lastUsed?: number;
+}
+
+const PROVIDER_CONFIG = {
+    swarmconnect: {
+        name: 'SwarmConnect',
+        models: ['balanced', 'smartest', 'fastest'],
+        defaultModel: 'balanced',
+        getKeyUrl: 'https://147-224-158-118.sslip.io/api/v1/status',
+        description: '🚀 Unified AI router - recommended (default: yaeger)'
+    },
+    gemini: {
+        name: 'Gemini',
+        models: ['gemini-2.0-flash-exp', 'gemini-1.5-pro', 'gemini-1.5-flash'],
+        defaultModel: 'gemini-2.0-flash-exp',
+        getKeyUrl: 'https://makersuite.google.com/app/apikey',
+        description: 'Fast & intelligent - fallback option'
+    },
+    ollama: {
+        name: 'Ollama Cloud',
+        models: ['llama2', 'llama3', 'qwen2.5-120b', 'deepseek-coder-v2'],
+        defaultModel: 'llama3',
+        getKeyUrl: 'https://ollama.com/cloud',
+        description: 'Open source models - offline fallback'
+    },
+    deepseek: {
+        name: 'DeepSeek',
+        models: ['deepseek-chat', 'deepseek-coder'],
+        defaultModel: 'deepseek-chat',
+        getKeyUrl: 'https://platform.deepseek.com/api_keys',
+        description: 'Cost-effective alternative'
+    }
+};
+
+export const HostModal: React.FC<HostModalProps> = ({ isOpen, onClose }) => {
+    const { socket } = useGameStore();
+    const { playSuccess, playError, playClick } = useSound();
+    
+    const [username, setUsername] = useState('');
+    const [password, setPassword] = useState('');
+    const [message, setMessage] = useState('');
+    
+    // API Key Management
+    const [savedKeys, setSavedKeys] = useState<SavedApiKey[]>([]);
+    const [selectedProvider, setSelectedProvider] = useState('swarmconnect');
+    const [apiKeyInput, setApiKeyInput] = useState('yaeger'); // Default SwarmConnect key
+    const [selectedModel, setSelectedModel] = useState(PROVIDER_CONFIG.swarmconnect.defaultModel);
+    const [validating, setValidating] = useState(false);
+    const [showKeyManager, setShowKeyManager] = useState(false);
+
+    useEffect(() => {
+        if (isOpen && !showKeyManager) {
+            const savedUser = localStorage.getItem('fam_host_user');
+            const savedPass = localStorage.getItem('fam_host_pass');
+            if (savedUser) setUsername(savedUser);
+            if (savedPass) setPassword(savedPass);
+        }
+    }, [isOpen, showKeyManager]);
+
+    useEffect(() => {
+        if (showKeyManager && username) {
+            socket?.emit('get_api_keys', { userId: username });
+            socket?.once('api_keys', (keys: SavedApiKey[]) => {
+                setSavedKeys(keys);
+            });
+        }
+    }, [showKeyManager, username, socket]);
+
+    const handleLogin = (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!username || !password) {
+            playError();
+            setMessage('Fill in all fields');
+            return;
+        }
+
+        socket?.emit('host_login', { username, password });
+
+        socket?.once('host_login_success', () => {
+            playSuccess();
+            localStorage.setItem('fam_host_user', username);
+            localStorage.setItem('fam_host_pass', password);
+            setMessage('Login successful!');
+            setTimeout(() => {
+                setMessage('');
+                setShowKeyManager(true);
+            }, 1000);
+        });
+
+        socket?.once('host_login_error', (err: { message: string }) => {
+            playError();
+            setMessage(err.message);
+        });
+    };
+
+    const handleSaveKey = () => {
+        if (!apiKeyInput.trim()) {
+            playError();
+            setMessage('Please enter an API key');
+            return;
+        }
+
+        socket?.emit('save_api_key', {
+            userId: username,
+            provider: selectedProvider,
+            apiKey: apiKeyInput,
+            model: selectedModel
+        });
+
+        socket?.once('api_key_saved', () => {
+            playSuccess();
+            setMessage('API key saved!');
+            setApiKeyInput('');
+            // Refresh keys
+            socket?.emit('get_api_keys', { userId: username });
+            socket?.once('api_keys', (keys: SavedApiKey[]) => {
+                setSavedKeys(keys);
+            });
+            setTimeout(() => setMessage(''), 2000);
+        });
+
+        socket?.once('api_key_error', (err: { message: string }) => {
+            playError();
+            setMessage(err.message);
+        });
+    };
+
+    const handleValidateKey = () => {
+        if (!apiKeyInput.trim()) {
+            playError();
+            setMessage('Please enter an API key to validate');
+            return;
+        }
+
+        setValidating(true);
+        socket?.emit('validate_api_key', {
+            provider: selectedProvider,
+            apiKey: apiKeyInput,
+            model: selectedModel
+        });
+
+        socket?.once('api_key_valid', (result: { valid: boolean, error?: string }) => {
+            setValidating(false);
+            if (result.valid) {
+                playSuccess();
+                setMessage('API key is valid!');
+            } else {
+                playError();
+                setMessage(`Invalid: ${result.error}`);
+            }
+            setTimeout(() => setMessage(''), 3000);
+        });
+    };
+
+    const handleDeleteKey = (provider: string) => {
+        socket?.emit('delete_api_key', { userId: username, provider });
+        socket?.once('api_key_deleted', () => {
+            playSuccess();
+            setSavedKeys(savedKeys.filter(k => k.provider !== provider));
+        });
+    };
+
+    return (
+        <AnimatePresence>
+            {isOpen && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center p-6">
+                    <motion.div 
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        onClick={onClose}
+                        className="absolute inset-0 bg-[#0d0f1a]/90 backdrop-blur-xl"
+                    />
+                    
+                    <motion.div
+                        initial={{ scale: 0.9, y: 20, opacity: 0 }}
+                        animate={{ scale: 1, y: 0, opacity: 1 }}
+                        exit={{ scale: 0.9, y: 20, opacity: 0 }}
+                        className="relative w-full max-w-2xl bg-gradient-to-br from-[#1a1f3a] to-[#0d0f1a] border-2 border-white/10 rounded-[3rem] p-12 shadow-[0_0_100px_rgba(0,0,0,0.5)] overflow-hidden max-h-[90vh] overflow-y-auto"
+                    >
+                        <div className="absolute -top-24 -right-24 w-48 h-48 bg-cyan-500/20 blur-[80px] rounded-full" />
+                        <div className="absolute -bottom-24 -left-24 w-48 h-48 bg-pink-500/10 blur-[80px] rounded-full" />
+
+                        <div className="relative z-10 space-y-8">
+                            {!showKeyManager ? (
+                                <>
+                                    <div className="text-center space-y-2">
+                                        <h2 className="text-4xl font-black uppercase tracking-tighter italic">
+                                            HOST <span className="text-cyan-400">SIGN IN</span>
+                                        </h2>
+                                        <p className="text-white/40 text-xs font-bold uppercase tracking-[0.3em]">Save your API keys securely</p>
+                                    </div>
+
+                                    <form onSubmit={handleLogin} className="space-y-6">
+                                        <input 
+                                            type="text"
+                                            placeholder="USERNAME"
+                                            value={username}
+                                            onChange={e => setUsername(e.target.value)}
+                                            className="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-white font-bold placeholder:text-white/20 focus:outline-none focus:border-cyan-500/50 transition-all uppercase italic"
+                                        />
+                                        <input 
+                                            type="password"
+                                            placeholder="PASSWORD"
+                                            value={password}
+                                            onChange={e => setPassword(e.target.value)}
+                                            className="w-full bg-white/5 border border-white/10 rounded-2xl px-6 py-4 text-white font-bold placeholder:text-white/20 focus:outline-none focus:border-cyan-500/50 transition-all uppercase italic"
+                                        />
+
+                                        {message && (
+                                            <p className="text-center text-xs font-black uppercase tracking-widest text-[#00ff00] animate-pulse">
+                                                {message}
+                                            </p>
+                                        )}
+
+                                        <button 
+                                            type="submit"
+                                            className="w-full bg-gradient-to-r from-cyan-400 to-cyan-600 text-[#0d0f1a] py-5 rounded-2xl font-black text-lg uppercase tracking-widest shadow-lg shadow-cyan-500/20 active:scale-95 transition-all"
+                                        >
+                                            LOGIN
+                                        </button>
+                                    </form>
+                                </>
+                            ) : (
+                                <>
+                                    <div className="text-center space-y-2">
+                                        <h2 className="text-4xl font-black uppercase tracking-tighter italic">
+                                            API <span className="text-purple-400">KEYS</span>
+                                        </h2>
+                                        <p className="text-white/40 text-xs font-bold uppercase tracking-[0.3em">Manage your AI provider keys</p>
+                                    </div>
+
+                                    {/* Saved Keys */}
+                                    <div className="space-y-3">
+                                        {Object.entries(PROVIDER_CONFIG).map(([key, config]) => {
+                                            const saved = savedKeys.find(k => k.provider === key);
+                                            return (
+                                                <div key={key} className="bg-white/5 border border-white/10 rounded-2xl p-4">
+                                                    <div className="flex items-center justify-between">
+                                                        <div className="flex-1">
+                                                            <div className="flex items-center gap-3">
+                                                                <h3 className="text-lg font-black text-white uppercase">{config.name}</h3>
+                                                                {saved?.hasKey && (
+                                                                    <span className="px-2 py-0.5 bg-green-500/20 text-green-400 text-[10px] font-black uppercase rounded-full">Active</span>
+                                                                )}
+                                                            </div>
+                                                            <p className="text-white/40 text-xs mt-1">{config.description}</p>
+                                                            {saved?.model && (
+                                                                <p className="text-white/30 text-[10px] mt-0.5">Model: {saved.model}</p>
+                                                            )}
+                                                        </div>
+                                                        {saved?.hasKey ? (
+                                                            <button
+                                                                onClick={() => handleDeleteKey(key)}
+                                                                className="px-4 py-2 bg-red-500/20 text-red-400 text-xs font-black uppercase rounded-xl hover:bg-red-500/30 transition-all"
+                                                            >
+                                                                Remove
+                                                            </button>
+                                                        ) : (
+                                                            <a
+                                                                href={config.getKeyUrl}
+                                                                target="_blank"
+                                                                rel="noopener noreferrer"
+                                                                className="px-4 py-2 bg-purple-500/20 text-purple-400 text-xs font-black uppercase rounded-xl hover:bg-purple-500/30 transition-all"
+                                                            >
+                                                                Get Key
+                                                            </a>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+
+                                    {/* Add New Key */}
+                                   <div className="bg-white/5 border border-white/10 rounded-2xl p-6 space-y-4">
+                                       <h3 className="text-sm font-black text-white uppercase tracking-wider">Add New Key</h3>
+                                       <p className="text-white/40 text-xs">
+                                           💡 SwarmConnect uses "yaeger" as default key - no signup needed!
+                                       </p>
+                                        
+                                        <div className="grid grid-cols-2 gap-4">
+                                            <select
+                                                value={selectedProvider}
+                                                onChange={(e) => {
+                                                    setSelectedProvider(e.target.value);
+                                                    setSelectedModel(PROVIDER_CONFIG[e.target.value as keyof typeof PROVIDER_CONFIG].defaultModel);
+                                                }}
+                                                className="bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white font-bold focus:outline-none focus:border-purple-500/50"
+                                            >
+                                                {Object.entries(PROVIDER_CONFIG).map(([key, config]) => (
+                                                    <option key={key} value={key}>{config.name}</option>
+                                                ))}
+                                            </select>
+                                            
+                                            <select
+                                                value={selectedModel}
+                                                onChange={(e) => setSelectedModel(e.target.value)}
+                                                className="bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white font-bold focus:outline-none focus:border-purple-500/50"
+                                            >
+                                                {PROVIDER_CONFIG[selectedProvider as keyof typeof PROVIDER_CONFIG].models.map(model => (
+                                                    <option key={model} value={model}>{model}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+
+                                        <input
+                                            type="password"
+                                            placeholder="API KEY"
+                                            value={apiKeyInput}
+                                            onChange={(e) => setApiKeyInput(e.target.value)}
+                                            className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white font-bold placeholder:text-white/20 focus:outline-none focus:border-purple-500/50"
+                                        />
+
+                                        <div className="flex gap-3">
+                                            <button
+                                                onClick={handleValidateKey}
+                                                disabled={validating}
+                                                className="flex-1 px-4 py-3 bg-white/10 text-white text-xs font-black uppercase rounded-xl hover:bg-white/20 transition-all disabled:opacity-50"
+                                            >
+                                                {validating ? 'Validating...' : 'Test Key'}
+                                            </button>
+                                            <button
+                                                onClick={handleSaveKey}
+                                                className="flex-1 px-4 py-3 bg-gradient-to-r from-purple-500 to-pink-500 text-white text-xs font-black uppercase rounded-xl hover:from-purple-400 hover:to-pink-400 transition-all"
+                                            >
+                                                Save Key
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {message && (
+                                        <p className="text-center text-xs font-black uppercase tracking-widest text-[#00ff00] animate-pulse">
+                                            {message}
+                                        </p>
+                                    )}
+
+                                    <button
+                                        onClick={() => { playClick(); setShowKeyManager(false); onClose(); }}
+                                        className="w-full py-4 bg-white/5 text-white/50 text-xs font-black uppercase rounded-2xl hover:bg-white/10 transition-all"
+                                    >
+                                        Done
+                                    </button>
+                                </>
+                            )}
+                        </div>
+                    </motion.div>
+                </div>
+            )}
+        </AnimatePresence>
+    );
+};

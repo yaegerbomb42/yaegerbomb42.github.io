@@ -1,0 +1,454 @@
+/**
+ * GridPlacement.js
+ * 10x10 Tile Room Editor System with grid snapping, rotation, and boundary walls.
+ * Part of STRIKE LORDS: FACTION WARS Builder System (BUILD-001, BUILD-005, BUILD-007, BUILD-008).
+ */
+
+import * as THREE from 'three';
+import { ItemPalette } from './ItemPalette.js';
+import { BoundaryWallGenerator } from './BoundaryWallGenerator.js';
+
+export const PREDEFINED_HOLE_SLOTS = [
+    { gx: 5, gz: 8 },
+    { gx: 2, gz: 8 },
+    { gx: 7, gz: 8 },
+    { gx: 5, gz: 5 },
+    { gx: 2, gz: 2 },
+    { gx: 7, gz: 2 }
+];
+
+export class GridPlacement {
+    /**
+     * @param {THREE.Scene} scene - Three.js scene instance
+     * @param {number} roomSize - Grid size (default 10)
+     * @param {number} cellSize - Cell dimension in world units (default 2.0)
+     */
+    constructor(scene = null, roomSize = 10, cellSize = 2.0) {
+        this.scene = scene;
+        this.roomSize = roomSize; // 10x10 grid
+        this.cellSize = cellSize; // 2.0 units per tile
+        this.gridMap = new Map(); // Key: `${gx},${gz}` => item record
+        this.itemPalette = new ItemPalette();
+        this.activeRotation = 0; // 0, 90, 180, 270
+
+        this.highlightMesh = null;
+        this.boundaryGroup = null;
+
+        if (this.scene) {
+            this.createFloorGrid();
+            this.createBoundaryWalls();
+            this.createHighlightCursor();
+        }
+    }
+
+    /**
+     * Build floor plane and grid overlay line helper.
+     */
+    createFloorGrid() {
+        if (!this.scene) return;
+
+        const totalDimension = this.roomSize * this.cellSize;
+        const gridHelper = new THREE.GridHelper(
+            totalDimension,
+            this.roomSize,
+            0x00ffcc,
+            0x1e293b
+        );
+        gridHelper.position.set(0, 0.01, 0);
+        gridHelper.name = 'FloorGridHelper';
+        this.scene.add(gridHelper);
+
+        const floorGeo = new THREE.PlaneGeometry(totalDimension, totalDimension);
+        const floorMat = new THREE.MeshStandardMaterial({
+            color: 0x0d1420,
+            roughness: 0.15,
+            metalness: 0.92
+        });
+        const floor = new THREE.Mesh(floorGeo, floorMat);
+        floor.rotation.x = -Math.PI / 2;
+        floor.receiveShadow = true;
+        floor.name = 'FloorPlane';
+        this.scene.add(floor);
+    }
+
+    /**
+     * Create room perimeter boundary walls (BUILD-008).
+     */
+    createBoundaryWalls() {
+        if (!this.scene) return;
+        const result = BoundaryWallGenerator.buildBoundaryWalls(this.scene, this.roomSize, this.cellSize);
+        this.boundaryGroup = result.group;
+    }
+
+    /**
+     * Create interactive visual cursor highlighting hovered grid cell.
+     */
+    createHighlightCursor() {
+        if (!this.scene) return;
+        const geo = new THREE.BoxGeometry(this.cellSize * 0.95, 0.1, this.cellSize * 0.95);
+        const mat = new THREE.MeshBasicMaterial({
+            color: 0x00ffcc,
+            wireframe: true,
+            transparent: true,
+            opacity: 0.8
+        });
+        this.highlightMesh = new THREE.Mesh(geo, mat);
+        this.highlightMesh.position.set(0, -100, 0); // Hide initially offscreen
+        this.scene.add(this.highlightMesh);
+    }
+
+    /**
+     * Convert grid coordinates (0..9, 0..9) to world space { x, z }.
+     * @param {number} gx
+     * @param {number} gz
+     * @returns {{ x: number, z: number }}
+     */
+    gridToWorld(gx, gz) {
+        const offset = (this.roomSize * this.cellSize) / 2 - this.cellSize / 2;
+        return {
+            x: gx * this.cellSize - offset,
+            z: gz * this.cellSize - offset
+        };
+    }
+
+    /**
+     * Convert 3D world space position (x, z) to nearest grid indices { gx, gz }.
+     * @param {number} x
+     * @param {number} z
+     * @returns {{ gx: number, gz: number }}
+     */
+    worldToGrid(x, z) {
+        const offset = (this.roomSize * this.cellSize) / 2 - this.cellSize / 2;
+        const gx = Math.round((x + offset) / this.cellSize);
+        const gz = Math.round((z + offset) / this.cellSize);
+        return {
+            gx: Math.max(0, Math.min(this.roomSize - 1, gx)),
+            gz: Math.max(0, Math.min(this.roomSize - 1, gz))
+        };
+    }
+
+    /**
+     * Snap continuous 3D world position to grid cell (BUILD-007).
+     * @param {number} worldX
+     * @param {number} worldZ
+     * @returns {{ worldX: number, worldZ: number, gx: number, gz: number }}
+     */
+    snapToGrid(worldX, worldZ) {
+        const gridPos = this.worldToGrid(worldX, worldZ);
+        const snappedWorld = this.gridToWorld(gridPos.gx, gridPos.gz);
+        return {
+            worldX: snappedWorld.x,
+            worldZ: snappedWorld.z,
+            gx: gridPos.gx,
+            gz: gridPos.gz
+        };
+    }
+
+    /**
+     * Check if grid coordinates are inside valid grid bounds (0..roomSize-1).
+     * @param {number} gx
+     * @param {number} gz
+     * @returns {boolean}
+     */
+    isWithinBounds(gx, gz) {
+        return Number.isInteger(gx) && Number.isInteger(gz) &&
+            gx >= 0 && gx < this.roomSize &&
+            gz >= 0 && gz < this.roomSize;
+    }
+
+    /**
+     * Check if a cell is one of the predefined target hole slots (BUILD-005).
+     * @param {number} gx
+     * @param {number} gz
+     * @returns {boolean}
+     */
+    isPredefinedHoleSlot(gx, gz) {
+        return PREDEFINED_HOLE_SLOTS.some((slot) => slot.gx === gx && slot.gz === gz);
+    }
+
+    /**
+     * Get list of predefined hole slots.
+     * @returns {Array<{gx: number, gz: number}>}
+     */
+    getPredefinedHoleSlots() {
+        return [...PREDEFINED_HOLE_SLOTS];
+    }
+
+    /**
+     * Set active rotation angle for subsequent placements (BUILD-007).
+     * @param {number} degrees - 0, 90, 180, 270
+     */
+    setRotation(degrees) {
+        let norm = Math.round(degrees) % 360;
+        if (norm < 0) norm += 360;
+        if (![0, 90, 180, 270].includes(norm)) {
+            norm = Math.round(norm / 90) * 90 % 360;
+        }
+        this.activeRotation = norm;
+    }
+
+    /**
+     * Rotate active placement orientation by +90° or -90° (BUILD-007).
+     * @param {number} dir - 90 or -90
+     * @returns {number} new rotation angle
+     */
+    rotateActive(dir = 90) {
+        const step = dir >= 0 ? 90 : 270;
+        this.setRotation(this.activeRotation + step);
+        return this.activeRotation;
+    }
+
+    /**
+     * Place a prefab item on the grid at (gx, gz) with specified rotation.
+     * Enforces predefined hole slots for target hole items (BUILD-005).
+     * @param {string} type - Prefab type ID
+     * @param {number} gx - Grid X index (0..9)
+     * @param {number} gz - Grid Z index (0..9)
+     * @param {number} [rotation=this.activeRotation] - Rotation angle (0, 90, 180, 270)
+     * @returns {{ success: boolean, reason?: string, item?: Object }}
+     */
+    placePrefab(type, gx, gz, rotation = this.activeRotation) {
+        if (!this.isWithinBounds(gx, gz)) {
+            return { success: false, reason: `Grid position (${gx}, ${gz}) is out of bounds (0..${this.roomSize - 1}).` };
+        }
+
+        const itemDef = this.itemPalette.getItem(type);
+        if (!itemDef) {
+            return { success: false, reason: `Unknown prefab item type '${type}'.` };
+        }
+
+        // Target hole placement slot restriction (BUILD-005)
+        if (type === 'hole') {
+            if (!this.isPredefinedHoleSlot(gx, gz)) {
+                return {
+                    success: false,
+                    reason: `Target hole can only be placed on predefined target slots: ${JSON.stringify(PREDEFINED_HOLE_SLOTS)}`
+                };
+            }
+
+            // Remove existing target hole if already placed elsewhere on grid
+            this.gridMap.forEach((val, key) => {
+                if (val.type === 'hole') {
+                    const [hGx, hGz] = key.split(',').map(Number);
+                    this.removePrefab(hGx, hGz);
+                }
+            });
+        }
+
+        // Remove existing item at cell if present
+        const cellKey = `${gx},${gz}`;
+        if (this.gridMap.has(cellKey)) {
+            this.removePrefab(gx, gz);
+        }
+
+        const normRotation = [0, 90, 180, 270].includes(rotation) ? rotation : 0;
+        const worldPos = this.gridToWorld(gx, gz);
+
+        let mesh = null;
+        if (this.scene) {
+            mesh = this.itemPalette.createMesh(type, normRotation);
+            if (mesh) {
+                mesh.position.set(worldPos.x, mesh.position.y || 0, worldPos.z);
+                this.scene.add(mesh);
+            }
+        }
+
+        const itemRecord = {
+            id: cellKey,
+            type,
+            gx,
+            gz,
+            rotation: normRotation,
+            cost: itemDef.cost,
+            mesh
+        };
+
+        this.gridMap.set(cellKey, itemRecord);
+        return { success: true, item: itemRecord };
+    }
+
+    /**
+     * Remove prefab item at specified grid coordinates.
+     * @param {number} gx
+     * @param {number} gz
+     * @returns {boolean} success
+     */
+    removePrefab(gx, gz) {
+        const cellKey = `${gx},${gz}`;
+        if (!this.gridMap.has(cellKey)) return false;
+
+        const record = this.gridMap.get(cellKey);
+        if (record.mesh && this.scene) {
+            this.scene.remove(record.mesh);
+            if (record.mesh.traverse) {
+                record.mesh.traverse((child) => {
+                    if (child.geometry) child.geometry.dispose();
+                    if (child.material) {
+                        if (Array.isArray(child.material)) {
+                            child.material.forEach((m) => m.dispose());
+                        } else {
+                            child.material.dispose();
+                        }
+                    }
+                });
+            }
+        }
+
+        this.gridMap.delete(cellKey);
+        return true;
+    }
+
+    /**
+     * Move prefab from one grid cell to another.
+     * @param {number} fromGx
+     * @param {number} fromGz
+     * @param {number} toGx
+     * @param {number} toGz
+     * @returns {{ success: boolean, reason?: string }}
+     */
+    movePrefab(fromGx, fromGz, toGx, toGz) {
+        const item = this.getItem(fromGx, fromGz);
+        if (!item) return { success: false, reason: 'Source cell is empty.' };
+
+        const type = item.type;
+        const rotation = item.rotation;
+        this.removePrefab(fromGx, fromGz);
+
+        const placeResult = this.placePrefab(type, toGx, toGz, rotation);
+        if (!placeResult.success) {
+            // Restore original placement
+            this.placePrefab(type, fromGx, fromGz, rotation);
+            return placeResult;
+        }
+
+        return { success: true };
+    }
+
+    /**
+     * Rotate an item placed at (gx, gz).
+     * @param {number} gx
+     * @param {number} gz
+     * @param {number} [dir=90] - degrees to rotate (+90 or -90)
+     * @returns {boolean} success
+     */
+    rotatePrefab(gx, gz, dir = 90) {
+        const item = this.getItem(gx, gz);
+        if (!item) return false;
+
+        const itemDef = this.itemPalette.getItem(item.type);
+        if (itemDef && !itemDef.rotatable) return false;
+
+        const newRot = (item.rotation + (dir >= 0 ? 90 : 270)) % 360;
+        return this.placePrefab(item.type, gx, gz, newRot).success;
+    }
+
+    /**
+     * Get placed item at specified cell.
+     * @param {number} gx
+     * @param {number} gz
+     * @returns {Object|null}
+     */
+    getItem(gx, gz) {
+        return this.gridMap.get(`${gx},${gz}`) || null;
+    }
+
+    /**
+     * Get placed target hole record or null.
+     * @returns {Object|null}
+     */
+    getTargetHole() {
+        for (const item of this.gridMap.values()) {
+            if (item.type === 'hole') return item;
+        }
+        return null;
+    }
+
+    /**
+     * Remove all placed items from grid and scene.
+     */
+    clearGrid() {
+        const keys = Array.from(this.gridMap.keys());
+        keys.forEach((key) => {
+            const [gx, gz] = key.split(',').map(Number);
+            this.removePrefab(gx, gz);
+        });
+    }
+
+    /**
+     * Get array of all currently placed items.
+     * @returns {Array<{type: string, gx: number, gz: number, rotation: number, cost: number}>}
+     */
+    getAllItems() {
+        return Array.from(this.gridMap.values()).map((val) => ({
+            type: val.type,
+            gx: val.gx,
+            gz: val.gz,
+            rotation: val.rotation,
+            cost: val.cost
+        }));
+    }
+
+    /**
+     * Update highlight cursor position based on world coordinates.
+     * @param {number} worldX
+     * @param {number} worldZ
+     * @param {string} [selectedType=this.itemPalette.selectedItemId]
+     */
+    updateHighlight(worldX, worldZ, selectedType = this.itemPalette.selectedItemId) {
+        if (!this.highlightMesh) return;
+
+        const snapped = this.snapToGrid(worldX, worldZ);
+        this.highlightMesh.position.set(snapped.worldX, 0.06, snapped.worldZ);
+
+        let isValid = this.isWithinBounds(snapped.gx, snapped.gz);
+        if (selectedType === 'hole') {
+            isValid = isValid && this.isPredefinedHoleSlot(snapped.gx, snapped.gz);
+        }
+
+        if (this.highlightMesh.material) {
+            this.highlightMesh.material.color.setHex(isValid ? 0x00ffcc : 0xff0055);
+        }
+    }
+
+    /**
+     * Export raw grid layout items data.
+     * @returns {Array<Object>}
+     */
+    exportLayout() {
+        return this.getAllItems();
+    }
+
+    /**
+     * Load layout items array into grid.
+     * @param {Array<Object>} items
+     * @returns {{ success: boolean, loadedCount: number, errors: string[] }}
+     */
+    loadLayout(items = []) {
+        this.clearGrid();
+        const errors = [];
+        let loadedCount = 0;
+
+        if (!Array.isArray(items)) {
+            return { success: false, loadedCount: 0, errors: ['Items must be an array.'] };
+        }
+
+        items.forEach((item, idx) => {
+            if (!item || typeof item.type !== 'string') {
+                errors.push(`Item at index ${idx} is missing a valid type.`);
+                return;
+            }
+            const res = this.placePrefab(item.type, item.gx, item.gz, item.rotation || 0);
+            if (res.success) {
+                loadedCount++;
+            } else {
+                errors.push(`Failed to place ${item.type} at (${item.gx}, ${item.gz}): ${res.reason}`);
+            }
+        });
+
+        return {
+            success: errors.length === 0,
+            loadedCount,
+            errors
+        };
+    }
+}

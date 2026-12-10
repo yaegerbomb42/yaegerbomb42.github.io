@@ -1,0 +1,12 @@
+import { type HTMLAttributes } from 'react'
+
+export function GlowCard({ className = '', children, ...rest }: HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div
+      className={`border-4 border-black bg-white block-shadow transition-transform hover:-translate-y-0.5 ${className}`}
+      {...rest}
+    >
+      {children}
+    </div>
+  )
+}

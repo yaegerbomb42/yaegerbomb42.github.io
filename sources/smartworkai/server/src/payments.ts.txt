@@ -1,0 +1,92 @@
+/**
+ * $1 batch unlock via Stripe Payment Link (preferred) or Checkout Session.
+ */
+
+export function stripeConfigured(): boolean {
+  return !!(process.env.STRIPE_PAYMENT_LINK_1 || process.env.STRIPE_SECRET_KEY);
+}
+
+export async function createCheckoutSession(opts: {
+  clientKey: string;
+  successUrl: string;
+  cancelUrl: string;
+}): Promise<{ url: string; sessionId: string }> {
+  const paymentLink = process.env.STRIPE_PAYMENT_LINK_1;
+  const secret = process.env.STRIPE_SECRET_KEY;
+
+  // Prefer Payment Link — matches the live Stripe product page
+  if (paymentLink) {
+    const url = new URL(paymentLink);
+    url.searchParams.set('client_reference_id', opts.clientKey);
+    const sessionId = `plink_${crypto.randomUUID()}`;
+    return { url: url.toString(), sessionId };
+  }
+
+  if (secret) {
+    const params = new URLSearchParams();
+    params.append('mode', 'payment');
+    params.append(
+      'success_url',
+      `${opts.successUrl}${opts.successUrl.includes('?') ? '&' : '?'}session_id={CHECKOUT_SESSION_ID}`,
+    );
+    params.append('cancel_url', opts.cancelUrl);
+    params.append('client_reference_id', opts.clientKey);
+    params.append('metadata[client_key]', opts.clientKey);
+    params.append('line_items[0][price_data][currency]', 'usd');
+    params.append('line_items[0][price_data][product_data][name]', 'SmartWorkAI — Extra 100-Prompt Pack');
+    params.append(
+      'line_items[0][price_data][product_data][description]',
+      'Unlock one additional batch of 10 AI prompts tailored to your work.',
+    );
+    params.append('line_items[0][price_data][unit_amount]', '100');
+    params.append('line_items[0][quantity]', '1');
+
+    const res = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${secret}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: params.toString(),
+    });
+
+    if (!res.ok) {
+      const err = await res.text();
+      throw new Error(`Stripe checkout failed: ${err.slice(0, 400)}`);
+    }
+
+    const data = (await res.json()) as { id: string; url: string };
+    if (!data.url || !data.id) throw new Error('Stripe returned no checkout URL');
+    return { url: data.url, sessionId: data.id };
+  }
+
+  throw new Error('Payment not configured. Set STRIPE_PAYMENT_LINK_1 or STRIPE_SECRET_KEY.');
+}
+
+export async function verifyCheckoutSession(sessionId: string): Promise<{
+  paid: boolean;
+  clientKey: string | null;
+}> {
+  const secret = process.env.STRIPE_SECRET_KEY;
+  if (!secret || sessionId.startsWith('plink_')) {
+    return { paid: false, clientKey: null };
+  }
+
+  const res = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
+    headers: { Authorization: `Bearer ${secret}` },
+  });
+
+  if (!res.ok) {
+    return { paid: false, clientKey: null };
+  }
+
+  const data = (await res.json()) as {
+    payment_status?: string;
+    client_reference_id?: string;
+    metadata?: { client_key?: string };
+  };
+
+  const paid = data.payment_status === 'paid';
+  const clientKey = data.client_reference_id || data.metadata?.client_key || null;
+  return { paid, clientKey };
+}

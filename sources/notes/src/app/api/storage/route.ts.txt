@@ -1,0 +1,129 @@
+import { NextResponse } from "next/server";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+interface ParsedStats {
+  totalBytes: number;
+  usedBytes: number;
+  availableBytes: number;
+  percent: number;
+}
+
+function parseDfLine(line: string): { size: number; used: number; available: number; percent: number } | null {
+  // df output: Filesystem      Size  Used Avail Use% Mounted on
+  // or with -B1 flag:         Filesystem     1B-blocks        Used    Available Use% Mounted on
+  const parts = line.trim().split(/\s+/);
+  if (parts.length < 6) return null;
+
+  const size = parseInt(parts[1], 10);
+  const used = parseInt(parts[2], 10);
+  const available = parseInt(parts[3], 10);
+  const percentStr = parts[4].replace("%", "");
+
+  if (isNaN(size) || isNaN(used) || isNaN(available) || isNaN(parseInt(percentStr, 10))) {
+    return null;
+  }
+
+  return { size, used, available, percent: parseInt(percentStr, 10) };
+}
+
+async function getDiskStats(storagePath: string): Promise<ParsedStats | null> {
+  try {
+    const { execSync } = await import("child_process");
+    const dfOutput = execSync(`df -B1 "${storagePath}"`).toString();
+    const lines = dfOutput.trim().split("\n");
+    const parsed = parseDfLine(lines[1]);
+
+    if (parsed) {
+      return {
+        totalBytes: parsed.size,
+        usedBytes: parsed.used,
+        availableBytes: parsed.available,
+        percent: parsed.percent,
+      };
+    }
+  } catch {
+    // df failed — fall through to app-level fallback
+  }
+  return null;
+}
+
+async function getAppBytes(): Promise<number> {
+  try {
+    const { prisma } = await import("@/lib/prisma");
+    const result = await prisma.file.aggregate({ _sum: { size: true } });
+    return result._sum.size ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 ** 4) return `${(bytes / 1024 ** 4).toFixed(2)} TB`;
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(2)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(2)} KB`;
+  return `${bytes} B`;
+}
+
+export async function GET() {
+  try {
+    const path = await import("path");
+    const storagePath = path.join(process.cwd(), "storage");
+
+    const diskStats = await getDiskStats(storagePath);
+
+    if (diskStats) {
+      // Real disk capacity — "used" is the total partition usage, not just our app
+      // "available" is what's left. We also compute app-specific bytes for the label.
+      const appBytes = await getAppBytes();
+
+      return NextResponse.json({
+        totalBytes: diskStats.totalBytes,
+        total: formatBytes(diskStats.totalBytes),
+        usedBytes: diskStats.usedBytes,
+        used: formatBytes(diskStats.usedBytes),
+        availableBytes: diskStats.availableBytes,
+        available: formatBytes(diskStats.availableBytes),
+        percent: diskStats.percent,
+        appBytes,
+        appUsed: formatBytes(appBytes),
+        source: "disk",
+      });
+    }
+
+    // Fallback: no df available (dev / Docker without df)
+    const appBytes = await getAppBytes();
+    const totalBytes = 10 * 1024 ** 3; // 10 GB fallback
+    const availableBytes = Math.max(0, totalBytes - appBytes);
+    const percent = totalBytes > 0 ? Math.round((appBytes / totalBytes) * 100) : 0;
+
+    return NextResponse.json({
+      totalBytes,
+      total: formatBytes(totalBytes),
+      usedBytes: appBytes,
+      used: formatBytes(appBytes),
+      availableBytes,
+      available: formatBytes(availableBytes),
+      percent,
+      appBytes,
+      appUsed: formatBytes(appBytes),
+      source: "app",
+    });
+  } catch (error) {
+    console.error("Storage API error:", error);
+    return NextResponse.json({
+      totalBytes: 0,
+      total: "0 GB",
+      usedBytes: 0,
+      used: "0 GB",
+      availableBytes: 0,
+      available: "0 GB",
+      percent: 0,
+      appBytes: 0,
+      appUsed: "0 B",
+      source: "error",
+    });
+  }
+}

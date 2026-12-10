@@ -1,0 +1,74 @@
+/**
+ * Normalize user-uploaded docs / code snippets into compact LLM context.
+ */
+
+export interface ContextAttachment {
+  name: string;
+  content: string;
+}
+
+const MAX_ATTACHMENTS = 12;
+const MAX_CHARS_PER_FILE = 24_000;
+const MAX_TOTAL_CHARS = 48_000;
+const MAX_NAME_LEN = 180;
+
+const TEXTISH_EXT = new Set([
+  'txt', 'md', 'markdown', 'json', 'csv', 'tsv', 'xml', 'html', 'htm', 'css', 'scss',
+  'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'py', 'rb', 'go', 'rs', 'java', 'kt', 'swift',
+  'c', 'h', 'cpp', 'hpp', 'cs', 'php', 'sql', 'sh', 'bash', 'zsh', 'yml', 'yaml', 'toml',
+  'ini', 'env', 'cfg', 'conf', 'dockerfile', 'makefile', 'gradle', 'properties', 'log',
+  'vue', 'svelte', 'astro', 'graphql', 'proto', 'r', 'scala', 'lua', 'pl', 'pm',
+]);
+
+export function isAllowedAttachmentName(name: string): boolean {
+  const base = name.split(/[/\\]/).pop() || name;
+  const lower = base.toLowerCase();
+  if (lower === 'dockerfile' || lower === 'makefile' || lower === 'jenkinsfile') return true;
+  const ext = lower.includes('.') ? lower.split('.').pop() || '' : '';
+  return TEXTISH_EXT.has(ext);
+}
+
+export function sanitizeAttachments(raw: unknown): ContextAttachment[] {
+  if (!Array.isArray(raw)) return [];
+
+  const out: ContextAttachment[] = [];
+  let total = 0;
+
+  for (const item of raw) {
+    if (out.length >= MAX_ATTACHMENTS) break;
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const name = String(rec.name || 'attachment.txt').trim().slice(0, MAX_NAME_LEN);
+    if (!name || !isAllowedAttachmentName(name)) continue;
+
+    let content = String(rec.content || '');
+    // Drop null bytes / obvious binary
+    if (content.includes('\u0000')) continue;
+    content = content.replace(/\r\n/g, '\n').trim();
+    if (content.length < 8) continue;
+
+    if (content.length > MAX_CHARS_PER_FILE) {
+      content = `${content.slice(0, MAX_CHARS_PER_FILE)}\n\n…[truncated]`;
+    }
+
+    if (total + content.length > MAX_TOTAL_CHARS) {
+      const remain = MAX_TOTAL_CHARS - total;
+      if (remain < 200) break;
+      content = `${content.slice(0, remain)}\n\n…[truncated]`;
+    }
+
+    out.push({ name, content });
+    total += content.length;
+    if (total >= MAX_TOTAL_CHARS) break;
+  }
+
+  return out;
+}
+
+export function buildContextBlock(attachments: ContextAttachment[]): string {
+  if (!attachments.length) return '';
+  const parts = attachments.map(
+    (a, i) => `--- FILE ${i + 1}: ${a.name} ---\n${a.content}`,
+  );
+  return `Additional context files (${attachments.length}):\n\n${parts.join('\n\n')}`;
+}

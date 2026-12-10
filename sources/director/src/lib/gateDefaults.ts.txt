@@ -1,0 +1,67 @@
+import type { DirectiveKind, GateConfig, GateDefinition } from './api.js';
+
+/**
+ * Built-in gate defaults per kind (Phase 10 design §7.2, layer 3).
+ *
+ * This is a mirror of `GATE_DEFAULTS` in `packages/core/src/cycle/gates.ts`
+ * — the code source of truth. The web cannot import `@director/core`
+ * (it would drag the engine into the browser bundle), so the mirror
+ * lives here; keep the two in agreement (labels, ids, params, order).
+ * The agreement test for the core table is
+ * `packages/core/src/cycle/gates.test.ts`; if a label or id changes
+ * there, change it here too.
+ */
+export const BUILTIN_GATE_DEFAULTS: Record<DirectiveKind, GateDefinition[]> = {
+  improve: [
+    { id: 'visual-diff', label: 'before/after screenshots or run-through visibly differ', required: true, params: {} },
+    { id: 'playtest', label: 'playtest notes improved', required: true, params: {} },
+  ],
+  'add-content': [
+    { id: 'content-reachable', label: 'new content reachable and working in a real run', required: true, params: {} },
+  ],
+  harden: [
+    { id: 'failing-then-passing', label: 'new failing tests written then passing', required: true, params: {} },
+    { id: 'no-regressions', label: 'no regressions', required: true, params: {} },
+  ],
+  security: [
+    { id: 'findings-fixed', label: 'findings fixed with a regression test each', required: true, params: {} },
+    { id: 'no-new-findings', label: 'no new findings', required: true, params: {} },
+  ],
+  port: [
+    { id: 'inventory', label: 'feature inventory of the source', required: true, params: {} },
+    { id: 'parity', label: 'feature inventory of the source matched in target', required: true, params: { threshold: 0.8 } },
+    { id: 'parity-tests-pass', label: 'parity tests pass', required: true, params: {} },
+  ],
+  custom: [],
+};
+
+/** The gate-definition version the built-ins above were copied from. */
+export const BUILTIN_GATE_VERSION = 1;
+
+export const GATE_KINDS: DirectiveKind[] = [
+  'improve',
+  'add-content',
+  'harden',
+  'security',
+  'port',
+  'custom',
+];
+
+export function gateKindLabel(kind: DirectiveKind): string {
+  return kind === 'add-content' ? 'Add content' : kind.charAt(0).toUpperCase() + kind.slice(1);
+}
+
+/** Fresh built-in default config for a kind (never customized). */
+export function builtinGateConfig(kind: DirectiveKind): GateConfig {
+  return {
+    version: BUILTIN_GATE_VERSION,
+    focus: '',
+    gates: BUILTIN_GATE_DEFAULTS[kind].map((g) => ({ ...g, params: { ...g.params } })),
+    customized: false,
+  };
+}
+
+/** Known gate ids for a kind (empty for `custom` — any id is allowed). */
+export function knownGateIds(kind: DirectiveKind): string[] {
+  return BUILTIN_GATE_DEFAULTS[kind].map((g) => g.id);
+}

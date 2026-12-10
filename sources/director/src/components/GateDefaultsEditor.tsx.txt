@@ -1,0 +1,293 @@
+import { useState } from 'react';
+import { Button, Chip, Input, Select, Toggle } from '@director/ui';
+import { type DirectiveKind, type GateConfig, type GateDefinition } from '../lib/api.js';
+import {
+  BUILTIN_GATE_DEFAULTS,
+  BUILTIN_GATE_VERSION,
+  builtinGateConfig,
+  gateKindLabel,
+  knownGateIds,
+} from '../lib/gateDefaults.js';
+
+/**
+ * Full gate editor for one kind's global defaults (Phase 10 design
+ * §7.1.2, D-102 scope) — the counterpart of the Phase 9 directive-card
+ * inline editor, editing the global layer instead of one directive.
+ *
+ * Fully controlled: `value` is the current global default for the kind
+ * (null = no override, the built-in defaults apply); every edit calls
+ * `onChange` with the new config, and the parent persists it with the
+ * section save. "Reset to built-in defaults" writes the built-in config
+ * as the default (the PUT record schema has no null to clear with, and
+ * a stored built-in config resolves identically to no override).
+ * Built-in kinds only accept their known gate ids; `custom` accepts any id.
+ */
+
+function paramInputProps(key: string, value: string | number | boolean): {
+  type: 'text' | 'number';
+  step?: string;
+  min?: string;
+  max?: string;
+  hint?: string;
+} {
+  if (typeof value === 'number') {
+    if (key === 'threshold') {
+      return {
+        type: 'number',
+        step: '0.01',
+        min: '0',
+        max: '1',
+        hint: 'Parity threshold, greater than 0 and at most 1.',
+      };
+    }
+    return { type: 'number', step: '1' };
+  }
+  return { type: 'text' };
+}
+
+export function GateDefaultsEditor({
+  kind,
+  value,
+  customizedDirectives,
+  onChange,
+}: {
+  kind: DirectiveKind;
+  value: GateConfig | null;
+  /** Directive texts (selected project) with a customized override for
+   * this kind — those will NOT pick up a changed global default. */
+  customizedDirectives: string[];
+  onChange: (config: GateConfig | null) => void;
+}): React.ReactNode {
+  const [error, setError] = useState<string | null>(null);
+  const [newId, setNewId] = useState('');
+  const [newLabel, setNewLabel] = useState('');
+  const [newKnownId, setNewKnownId] = useState('');
+
+  const shownGates: GateDefinition[] = value?.gates ?? BUILTIN_GATE_DEFAULTS[kind];
+  const isOverride =
+    value !== null &&
+    JSON.stringify(value.gates) !== JSON.stringify(BUILTIN_GATE_DEFAULTS[kind]);
+  const knownIds = knownGateIds(kind);
+  const addableKnown = knownIds.filter((id) => !shownGates.some((g) => g.id === id));
+
+  function emit(gates: GateDefinition[]): void {
+    setError(null);
+    onChange({
+      version: BUILTIN_GATE_VERSION,
+      focus: value?.focus ?? '',
+      gates,
+      customized: true,
+    });
+  }
+
+  function validate(gates: GateDefinition[]): string | null {
+    const seen = new Set<string>();
+    for (const gate of gates) {
+      if (gate.id.trim().length === 0) return 'Gate id must not be empty.';
+      if (seen.has(gate.id)) return `Duplicate gate id: ${gate.id}.`;
+      seen.add(gate.id);
+      if (kind !== 'custom' && !knownIds.includes(gate.id)) {
+        return `Unknown gate id for kind ${kind}: ${gate.id}.`;
+      }
+      if (gate.label.trim().length === 0) return `Gate ${gate.id} has an empty label.`;
+      const threshold = gate.params['threshold'];
+      if (gate.id === 'parity' && threshold !== undefined) {
+        if (typeof threshold !== 'number' || !(threshold > 0 && threshold <= 1)) {
+          return 'Parity threshold must be a number greater than 0 and at most 1.';
+        }
+      }
+    }
+    return null;
+  }
+
+  function updateGate(gateId: string, patch: Partial<GateDefinition>): void {
+    const next = shownGates.map((g) => (g.id === gateId ? { ...g, ...patch, params: { ...g.params, ...(patch.params ?? {}) } } : g));
+    const problem = validate(next);
+    if (problem !== null) {
+      setError(problem);
+      return;
+    }
+    emit(next);
+  }
+
+  function removeGate(gateId: string): void {
+    emit(shownGates.filter((g) => g.id !== gateId));
+  }
+
+  function addGate(): void {
+    if (kind === 'custom') {
+      const id = newId.trim();
+      const label = newLabel.trim();
+      if (id.length === 0 || label.length === 0) {
+        setError('A custom gate needs both an id and a label.');
+        return;
+      }
+      if (shownGates.some((g) => g.id === id)) {
+        setError(`Duplicate gate id: ${id}.`);
+        return;
+      }
+      emit([...shownGates, { id, label, required: true, params: {} }]);
+      setNewId('');
+      setNewLabel('');
+      return;
+    }
+    if (newKnownId.length === 0) {
+      setError('Pick a gate to add.');
+      return;
+    }
+    const builtin = BUILTIN_GATE_DEFAULTS[kind].find((g) => g.id === newKnownId);
+    if (builtin === undefined) {
+      setError(`Unknown gate id for kind ${kind}: ${newKnownId}.`);
+      return;
+    }
+    emit([...shownGates, { ...builtin, params: { ...builtin.params } }]);
+    setNewKnownId('');
+  }
+
+  return (
+    <div className="rounded-lg border border-border bg-surface-raised px-3 py-3">
+      <div className="flex flex-wrap items-baseline gap-2">
+        <h3 className="text-sm font-medium">{gateKindLabel(kind)}</h3>
+        {isOverride ? (
+          <Chip tone="accent">Global default set</Chip>
+        ) : (
+          <Chip>Built-in default</Chip>
+        )}
+        {value !== null && value.version !== BUILTIN_GATE_VERSION && (
+          <span className="text-xs text-text-muted">
+            Built-in gate definitions changed since you set these defaults (version {value.version} →{' '}
+            {BUILTIN_GATE_VERSION}) — review.
+          </span>
+        )}
+      </div>
+      {customizedDirectives.length > 0 && (
+        <p className="mt-1 text-xs text-text-muted">
+          Customized on (selected project — these keep their own gates and will not change):{' '}
+          {customizedDirectives.map((t) => `“${t}”`).join(', ')}
+        </p>
+      )}
+      {shownGates.length === 0 ? (
+        <p className="mt-2 text-sm text-text-muted">
+          No gates in the default for this kind — custom gates are derived during Plan.
+        </p>
+      ) : (
+        <ul className="mt-2 space-y-3">
+          {shownGates.map((gate) => (
+            <li key={gate.id} className="rounded-lg border border-border bg-surface px-3 py-2">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                <span className="font-mono text-xs text-text-muted">{gate.id}</span>
+                <Chip>{gate.required ? 'Required' : 'Optional'}</Chip>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  aria-label={`${gate.required ? 'Make optional' : 'Make required'}: ${gate.label}`}
+                  onClick={() => updateGate(gate.id, { required: !gate.required })}
+                >
+                  {gate.required ? 'Make optional' : 'Make required'}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Remove gate ${gate.label}`}
+                  onClick={() => removeGate(gate.id)}
+                >
+                  Remove
+                </Button>
+              </div>
+              <div className="mt-2">
+                <Input
+                  id={`gate-default-${kind}-${gate.id}-label`}
+                  label="Label"
+                  value={gate.label}
+                  onChange={(event) => updateGate(gate.id, { label: event.target.value })}
+                />
+              </div>
+              {Object.entries(gate.params).map(([key, paramValue]) => {
+                if (typeof paramValue === 'boolean') {
+                  return (
+                    <div key={key} className="mt-2">
+                      <Toggle
+                        checked={paramValue}
+                        label={key}
+                        onCheckedChange={(checked) =>
+                          updateGate(gate.id, { params: { [key]: checked } })
+                        }
+                      />
+                    </div>
+                  );
+                }
+                const props = paramInputProps(key, paramValue);
+                return (
+                  <div key={key} className="mt-2">
+                    <Input
+                      id={`gate-default-${kind}-${gate.id}-${key}`}
+                      label={key}
+                      {...(props.hint !== undefined ? { hint: props.hint } : {})}
+                      type={props.type}
+                      step={props.step}
+                      min={props.min}
+                      max={props.max}
+                      value={String(paramValue)}
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        updateGate(gate.id, {
+                          params: { [key]: props.type === 'number' ? Number(raw) : raw },
+                        });
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-3 flex flex-wrap items-end gap-2">
+        {kind === 'custom' ? (
+          <>
+            <Input
+              id={`gate-default-${kind}-new-id`}
+              label="New gate id"
+              value={newId}
+              onChange={(event) => setNewId(event.target.value)}
+              placeholder="e.g. cli-output-mentions-x"
+            />
+            <Input
+              id={`gate-default-${kind}-new-label`}
+              label="New gate label"
+              value={newLabel}
+              onChange={(event) => setNewLabel(event.target.value)}
+              placeholder="e.g. CLI output mentions the feature"
+            />
+          </>
+        ) : (
+          <Select
+            label="Add a gate"
+            value={newKnownId}
+            onChange={(event) => setNewKnownId(event.target.value)}
+            options={[
+              { value: '', label: 'Pick a gate…' },
+              ...addableKnown.map((id) => ({
+                value: id,
+                label: BUILTIN_GATE_DEFAULTS[kind].find((g) => g.id === id)?.label ?? id,
+              })),
+            ]}
+          />
+        )}
+        <Button variant="secondary" size="sm" disabled={kind !== 'custom' && addableKnown.length === 0} onClick={addGate}>
+          Add gate
+        </Button>
+        {isOverride && (
+          <Button variant="ghost" size="sm" onClick={() => onChange(builtinGateConfig(kind))}>
+            Reset to built-in defaults
+          </Button>
+        )}
+      </div>
+      {error !== null && (
+        <p role="alert" className="mt-2 text-sm text-failed">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

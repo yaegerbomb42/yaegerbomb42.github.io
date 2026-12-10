@@ -1,0 +1,262 @@
+import React, { useEffect, useRef, useCallback, useState } from 'react';
+
+/**
+ * CalCharacter3D — CSS-based 3D Calendar Bot (Simple Nice 3D Version)
+ * Features: LERP mouse physics, expression states, speech bubble, float animation
+ */
+
+const EMOTION_MAP = {
+  idle:        'normal',
+  processing:  'thinking',     
+  thinking:    'thinking',
+  celebrating: 'happy',
+  excited:     'happy',
+  confused:    'curious',
+  surprised:   'curious',
+  bored:       'curious',
+  'focus_sentry': 'thinking',
+  'pointing-left': 'curious',
+};
+
+const TALKING_PHRASES = [
+  "I found a time for your meeting!",
+  "Let's get that scheduled! 📅",
+  "On it!",
+  "Got it, making it happen!",
+  "Looks like you're all set! ✨",
+  "I'll take care of it.",
+];
+
+const CalCharacter3D = ({
+  emotion = 'idle',
+  isTalking = false,
+  size = 'medium',
+  className = '',
+  speechText = null,
+}) => {
+  const rootRef = useRef(null);
+  const wrapperRef = useRef(null);
+
+  // LERP physics state
+  const lerp = useRef({
+    mouseX: 0, mouseY: 0,
+    targetTiltX: 0, targetTiltY: 0,
+    currentTiltX: 0, currentTiltY: 0,
+    targetEyeX: 0, targetEyeY: 0,
+    currentEyeX: 0, currentEyeY: 0,
+    idleTimer: 0,
+    isIdle: false,
+    botState: 'normal',
+    rafId: null,
+  });
+
+  const [speechVisible, setSpeechVisible] = useState(false);
+  const [speechContent, setSpeechContent] = useState('');
+  const [wrapperClass, setWrapperClass] = useState('cal-bot-3d-wrapper');
+
+  const motionState = EMOTION_MAP[emotion] || 'normal';
+
+  useEffect(() => {
+    const ref = lerp.current;
+    
+    let classes = 'cal-bot-3d-wrapper';
+    if (motionState === 'happy') classes += ' cal-state-happy';
+    else if (motionState === 'thinking') classes += ' cal-state-thinking';
+    else if (motionState === 'curious') classes += ' cal-state-curious';
+    if (isTalking) classes += ' cal-is-talking';
+
+    ref.botState = motionState;
+    setWrapperClass(classes);
+
+    let timer;
+    if (isTalking && speechText) {
+      setSpeechContent(speechText);
+      setSpeechVisible(true);
+    } else if (isTalking) {
+      const phrase = TALKING_PHRASES[Math.floor(Math.random() * TALKING_PHRASES.length)];
+      setSpeechContent(phrase);
+      setSpeechVisible(true);
+      timer = setTimeout(() => setSpeechVisible(false), 2500);
+    } else {
+      setSpeechVisible(false);
+    }
+
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+  }, [isTalking, motionState, speechText]);
+
+  useEffect(() => {
+    let timer;
+    if (speechText) {
+      setSpeechContent(speechText);
+      setSpeechVisible(true);
+      timer = setTimeout(() => setSpeechVisible(false), 3500);
+    }
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+  }, [speechText]);
+
+  const animate = useCallback(() => {
+    const ref = lerp.current;
+    const root = rootRef.current;
+    if (!root) return;
+
+    const centerX = window.innerWidth / 2;
+    const centerY = window.innerHeight / 2;
+
+    if (!ref.isIdle && ref.botState === 'normal') {
+      ref.targetTiltX = ((ref.mouseX - centerX) / centerX) * 25; 
+      ref.targetTiltY = ((ref.mouseY - centerY) / centerY) * 25;
+      
+      ref.targetEyeX = ((ref.mouseX - centerX) / centerX) * 18;
+      ref.targetEyeY = ((ref.mouseY - centerY) / centerY) * 18;
+    } else if (ref.botState === 'happy') {
+      ref.targetTiltX = 0;
+      ref.targetTiltY = -15;
+      ref.targetEyeY = -10;
+    } else if (ref.botState === 'thinking') {
+      ref.targetTiltX = (Math.random() - 0.5) * 15;
+      ref.targetEyeX = (Math.random() - 0.5) * 10;
+    } else if (ref.isIdle || ref.botState === 'curious') {
+      // handled by timer
+    }
+
+    ref.currentTiltX += (ref.targetTiltX - ref.currentTiltX) * 0.08;
+    ref.currentTiltY += (ref.targetTiltY - ref.currentTiltY) * 0.08;
+    ref.currentEyeX += (ref.targetEyeX - ref.currentEyeX) * 0.15;
+    ref.currentEyeY += (ref.targetEyeY - ref.currentEyeY) * 0.15;
+
+    root.style.setProperty('--tilt-x', ref.currentTiltX);
+    root.style.setProperty('--tilt-y', ref.currentTiltY);
+    root.style.setProperty('--eye-x', ref.currentEyeX);
+    root.style.setProperty('--eye-y', ref.currentEyeY);
+
+    ref.idleTimer++;
+    if (ref.idleTimer > 150 && ref.botState === 'normal' && !ref.isIdle) {
+      ref.isIdle = true;
+      ref.botState = 'curious';
+      setWrapperClass('cal-bot-3d-wrapper cal-state-curious');
+      
+      ref.targetTiltX = (Math.random() - 0.5) * 40;
+      ref.targetTiltY = (Math.random() - 0.5) * 20;
+      ref.targetEyeX = (Math.random() - 0.5) * 30;
+      ref.targetEyeY = (Math.random() - 0.5) * 20;
+
+      setTimeout(() => {
+        if (lerp.current.isIdle) {
+          lerp.current.isIdle = false;
+          lerp.current.botState = 'normal';
+          setWrapperClass('cal-bot-3d-wrapper');
+          lerp.current.idleTimer = 0;
+          lerp.current.targetTiltX = 0;
+          lerp.current.targetTiltY = 0;
+          lerp.current.targetEyeX = 0;
+          lerp.current.targetEyeY = 0;
+        }
+      }, 3000);
+    }
+
+    ref.rafId = requestAnimationFrame(animate);
+  }, []);
+
+  useEffect(() => {
+    const ref = lerp.current;
+    ref.mouseX = window.innerWidth / 2;
+    ref.mouseY = window.innerHeight / 2;
+
+    const handleMouseMove = (e) => {
+      ref.mouseX = e.clientX;
+      ref.mouseY = e.clientY;
+      if (ref.isIdle) {
+        ref.isIdle = false;
+        ref.idleTimer = 0;
+        if(ref.botState === 'curious') {
+           ref.botState = 'normal';
+           setWrapperClass('cal-bot-3d-wrapper');
+        }
+      }
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    ref.rafId = requestAnimationFrame(animate);
+
+    const blinkInterval = setInterval(() => {
+      const wrapper = wrapperRef.current;
+      if (!wrapper) return;
+      const state = lerp.current.botState;
+      if (state !== 'happy' && state !== 'thinking') {
+        wrapper.classList.add('cal-is-blinking');
+        setTimeout(() => wrapper.classList.remove('cal-is-blinking'), 150);
+        if (Math.random() > 0.7) {
+          setTimeout(() => {
+            wrapper.classList.add('cal-is-blinking');
+            setTimeout(() => wrapper.classList.remove('cal-is-blinking'), 150);
+          }, 250);
+        }
+      }
+    }, 4000);
+
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      cancelAnimationFrame(ref.rafId);
+      clearInterval(blinkInterval);
+    };
+  }, [animate]);
+
+  const scale = size === 'mini' ? 0.35 : size === 'small' ? 0.45 : size === 'large' ? 0.9 : 0.65;
+
+  return (
+    <div
+      ref={rootRef}
+      className={`cal-bot-float-container ${className}`}
+      style={{
+        '--tilt-x': 0,
+        '--tilt-y': 0,
+        '--eye-x': 0,
+        '--eye-y': 0,
+        '--body-scale': scale,
+        '--body-z-rot': '0deg',
+        position: 'relative',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        transform: `scale(${scale})`,
+        transformOrigin: 'center top',
+      }}
+    >
+      {/* Speech Bubble */}
+      <div className={`cal-speech-bubble ${speechVisible ? 'show-speech' : ''}`}>
+        {speechContent}
+      </div>
+
+      {/* 3D Bot Wrapper with physics */}
+      <div
+        ref={wrapperRef}
+        className={wrapperClass}
+      >
+        <div className="cal-binder-rings">
+          <div className="cal-ring" />
+          <div className="cal-ring" />
+        </div>
+        <div className="cal-bot-body">
+          <div className="cal-bot-screen">
+            <div className="cal-face-container">
+              <div className="cal-eyes">
+                <div className="cal-eye cal-eye-left" />
+                <div className="cal-eye cal-eye-right" />
+              </div>
+              <div className="cal-mouth" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Drop shadow */}
+      <div className="cal-bot-shadow" />
+    </div>
+  );
+};
+
+export default CalCharacter3D;

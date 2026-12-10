@@ -1,0 +1,1082 @@
+'use server';
+
+import { cookies } from 'next/headers';
+import { db, hashPassword, generateSalt } from '../lib/db';
+import { Task, parseLocal } from '../lib/flow-engine';
+import crypto from 'crypto';
+import { sessionCtx } from '../lib/session-ctx';
+
+async function readSessionId(): Promise<string | undefined> {
+  const ctx = sessionCtx.getStore();
+  if (ctx) return ctx.token ?? undefined;
+  return (await cookies()).get('aria_session')?.value;
+}
+
+async function writeSessionId(sessionId: string) {
+  const ctx = sessionCtx.getStore();
+  if (ctx) { ctx.token = sessionId; ctx.issued = sessionId; return; }
+  (await cookies()).set('aria_session', sessionId, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    maxAge: 60 * 60 * 24 * 7,
+    path: '/',
+  });
+}
+
+async function clearSessionId() {
+  const ctx = sessionCtx.getStore();
+  if (ctx) { ctx.token = null; ctx.cleared = true; return; }
+  (await cookies()).delete('aria_session');
+}
+
+// REMOVED - Redundant with SwarmConnect integration
+// WatsonX token management is no longer needed since SwarmConnect provides access to multiple models
+// let watsonxToken: string | null = null;
+// let watsonxTokenExpiry = 0;
+
+/**
+ * Custom fetch wrapper that implements a strict timeout using AbortController.
+ * This guarantees that slow network gateways instantly failover instead of hanging the UI.
+ */
+async function fetchWithTimeout(resource: string, options: RequestInit & { timeout?: number }) {
+  const { timeout = 4000 } = options;
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeout);
+  
+  try {
+    const response = await fetch(resource, {
+      ...options,
+      signal: controller.signal
+    });
+    return response;
+  } finally {
+    clearTimeout(id);
+  }
+}
+
+// REMOVED - Redundant with SwarmConnect integration
+// WatsonX authentication is no longer needed since SwarmConnect is the primary AI service
+// /**
+//  * Retrieves a valid WatsonX IAM OAuth token with memory caching.
+//  */
+// async function getWatsonXToken(): Promise<string> {
+//   const apiKey = process.env.VITE_IBM_WATSONX_API_KEY || "_pS9VW8A5ZLhU8tE_qKb_PY0HxFBuWJ8r78zumr-Wv5P";
+//   if (!apiKey) {
+//     throw new Error('WATSONX_API_KEY is not configured');
+//   }
+//
+//   if (watsonxToken && Date.now() < watsonxTokenExpiry - 60000) {
+//     return watsonxToken;
+//   }
+//
+//   try {
+//     const response = await fetchWithTimeout('https://iam.cloud.ibm.com/identity/token', {
+//       method: 'POST',
+//       headers: {
+//         'Content-Type': 'application/x-www-form-urlencoded',
+//         'Accept': 'application/json',
+//       },
+//       body: `grant_type=urn:ibm:params:oauth:grant-type:apikey&apikey=${encodeURIComponent(apiKey)}`,
+//       timeout: 4000,
+//     });
+//
+//     if (!response.ok) {
+//       throw new Error(`Failed to get IAM token: ${response.statusText}`);
+//     }
+//
+//     const data = await response.json();
+//     const token = data.access_token as string;
+//     watsonxToken = token;
+//     watsonxTokenExpiry = Date.now() + (data.expires_in * 1000);
+//     return token;
+//   } catch (error) {
+//     console.error('Failed to authenticate with IBM IAM:', error);
+//     throw error;
+//   }
+// }
+
+const ARIA_SYSTEM_PROMPT = `You are ARIA, an intelligent dopamine-driven task parsing engine.
+Your goal is to parse raw user input into structured task JSON strictly following what the user provided.
+
+CRITICAL RULES & CONSTRAINTS:
+1. STRICT USER INTENT & NO FABRICATION:
+   - Extract context ONLY from the user's input.
+   - NEVER hallucinate, invent, extrapolate, or expand a single objective into sub-steps, sub-projects, or a multi-step roadmap.
+   - If the user enters a single task like "create robot", the resulting output MUST be exactly one task with title "Create robot" (or "create robot"). NEVER create 10-15 design, coding, or assembly steps unless the user explicitly typed them out as distinct tasks.
+2. MULTIPLE ITEMS SEGMENTATION:
+   - When the user provides multiple tasks in one prompt (separated by commas, newlines, semicolons, bullet points, numbers, or conjunctions like "and", "also", "then"), create SEPARATE individual todo items for each distinct task.
+   - Example: "buy milk, fix server memory leak and call mom" -> 3 separate tasks: "Buy milk", "Fix server memory leak", "Call mom".
+3. HIGHLY ACCURATE TIME ESTIMATES & DIFFICULTY RATINGS:
+   - "durationMin": Highly realistic estimated time in minutes reflecting true execution time:
+     * Quick chore / ping / note: 5 to 15 mins
+     * Standard chore / review / call: 20 to 45 mins
+     * Deep work / feature build / design: 60 to 180 mins
+     * Massive build / mega-task (e.g., "create robot"): realistic long-duration estimate (e.g. 240, 480, or 600 mins). Do NOT artificially cap or break it into sub-tasks.
+   - "difficulty": Nuanced, accurate difficulty score from 1 to 100 based on cognitive complexity and effort:
+     * 1-20: Trivial / routine (e.g., reply to text, drink water, take out trash)
+     * 21-50: Standard execution (e.g., call mom, pay bill, update ticket)
+     * 51-85: High focus & technical challenge (e.g., fix memory leak, draft architecture, write tests)
+     * 86-100: Boss level / extreme complexity (e.g., build complex machine/robot, production zero-downtime migration)
+     * Avoid flat round numbers; provide realistic ratings (e.g., 14, 38, 65, 87, 92).
+4. "priority": 'high', 'medium', or 'low'.
+   - High: Urgent, critical, blockers, security, or immediate tasks.
+   - Medium: Standard priority, scheduled, important.
+   - Low: Backlog, casual, non-time-sensitive.
+
+You MUST return ONLY a valid, parseable JSON array. No explanations, no markdown wrappers, no preambles.
+Format:
+[
+  {
+    "title": "Task title",
+    "priority": "high" | "medium" | "low",
+    "durationMin": number,
+    "difficulty": number
+  }
+]`;
+
+/**
+ * Queries the SwarmConnect Gateway securely using groq-pool (Qwen 3.8 27B).
+ * SwarmConnect auto-rotates multiple API keys and cascades gracefully to ensure 100% request reliability.
+ */
+export async function curateTasksWithSwarmConnect(input: string): Promise<Array<{ title: string; priority: 'high' | 'medium' | 'low'; durationMin: number; difficulty?: number }>> {
+  const payload = {
+    model: "groq-pool",
+    messages: [
+      { role: "system", content: ARIA_SYSTEM_PROMPT },
+      { role: "user", content: input }
+    ],
+    temperature: 0.1,
+  };
+
+  // Prioritize swarmconnect.site/v1 or internal service /v1
+  const swarmEndpoint = process.env.VITE_SWARMCONNECT_ENDPOINT || 'https://147-224-158-118.sslip.io/api/v1/chat/completions';
+  const swarmApiKey = process.env.VITE_SWARMCONNECT_BEARER_TOKEN || 'yaeger';
+  const response = await fetchWithTimeout(swarmEndpoint, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${swarmApiKey}`,
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    },
+    body: JSON.stringify(payload),
+    timeout: 10000,
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`SwarmConnect completion failed (${response.status}): ${errorText}`);
+  }
+
+  const data = await response.json();
+  if (data.choices && data.choices[0] && data.choices[0].message) {
+    const rawText = data.choices[0].message.content.trim();
+    
+    // Clean up markdown block wraps or extra preambles if the LLM included them
+    let cleanText = rawText;
+    if (cleanText.startsWith("```json")) {
+      cleanText = cleanText.substring(7);
+    } else if (cleanText.startsWith("```")) {
+      cleanText = cleanText.substring(3);
+    }
+    if (cleanText.endsWith("```")) {
+      cleanText = cleanText.substring(0, cleanText.length - 3);
+    }
+    cleanText = cleanText.trim();
+
+    try {
+      return JSON.parse(cleanText);
+    } catch (err) {
+      // Robust extract JSON array regex
+      const match = cleanText.match(/\[\s*\{[\s\S]*\}\s*\]/);
+      if (match) {
+        return JSON.parse(match[0]);
+      }
+      throw err;
+    }
+  }
+
+  throw new Error('No choices returned from SwarmConnect');
+}
+
+/**
+ * Queries Gemini 2.5 Flash to parse a raw thought-dump, dynamically calculating difficulty and duration.
+ */
+export async function curateTasksWithGemini(input: string): Promise<Array<{ title: string; priority: 'high' | 'medium' | 'low'; durationMin: number; difficulty?: number }>> {
+  const keysStr = process.env.VITE_GEMMA_API_KEY || '';
+  const keys = keysStr.split(',').map(k => k.trim()).filter(Boolean);
+  if (keys.length === 0) {
+    throw new Error('VITE_GEMMA_API_KEY is not configured');
+  }
+
+  let lastError: any = null;
+  for (const apiKey of keys) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+      const payload = {
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: `${ARIA_SYSTEM_PROMPT}\n\nUser Input to Parse:\n${input}` }
+            ]
+          }
+        ],
+        generationConfig: {
+          responseMimeType: "application/json",
+          temperature: 0.2
+        }
+      };
+
+      const response = await fetchWithTimeout(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(payload),
+        timeout: 10000,
+      });
+
+      if (!response.ok) {
+        throw new Error(`Gemini API returned status ${response.status}: ${await response.text()}`);
+      }
+
+      const resData = await response.json();
+      const text = resData?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) {
+        throw new Error('Invalid response structure from Gemini API');
+      }
+
+      return JSON.parse(text.trim());
+    } catch (err) {
+      console.error(`Gemini API call failed with key: ${apiKey.substring(0, 6)}...`, err);
+      lastError = err;
+    }
+  }
+
+  throw lastError || new Error('All Gemini API keys failed');
+}
+
+/**
+ * Queries Cerebras API using llama3-type models (like gpt-oss-120b) to parse tasks with smart metrics.
+ */
+export async function curateTasksWithCerebras(input: string): Promise<Array<{ title: string; priority: 'high' | 'medium' | 'low'; durationMin: number; difficulty?: number }>> {
+  const keysStr = process.env.VITE_CEREBRAS_API_KEY || '';
+  const keys = keysStr.split(',').map(k => k.trim()).filter(Boolean);
+  if (keys.length === 0) {
+    throw new Error('VITE_CEREBRAS_API_KEY is not configured');
+  }
+
+  let lastError: any = null;
+  for (const apiKey of keys) {
+    try {
+      const response = await fetchWithTimeout("https://api.cerebras.ai/v1/chat/completions", {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          model: "gpt-oss-120b",
+          messages: [
+            { role: "system", content: ARIA_SYSTEM_PROMPT },
+            { role: "user", content: input }
+          ],
+          temperature: 0.2,
+          response_format: { type: "json_object" }
+        }),
+        timeout: 10000,
+      });
+
+      if (!response.ok) {
+        throw new Error(`Cerebras API returned status ${response.status}: ${await response.text()}`);
+      }
+
+      const resData = await response.json();
+      const text = resData?.choices?.[0]?.message?.content?.trim();
+      if (!text) {
+        throw new Error('Invalid response structure from Cerebras API');
+      }
+
+      let parsed = JSON.parse(text);
+      if (!Array.isArray(parsed) && typeof parsed === 'object') {
+        if (Array.isArray(parsed.tasks)) parsed = parsed.tasks;
+        else if (Array.isArray(parsed.list)) parsed = parsed.list;
+        else parsed = [parsed];
+      }
+      return parsed;
+    } catch (err) {
+      console.error(`Cerebras API call failed with key: ${apiKey.substring(0, 6)}...`, err);
+      lastError = err;
+    }
+  }
+
+  throw lastError || new Error('All Cerebras API keys failed');
+}
+
+/**
+ * Queries Groq API pool to parse tasks with smart metrics.
+ */
+export async function curateTasksWithGroq(input: string): Promise<Array<{ title: string; priority: 'high' | 'medium' | 'low'; durationMin: number; difficulty?: number }>> {
+  const keysStr = process.env.GROQ_API_KEYS || process.env.VITE_GROQ_API_KEY || '';
+  const keys = keysStr.split(',').map(k => k.trim()).filter(Boolean);
+  if (keys.length === 0) {
+    throw new Error('GROQ_API_KEYS is not configured');
+  }
+
+  const model = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
+  let lastError: any = null;
+  for (const apiKey of keys) {
+    try {
+      const response = await fetchWithTimeout("https://api.groq.com/openai/v1/chat/completions", {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: ARIA_SYSTEM_PROMPT },
+            { role: "user", content: input }
+          ],
+          temperature: 0.2,
+          response_format: { type: "json_object" }
+        }),
+        timeout: 10000,
+      });
+
+      if (!response.ok) {
+        throw new Error(`Groq API returned status ${response.status}: ${await response.text()}`);
+      }
+
+      const resData = await response.json();
+      const text = resData?.choices?.[0]?.message?.content?.trim();
+      if (!text) {
+        throw new Error('Invalid response structure from Groq API');
+      }
+
+      let parsed = JSON.parse(text);
+      if (!Array.isArray(parsed) && typeof parsed === 'object') {
+        if (Array.isArray(parsed.tasks)) parsed = parsed.tasks;
+        else if (Array.isArray(parsed.list)) parsed = parsed.list;
+        else parsed = [parsed];
+      }
+      return parsed;
+    } catch (err) {
+      console.error(`Groq API call failed with key: ${apiKey.substring(0, 8)}...`, err);
+      lastError = err;
+    }
+  }
+
+  throw lastError || new Error('All Groq API keys failed');
+}
+
+/**
+ * Queries Mistral API to parse tasks with smart metrics.
+ */
+export async function curateTasksWithMistral(input: string): Promise<Array<{ title: string; priority: 'high' | 'medium' | 'low'; durationMin: number; difficulty?: number }>> {
+  const keysStr = process.env.MISTRAL_API_KEYS || process.env.VITE_MISTRAL_API_KEY || '';
+  const keys = keysStr.split(',').map(k => k.trim()).filter(Boolean);
+  if (keys.length === 0) {
+    throw new Error('VITE_MISTRAL_API_KEY is not configured');
+  }
+
+  const model = process.env.MISTRAL_MODEL || 'codestral-latest';
+  let lastError: any = null;
+  for (const apiKey of keys) {
+    try {
+      const response = await fetchWithTimeout("https://api.mistral.ai/v1/chat/completions", {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: ARIA_SYSTEM_PROMPT },
+            { role: "user", content: input }
+          ],
+          temperature: 0.2,
+          response_format: { type: "json_object" }
+        }),
+        timeout: 10000,
+      });
+
+      if (!response.ok) {
+        throw new Error(`Mistral API returned status ${response.status}: ${await response.text()}`);
+      }
+
+      const resData = await response.json();
+      const text = resData?.choices?.[0]?.message?.content?.trim();
+      if (!text) {
+        throw new Error('Invalid response structure from Mistral API');
+      }
+
+      let parsed = JSON.parse(text);
+      if (!Array.isArray(parsed) && typeof parsed === 'object') {
+        if (Array.isArray(parsed.tasks)) parsed = parsed.tasks;
+        else if (Array.isArray(parsed.list)) parsed = parsed.list;
+        else parsed = [parsed];
+      }
+      return parsed;
+    } catch (err) {
+      console.error(`Mistral API call failed with key: ${apiKey.substring(0, 6)}...`, err);
+      lastError = err;
+    }
+  }
+
+  throw lastError || new Error('All Mistral API keys failed');
+}
+
+
+
+// REMOVED - Redundant with SwarmConnect integration
+// SwarmConnect already provides access to multiple AI models including equivalents to WatsonX
+// Keeping this code commented for reference
+// /**
+//  * Queries WatsonX Chat endpoint with gpt-oss-120b to parse a raw thought-dump.
+//  */
+// export async function curateTasksWithWatsonX(input: string): Promise<Array<{ title: string; priority: 'high' | 'medium' | 'low'; durationMin: number }>> {
+//   try {
+//     const token = await getWatsonXToken();
+//     const projectId = process.env.VITE_IBM_WATSONX_PROJECT_ID || "f0d4e72f-af40-4e57-9261-3180d30a2123";
+//
+//     const systemPrompt = `You are ARIA, an intelligent dopamine-driven task parsing engine.
+// Your goal is to parse a raw, chaotic thought-dump input into structured task JSON.
+// The user might write a list, notes, chores, ideas, or random thoughts.
+// Decompose them into a list of tasks.
+// For each task:
+// 1. Classify priority as 'high', 'medium', or 'low'.
+//    - High: urgent, critical, today, asap, immediate.
+//    - Medium: soon, this week, regular importance.
+//    - Low: eventually, maybe, someday, low priority.
+// 2. Estimate the duration in minutes as a number:
+//    - Quick chores (email, quick reply, check messages): 5 mins
+//    - Mid chores (call, review, plan, sync): 15 mins
+//    - Deep work (build, code, design, write): 45 mins
+//    - Default: 20 mins
+//
+// You MUST return ONLY a valid, parseable JSON array. Do not wrap in markdown or backticks, do not write preambles.
+// Format:
+// [
+//   {
+//     "title": "Task title",
+//     "priority": "high" | "medium" | "low",
+//     "durationMin": number
+//   }
+// ]`;
+//
+//     const payload = {
+//       model_id: "openai/gpt-oss-120b",
+//       project_id: projectId,
+//       messages: [
+//         { role: "system", content: systemPrompt },
+//         { role: "user", content: input }
+//       ],
+//       parameters: {
+//         max_new_tokens: 1024,
+//         temperature: 0.2,
+//       }
+//     };
+//
+//     const response = await fetchWithTimeout('https://us-south.ml.cloud.ibm.com/ml/v1/text/chat?version=2024-05-31', {
+//       method: 'POST',
+//       headers: {
+//         'Authorization': `Bearer ${token}`,
+//         'Content-Type': 'application/json',
+//         'Accept': 'application/json',
+//       },
+//       body: JSON.stringify(payload),
+//       timeout: 4000,
+//     });
+//
+//     if (!response.ok) {
+//       const errorText = await response.text();
+//       throw new Error(`WatsonX completion failed: ${errorText}`);
+//     }
+//
+//     const data = await response.json();
+//     if (data.choices && data.choices[0] && data.choices[0].message) {
+//       const rawText = data.choices[0].message.content.trim();
+//
+//       let cleanText = rawText;
+//       if (cleanText.startsWith("```json")) {
+//         cleanText = cleanText.substring(7);
+//       } else if (cleanText.startsWith("```")) {
+//         cleanText = cleanText.substring(3);
+//       }
+//       if (cleanText.endsWith("```")) {
+//         cleanText = cleanText.substring(0, cleanText.length - 3);
+//       }
+//       cleanText = cleanText.trim();
+//
+//       return JSON.parse(cleanText);
+//     }
+//
+//     throw new Error('No choices returned from WatsonX');
+//   } catch (error) {
+//     console.error("WatsonX curation error, using local fallback parser:", error);
+//     // Return empty to trigger local parser fallback
+//     return [];
+//   }
+// }
+
+// ==============================================================================
+// SESSION AUTHENTICATION ACTIONS (Next.js 15 Async Cookies Support)
+// ==============================================================================
+
+export interface UserProfile {
+  id: string;
+  username: string;
+  points: number;
+  streakDays: number;
+  lastCompletionDate: string | null;
+  multiplier: number;
+  completedCount: number;
+  totalMinutes: number;
+  theme: 'classic' | 'cyberpunk' | 'emerald' | 'sunset';
+  hyperMode: boolean;
+  focusStreak: number; // Persistent speedrun/consecutive completion streak
+}
+
+/**
+ * Gets authenticated user profile from active session cookie.
+ */
+export async function getCurrentUser(): Promise<UserProfile | null> {
+  const sessionId = await readSessionId();
+
+  if (!sessionId) return null;
+
+  try {
+    // Check if session is valid and not expired
+    const session = db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId) as any;
+    if (!session) return null;
+
+    if (new Date(session.expires_at).getTime() < Date.now()) {
+      // Session expired, delete it
+      db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+      return null;
+    }
+
+    // Load user and dopamine stats
+    const user = db.prepare('SELECT id, username FROM users WHERE id = ?').get(session.user_id) as any;
+    if (!user) return null;
+
+    const stats = db.prepare('SELECT * FROM user_dopamine_stats WHERE user_id = ?').get(user.id) as any;
+
+    return {
+      id: user.id,
+      username: user.username,
+      points: stats?.points || 0,
+      streakDays: stats?.streak_days || 0,
+      lastCompletionDate: stats?.last_completion_date || null,
+      multiplier: stats?.multiplier || 1.0,
+      completedCount: stats?.completed_count || 0,
+      totalMinutes: stats?.total_minutes || 0,
+      theme: stats?.theme || 'classic',
+      hyperMode: stats?.hyper_mode === 1,
+      focusStreak: stats?.focus_streak || 0,
+    };
+  } catch (err) {
+    console.error('getCurrentUser error:', err);
+    return null;
+  }
+}
+
+/**
+ * Registers a new user account with secure password salting/hashing and default stats.
+ */
+export async function signupUser(username: string, password: string): Promise<{ success: boolean; error?: string; user?: UserProfile }> {
+  const trimmedUsername = username.trim().toLowerCase();
+  if (!trimmedUsername || password.length < 4) {
+    return { success: false, error: 'Username must not be empty and password must be at least 4 characters.' };
+  }
+
+  try {
+    // Check if user exists
+    const existing = db.prepare('SELECT id FROM users WHERE username = ?').get(trimmedUsername);
+    if (existing) {
+      return { success: false, error: 'Username is already taken.' };
+    }
+
+    const userId = 'user_' + crypto.randomUUID();
+    const salt = generateSalt();
+    const hash = hashPassword(password, salt);
+    const now = new Date().toISOString();
+
+    // Insert user and default dopamine stats atomically in a transaction
+    const signupTx = db.transaction(() => {
+      db.prepare('INSERT INTO users (id, username, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(userId, trimmedUsername, hash, salt, now);
+
+      db.prepare('INSERT INTO user_dopamine_stats (user_id, points, streak_days, last_completion_date, multiplier, completed_count, total_minutes) VALUES (?, 0, 0, NULL, 1.0, 0, 0)')
+        .run(userId);
+    });
+    signupTx();
+
+    // Generate session
+    const sessionId = crypto.randomUUID();
+    const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 24 * 7).toISOString(); // 7 days
+    db.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)').run(sessionId, userId, expiresAt);
+
+    // Set cookie
+    await writeSessionId(sessionId);
+
+    const stats = db.prepare('SELECT * FROM user_dopamine_stats WHERE user_id = ?').get(userId) as any;
+
+    return {
+      success: true,
+      user: {
+        id: userId,
+        username: trimmedUsername,
+        points: stats?.points || 0,
+        streakDays: stats?.streak_days || 0,
+        lastCompletionDate: stats?.last_completion_date || null,
+        multiplier: stats?.multiplier || 1.0,
+        completedCount: stats?.completed_count || 0,
+        totalMinutes: stats?.total_minutes || 0,
+        theme: stats?.theme || 'classic',
+        hyperMode: stats?.hyper_mode === 1,
+        focusStreak: stats?.focus_streak || 0,
+      }
+    };
+  } catch (err: any) {
+    console.error('Signup error:', err);
+    return { success: false, error: err.message || 'An error occurred during account creation.' };
+  }
+}
+
+/**
+ * Log in an existing user.
+ */
+export async function loginUser(username: string, password: string): Promise<{ success: boolean; error?: string; user?: UserProfile }> {
+  const trimmedUsername = username.trim().toLowerCase();
+  if (!trimmedUsername) {
+    return { success: false, error: 'Username is required.' };
+  }
+
+  try {
+    const user = db.prepare('SELECT * FROM users WHERE username = ?').get(trimmedUsername) as any;
+    if (!user) {
+      return { success: false, error: 'Invalid username or password.' };
+    }
+
+    const hash = hashPassword(password, user.salt);
+    if (hash !== user.password_hash) {
+      return { success: false, error: 'Invalid username or password.' };
+    }
+
+    // Generate session
+    const sessionId = crypto.randomUUID();
+    const expiresAt = new Date(Date.now() + 1000 * 60 * 60 * 24 * 7).toISOString(); // 7 days
+    db.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)').run(sessionId, user.id, expiresAt);
+
+    // Set cookie
+    await writeSessionId(sessionId);
+
+    let stats = db.prepare('SELECT * FROM user_dopamine_stats WHERE user_id = ?').get(user.id) as any;
+    if (!stats) {
+      db.prepare('INSERT INTO user_dopamine_stats (user_id, points, streak_days, last_completion_date, multiplier, completed_count, total_minutes) VALUES (?, 0, 0, NULL, 1.0, 0, 0)').run(user.id);
+      stats = db.prepare('SELECT * FROM user_dopamine_stats WHERE user_id = ?').get(user.id) as any;
+    }
+
+    return {
+      success: true,
+      user: {
+        id: user.id,
+        username: user.username,
+        points: stats?.points || 0,
+        streakDays: stats?.streak_days || 0,
+        lastCompletionDate: stats?.last_completion_date || null,
+        multiplier: stats?.multiplier || 1.0,
+        completedCount: stats?.completed_count || 0,
+        totalMinutes: stats?.total_minutes || 0,
+        theme: stats?.theme || 'classic',
+        hyperMode: stats?.hyper_mode === 1,
+        focusStreak: stats?.focus_streak || 0,
+      }
+    };
+  } catch (err: any) {
+    console.error('Login error:', err);
+    return { success: false, error: err.message || 'An error occurred during authentication.' };
+  }
+}
+
+/**
+ * Logs out the active user and clears the session.
+ */
+export async function logoutUser() {
+  const sessionId = await readSessionId();
+
+  if (sessionId) {
+    db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+    await clearSessionId();
+  }
+}
+
+// ==============================================================================
+// TASK PERSISTENCE ACTIONS (Isolated per authenticated User)
+// ==============================================================================
+
+/**
+ * Fetches all incomplete tasks for the active authenticated user, ordered by priority and createdAt.
+ */
+export async function fetchUserTasks(): Promise<Task[]> {
+  const user = await getCurrentUser();
+  if (!user) return [];
+
+  try {
+    const rows = db.prepare('SELECT * FROM tasks WHERE user_id = ? AND completed = 0 ORDER BY position ASC, created_at ASC').all(user.id) as any[];
+    
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      priority: r.priority as 'high' | 'medium' | 'low',
+      durationMin: r.duration_min,
+      difficulty: r.difficulty || (r.priority === 'high' ? 80 : r.priority === 'medium' ? 50 : 25),
+      createdAt: r.created_at,
+      completed: r.completed === 1,
+    }));
+  } catch (err) {
+    console.error('fetchUserTasks error:', err);
+    return [];
+  }
+}
+
+/**
+ * Creates and parses tasks from raw text input via LLM, immediately persisting to SQLite.
+ *
+ * 3-TIER FAILOVER SYSTEM:
+ * - Tier 1: SwarmConnect Gateway (primary AI service with multi-model support)
+ * - Tier 2: Gemini 2.5 Flash Fallback (direct Google API connection)
+ * - Tier 3: Local heuristic parser (regex-based fallback)
+ *
+ * Note: WatsonX integration removed as redundant - SwarmConnect already provides
+ * access to multiple AI models including equivalents to WatsonX capabilities.
+ */
+export async function createUserTasks(inputText: string): Promise<Task[]> {
+  const user = await getCurrentUser();
+  if (!user) return [];
+
+  try {
+    let parsed: any[] = [];
+
+    // Failover cascade: Groq -> Mistral -> SwarmConnect -> Gemini -> parseLocal
+    try {
+      parsed = await curateTasksWithGroq(inputText);
+      if (!parsed || parsed.length === 0) throw new Error('No tasks returned');
+    } catch (groqErr) {
+      console.error('Groq failed, trying Mistral:', (groqErr as any).message || groqErr);
+      try {
+        parsed = await curateTasksWithMistral(inputText);
+        if (!parsed || parsed.length === 0) throw new Error('No tasks returned');
+      } catch (mistralErr) {
+        console.error('Mistral failed, trying SwarmConnect:', (mistralErr as any).message || mistralErr);
+        try {
+          parsed = await curateTasksWithSwarmConnect(inputText);
+          if (!parsed || parsed.length === 0) throw new Error('No tasks returned');
+        } catch (swarmErr) {
+          console.error('SwarmConnect failed, trying Gemini:', (swarmErr as any).message || swarmErr);
+          try {
+            parsed = await curateTasksWithGemini(inputText);
+            if (!parsed || parsed.length === 0) throw new Error('No tasks returned');
+          } catch (geminiErr) {
+            console.error('All LLMs failed, falling back to local parsing:', (geminiErr as any).message || geminiErr);
+            parsed = parseLocal(inputText);
+          }
+        }
+      }
+    }
+
+    // Defensive JSON extraction normalization: make sure parsed is an array
+    if (!Array.isArray(parsed)) {
+      if (parsed && typeof parsed === 'object' && Array.isArray((parsed as any).tasks)) {
+        parsed = (parsed as any).tasks;
+      } else if (parsed && typeof parsed === 'object' && Array.isArray((parsed as any).list)) {
+        parsed = (parsed as any).list;
+      } else if (parsed && typeof parsed === 'object') {
+        parsed = [parsed];
+      } else {
+        parsed = [];
+      }
+    }
+
+    const now = new Date().toISOString();
+    const tasksCreated: Task[] = [];
+    
+    // Count existing tasks to start positions after them
+    const countObj = db.prepare('SELECT COUNT(*) as cnt FROM tasks WHERE user_id = ? AND completed = 0').get(user.id) as any;
+    let currentPosition = countObj?.cnt || 0;
+
+    // Save parsed tasks to database inside a transaction
+    const taskInsertTx = db.transaction(() => {
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const title = (item.title || item.task || item.name || '').toString().trim();
+        if (!title) continue;
+
+        const priority = ['high', 'medium', 'low'].includes(item.priority) ? item.priority : 'medium';
+        const durationMin = typeof item.durationMin === 'number' 
+          ? item.durationMin 
+          : (typeof item.duration_min === 'number' ? item.duration_min : 20);
+        const difficulty = typeof item.difficulty === 'number'
+          ? item.difficulty
+          : (priority === 'high' ? 80 : priority === 'medium' ? 50 : 25);
+
+        const taskId = 'task_' + Math.random().toString(36).substring(2, 9);
+        db.prepare('INSERT INTO tasks (id, user_id, title, priority, duration_min, difficulty, completed, created_at, position) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)')
+          .run(taskId, user.id, title, priority, durationMin, difficulty, now, currentPosition++);
+
+        tasksCreated.push({
+          id: taskId,
+          title: title,
+          priority: priority as 'high' | 'medium' | 'low',
+          durationMin: durationMin,
+          difficulty: difficulty,
+          createdAt: now,
+          completed: false,
+        });
+      }
+    });
+    taskInsertTx();
+
+    // Return the updated task list
+    return await fetchUserTasks();
+  } catch (err) {
+    console.error('createUserTasks error:', err);
+    return [];
+  }
+}
+
+/**
+ * Updates a task completion state and awards gamified points/stats to user.
+ */
+export async function toggleUserTask(
+  taskId: string, 
+  completed: boolean, 
+  speedBonus: boolean
+): Promise<{ success: boolean; tasks: Task[]; user: UserProfile | null; pointsAwarded: number }> {
+  const user = await getCurrentUser();
+  if (!user) return { success: false, tasks: [], user: null, pointsAwarded: 0 };
+
+  try {
+    const task = db.prepare('SELECT * FROM tasks WHERE id = ? AND user_id = ?').get(taskId, user.id) as any;
+    if (!task) {
+      return { success: false, tasks: await fetchUserTasks(), user, pointsAwarded: 0 };
+    }
+
+    const isCompletedVal = completed ? 1 : 0;
+    
+    // Award calculations
+    let pointsAwarded = 0;
+
+    const statsTx = db.transaction(() => {
+      // 1. Update completion state
+      db.prepare('UPDATE tasks SET completed = ? WHERE id = ?').run(isCompletedVal, taskId);
+
+      if (completed) {
+        // Base points based on difficulty (priority)
+        // High: 150, Medium: 75, Low: 30
+        let basePoints = 75;
+        if (task.priority === 'high') basePoints = 150;
+        else if (task.priority === 'low') basePoints = 30;
+
+        // Speed bonus modifier: +25% extra points
+        const speedBonusFactor = speedBonus ? 1.25 : 1.0;
+        
+        // Multiplier bonus based on task duration (longer tasks = more points)
+        // Every 30 mins adds +0.1 to the points factor
+        const durationFactor = 1.0 + (task.duration_min / 300); // 300 mins = +100% bonus
+
+        // Compute total points with active multiplier
+        const currentMultiplier = user.multiplier;
+        pointsAwarded = Math.round(basePoints * speedBonusFactor * durationFactor * currentMultiplier);
+
+        // Calculate daily streak with local date awareness (ISO split is UTC)
+        // We'll use a simple day difference calculation
+        const now = new Date();
+        const todayDateStr = now.toISOString().split('T')[0]; 
+        let nextStreak = user.streakDays;
+
+        if (user.lastCompletionDate) {
+          const lastDate = new Date(user.lastCompletionDate);
+          
+          // Reset hours to compare dates only
+          const d1 = new Date(lastDate.getFullYear(), lastDate.getMonth(), lastDate.getDate());
+          const d2 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+          
+          const diffTime = d2.getTime() - d1.getTime();
+          const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+
+          if (diffDays === 1) {
+            // Completed yesterday, increment streak!
+            nextStreak += 1;
+          } else if (diffDays > 1) {
+            // Missed a day or more, reset streak to 1
+            nextStreak = 1;
+          }
+          // If diffDays === 0, completed another task today, keep streak identical
+        } else {
+          // First task ever completed, start streak at 1
+          nextStreak = 1;
+        }
+
+        // Multiplier (Multiplayer) rules: increment multiplier based on difficulty
+        // High: +0.3, Medium: +0.2, Low: +0.1
+        // Doubled if speed bonus is active
+        let multiplierIncrement = 0.2;
+        if (task.priority === 'high') multiplierIncrement = 0.3;
+        else if (task.priority === 'low') multiplierIncrement = 0.1;
+
+        if (speedBonus) multiplierIncrement *= 2;
+
+        const nextMultiplier = Math.min(5.0, Math.round((currentMultiplier + multiplierIncrement) * 10) / 10);
+
+        // Update statistics table
+        db.prepare(`
+          UPDATE user_dopamine_stats 
+          SET points = points + ?, 
+              streak_days = ?, 
+              last_completion_date = ?, 
+              multiplier = ?, 
+              completed_count = completed_count + 1, 
+              total_minutes = total_minutes + ?,
+              focus_streak = focus_streak + 1
+          WHERE user_id = ?
+        `).run(pointsAwarded, nextStreak, todayDateStr, nextMultiplier, task.duration_min, user.id);
+      } else {
+        // If uncompleting (though no button exists, safety check): deduct minutes and count
+        db.prepare(`
+          UPDATE user_dopamine_stats 
+          SET completed_count = MAX(0, completed_count - 1), 
+              total_minutes = MAX(0, total_minutes - ?),
+              focus_streak = MAX(0, focus_streak - 1)
+          WHERE user_id = ?
+        `).run(task.duration_min, user.id);
+      }
+    });
+    statsTx();
+
+    const updatedTasks = await fetchUserTasks();
+    const updatedUser = await getCurrentUser();
+
+    return {
+      success: true,
+      tasks: updatedTasks,
+      user: updatedUser,
+      pointsAwarded,
+    };
+  } catch (err) {
+    console.error('toggleUserTask error:', err);
+    return { success: false, tasks: [], user, pointsAwarded: 0 };
+  }
+}
+
+/**
+ * Decreases user multiplier when a active countdown timer expires.
+ * Adds visual pressure without erasing the task!
+ */
+export async function decreaseMultiplier(): Promise<UserProfile | null> {
+  const user = await getCurrentUser();
+  if (!user) return null;
+
+  try {
+    // Reduce multiplier by -0.1 (minimum multiplier is 1.0)
+    const nextMultiplier = Math.max(1.0, Math.round((user.multiplier - 0.1) * 10) / 10);
+    
+    db.prepare('UPDATE user_dopamine_stats SET multiplier = ?, focus_streak = 0 WHERE user_id = ?')
+      .run(nextMultiplier, user.id);
+
+    return await getCurrentUser();
+  } catch (err) {
+    console.error('decreaseMultiplier error:', err);
+    return user;
+  }
+}
+
+/**
+ * Clears incomplete active tasks for the user.
+ * Completed items remain preserved in the archive.
+ */
+export async function clearAllUserTasks(): Promise<Task[]> {
+  const user = await getCurrentUser();
+  if (!user) return [];
+
+  try {
+    db.prepare('DELETE FROM tasks WHERE user_id = ? AND completed = 0').run(user.id);
+    return await fetchUserTasks();
+  } catch (err) {
+    console.error('clearAllUserTasks error:', err);
+    return [];
+  }
+}
+
+/**
+ * Fetches all completed tasks for the archive along with total completed count.
+ */
+export async function fetchArchivedTasks(): Promise<{ tasks: Task[]; completedCount: number }> {
+  const user = await getCurrentUser();
+  if (!user) return { tasks: [], completedCount: 0 };
+
+  try {
+    const rows = db.prepare('SELECT * FROM tasks WHERE user_id = ? AND completed = 1 ORDER BY created_at DESC').all(user.id) as any[];
+    const countRow = db.prepare('SELECT COUNT(*) as cnt FROM tasks WHERE user_id = ? AND completed = 1').get(user.id) as any;
+    const completedCount = countRow?.cnt || rows.length;
+
+    const tasks = rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      priority: r.priority as 'high' | 'medium' | 'low',
+      durationMin: r.duration_min,
+      difficulty: r.difficulty || (r.priority === 'high' ? 80 : r.priority === 'medium' ? 50 : 25),
+      createdAt: r.created_at,
+      completed: true,
+    }));
+
+    return { tasks, completedCount };
+  } catch (err) {
+    console.error('fetchArchivedTasks error:', err);
+    return { tasks: [], completedCount: 0 };
+  }
+}
+
+/**
+ * Persists the sorted order of tasks for drag-and-drop support.
+ */
+export async function updateTaskOrder(taskIds: string[]): Promise<Task[]> {
+  const user = await getCurrentUser();
+  if (!user) return [];
+
+  try {
+    const updateTx = db.transaction(() => {
+      let index = 0;
+      for (const id of taskIds) {
+        db.prepare('UPDATE tasks SET position = ? WHERE id = ? AND user_id = ?').run(index++, id, user.id);
+      }
+    });
+    updateTx();
+    return await fetchUserTasks();
+  } catch (err) {
+    console.error('updateTaskOrder error:', err);
+    return [];
+  }
+}
+
+/**
+ * Persists user preference settings (theme and hyperMode).
+ */
+export async function updateUserSettings(theme: string, hyperMode: boolean): Promise<boolean> {
+  const user = await getCurrentUser();
+  if (!user) return false;
+
+  try {
+    db.prepare('UPDATE user_dopamine_stats SET theme = ?, hyper_mode = ? WHERE user_id = ?')
+      .run(theme, hyperMode ? 1 : 0, user.id);
+    return true;
+  } catch (err) {
+    console.error('updateUserSettings error:', err);
+    return false;
+  }
+}

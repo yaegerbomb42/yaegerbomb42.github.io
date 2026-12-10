@@ -1,0 +1,54 @@
+/**
+ * HERCULES - Tools Module Index
+ */
+
+import registerTerminalTool from './terminal.js';
+import registerFileTools from './file-operations.js';
+import registerGitTools from './git-operations.js';
+import registerBrowserTools from './web-browser.js';
+import registerDeployTools from './deploy.js';
+import registerWebRagTools from './web-rag.js';
+import registerAccountTools from './account-creator.js';
+import registerToolFactory from './tool-factory.js';
+import registerSpawnTool from './spawn-clone.js';
+import registerTaskDecomposition from './task-decomposition.js';
+import registerBugFixingTools from './bug-fixing.js';
+import registerCaptchaTools from './captcha-solver.js';
+import registerGitHubTools from './github-api.js';
+import registerCloudBrowserTools from './cloud-browser.js';
+
+export function registerAllTools() {
+    registerTerminalTool();
+    registerFileTools();
+    registerGitTools();
+    registerBrowserTools();
+    registerDeployTools();
+    registerWebRagTools();
+    registerAccountTools();
+    registerToolFactory();
+    registerSpawnTool();
+    registerTaskDecomposition();
+    registerBugFixingTools();
+    registerCaptchaTools();
+    registerGitHubTools();
+    registerCloudBrowserTools();
+
+    // Database tools (manual registration for now)
+    // Note: ToolRegistry should support importing array of tools
+    // This is a placeholder for the explicit registration call
+    // registerDatabaseTools(); 
+
+    console.log('✓ All tools registered');
+}
+
+export {
+    registerTerminalTool,
+    registerFileTools,
+    registerGitTools,
+    registerBrowserTools,
+    registerDeployTools,
+    registerWebRagTools,
+    registerAccountTools,
+    registerToolFactory,
+    registerSpawnTool,
+};

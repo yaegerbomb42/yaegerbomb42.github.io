@@ -1,0 +1,266 @@
+const fs = require('fs');
+const path = require('path');
+
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+
+const geminiKeysPool = [];
+const keyCooldowns = new Map(); // apiKey -> timestamp when cooldown ends
+let currentKeyIndex = 0;
+
+// Initialize keys pool from various fallback paths
+try {
+  const absPath = '/Users/Shared/infra_agent/valid_gemini_keys.txt';
+  const pathsToTry = [
+    absPath,
+    path.resolve(__dirname, '../../../valid_gemini_keys.txt'),
+    path.resolve(__dirname, '../../../../valid_gemini_keys.txt'),
+  ];
+
+  let keysFileContent = '';
+  for (const p of pathsToTry) {
+    if (fs.existsSync(p)) {
+      keysFileContent = fs.readFileSync(p, 'utf8');
+      console.log(`[Gemini Proxy] Loaded Gemini keys from: ${p}`);
+      break;
+    }
+  }
+
+  if (keysFileContent) {
+    const lines = keysFileContent.split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('AIzaSy')) {
+        geminiKeysPool.push(trimmed);
+      }
+    }
+  }
+} catch (err) {
+  console.warn('[Gemini Proxy] Failed to load valid_gemini_keys.txt:', err.message);
+}
+
+// Add environment key as primary if not already included
+if (process.env.GEMINI_API_KEY && !geminiKeysPool.includes(process.env.GEMINI_API_KEY)) {
+  geminiKeysPool.unshift(process.env.GEMINI_API_KEY);
+}
+
+console.log(`[Gemini Proxy] Key pool initialized with ${geminiKeysPool.length} active key(s)`);
+
+function isConfigured() {
+  return geminiKeysPool.length > 0;
+}
+
+function getNextHealthyKey() {
+  if (geminiKeysPool.length === 0) return null;
+
+  const now = Date.now();
+  for (let i = 0; i < geminiKeysPool.length; i++) {
+    const idx = (currentKeyIndex + i) % geminiKeysPool.length;
+    const key = geminiKeysPool[idx];
+    const cooldownEnd = keyCooldowns.get(key) || 0;
+    if (now > cooldownEnd) {
+      currentKeyIndex = (idx + 1) % geminiKeysPool.length;
+      return key;
+    }
+  }
+
+  // Fallback: pick key with earliest cooldown expiration
+  let bestKey = geminiKeysPool[0];
+  let minCooldown = keyCooldowns.get(bestKey) || 0;
+  for (const key of geminiKeysPool) {
+    const cooldownEnd = keyCooldowns.get(key) || 0;
+    if (cooldownEnd < minCooldown) {
+      minCooldown = cooldownEnd;
+      bestKey = key;
+    }
+  }
+
+  return bestKey;
+}
+
+async function generateContent(prompt, generationConfig = {}) {
+  const maxRetries = Math.min(5, geminiKeysPool.length || 1);
+  let lastError = null;
+
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    const apiKey = getNextHealthyKey();
+    if (!apiKey) {
+      throw new Error('No healthy Gemini API keys available in the pool');
+    }
+
+    try {
+      const response = await fetch(`${GEMINI_API_BASE}/${GEMINI_MODEL}:generateContent`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.7,
+            topK: 40,
+            topP: 0.95,
+            maxOutputTokens: 2048,
+            ...generationConfig,
+          },
+        }),
+      });
+
+      if (response.status === 429) {
+        keyCooldowns.set(apiKey, Date.now() + 60000);
+        console.warn(`[Gemini Proxy] Key ${apiKey.slice(0, 10)}... rate limited (429). Cooldown 60s.`);
+        continue;
+      }
+
+      if (!response.ok) {
+        const errText = await response.text();
+        keyCooldowns.set(apiKey, Date.now() + 10000);
+        throw new Error(`Gemini API error (${response.status}): ${errText.slice(0, 200)}`);
+      }
+
+      const data = await response.json();
+      return data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    } catch (err) {
+      lastError = err;
+      console.error(`[Gemini Proxy] Attempt ${attempt + 1} failed with key ${apiKey.slice(0, 10)}...:`, err.message);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+
+  throw lastError || new Error('Gemini API call failed after multiple attempts with rotated keys');
+}
+
+async function* generateContentStream(prompt, generationConfig = {}) {
+  const maxRetries = Math.min(3, geminiKeysPool.length || 1);
+  let lastError = null;
+
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    const apiKey = getNextHealthyKey();
+    if (!apiKey) {
+      throw new Error('No Gemini API keys available in the pool');
+    }
+
+    try {
+      const response = await fetch(`${GEMINI_API_BASE}/${GEMINI_MODEL}:streamGenerateContent?alt=sse`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.7,
+            topK: 40,
+            topP: 0.95,
+            maxOutputTokens: 2048,
+            ...generationConfig,
+          },
+        }),
+      });
+
+      if (response.status === 429) {
+        keyCooldowns.set(apiKey, Date.now() + 60000);
+        console.warn(`[Gemini Proxy] Key ${apiKey.slice(0, 10)}... rate limited (429) during stream. Retrying.`);
+        continue;
+      }
+
+      if (!response.ok) {
+        const errText = await response.text();
+        keyCooldowns.set(apiKey, Date.now() + 10000);
+        throw new Error(`Gemini stream API error (${response.status}): ${errText.slice(0, 200)}`);
+      }
+
+      if (!response.body) {
+        throw new Error('No stream body received from Gemini API');
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          if (trimmed.startsWith('data:')) {
+            const dataStr = trimmed.slice(5).trim();
+            if (dataStr === '[DONE]') continue;
+            try {
+              const json = JSON.parse(dataStr);
+              const textChunk = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
+              if (textChunk) {
+                yield textChunk;
+              }
+            } catch (_) {
+              // Ignore partial JSON parsing
+            }
+          }
+        }
+      }
+      return;
+    } catch (err) {
+      lastError = err;
+      console.error(`[Gemini Proxy] Streaming attempt ${attempt + 1} failed:`, err.message);
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+
+  throw lastError || new Error('Gemini streaming call failed after multiple attempts');
+}
+
+function stripJsonFences(content) {
+  const trimmed = (content || '').trim();
+  if (trimmed.startsWith('```')) {
+    return trimmed.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
+  }
+  return trimmed;
+}
+
+function safeJsonParse(content) {
+  try {
+    return JSON.parse(stripJsonFences(content));
+  } catch {
+    return null;
+  }
+}
+
+function buildLessonPrompt(topic, settings = {}, metrics = {}) {
+  return `Generate an engaging lesson about "${topic}" for an adaptive learning app.
+Learning style: ${settings.learningStyle || 'visual'}
+Learning rate: ${metrics.learningRate || 'medium'}
+Content theme: ${settings.contentTheme || 'default'}
+Return markdown with introduction, main content, key takeaways, and one practice question.`;
+}
+
+function buildQuizPrompt(topic, difficulty, count, settings = {}) {
+  return `Create ${count} ${difficulty} quiz questions about ${topic}.
+Learning style: ${settings.learningStyle || 'visual'}
+Return ONLY valid JSON:
+{"questions":[{"question":"...","options":["A","B","C","D"],"correct":0,"explanation":"...","difficulty":"${difficulty}","type":"multiple-choice"}]}`;
+}
+
+function buildModulePrompt(topic, settings = {}, metrics = {}, options = {}) {
+  const lessonCount = options.lessonCount || 4;
+  return `Generate a procedural learning module for topic "${topic}" with ${lessonCount} lessons.
+Learning style: ${settings.learningStyle || 'visual'}
+Return ONLY valid JSON with keys: moduleTitle, overview, lessons (array with title, objective, introduction, content, keyTakeaways, practiceProblems, estimatedMinutes).`;
+}
+
+module.exports = {
+  isConfigured,
+  generateContent,
+  generateContentStream,
+  safeJsonParse,
+  buildLessonPrompt,
+  buildQuizPrompt,
+  buildModulePrompt,
+};

@@ -1,0 +1,157 @@
+import { useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Icon, icons } from '@director/ui';
+import { useApp } from '../lib/store.js';
+import { listProjects, type Project } from '../lib/api.js';
+
+function StatusDot({ state }: { state: 'up' | 'down' | 'checking' | 'paused' }): React.ReactNode {
+  const color =
+    state === 'up'
+      ? 'bg-ok'
+      : state === 'paused'
+        ? 'bg-waiting'
+        : state === 'down'
+          ? 'bg-failed'
+          : 'bg-waiting';
+  const pulse = state === 'up' || state === 'checking' ? 'animate-pulse' : '';
+  return <span aria-hidden="true" className={`inline-block h-2 w-2 rounded-full ${color} ${pulse}`} />;
+}
+
+/**
+ * TopBar (Phase 11 §2.1/§3.1): the project switcher is populated from
+ * listProjects (it used to be a decorative hardcoded "No projects yet")
+ * and navigates to the chosen project; while loading it says so.
+ * Below 640 px the switcher collapses to a Projects icon link and the
+ * status pill shows its dot only below 480 px (label kept for screen
+ * readers). The "24/7" brand mark moves here on mobile, where the
+ * rail header is gone. Interactive elements are ≥ 44 px tall on touch
+ * layouts (min-h-11 below md); desktop keeps the compact sizes.
+ */
+export function TopBar(): React.ReactNode {
+  const { server, serverVersion, paused, togglePaused, setPaletteOpen, theme, toggleTheme } =
+    useApp();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [projects, setProjects] = useState<Project[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listProjects()
+      .then((res) => {
+        if (!cancelled) setProjects(res.projects);
+      })
+      .catch(() => {
+        if (!cancelled) setProjects([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const projectMatch = /^\/projects\/([^/]+)$/.exec(location.pathname);
+  const currentProjectId = projectMatch?.[1] !== undefined ? decodeURIComponent(projectMatch[1]) : '';
+
+  const status: 'up' | 'down' | 'checking' | 'paused' =
+    server === 'up' ? (paused ? 'paused' : 'up') : server;
+  const label =
+    status === 'up'
+      ? 'Running'
+      : status === 'paused'
+        ? 'Paused'
+        : status === 'down'
+          ? 'Server down'
+          : 'Checking…';
+
+  return (
+    <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border bg-surface px-3 sm:px-4">
+      {/* Brand mark: only on mobile, where the rail header is gone. */}
+      <span className="text-base font-semibold tracking-tight md:hidden">
+        Director
+        <span className="ml-1.5 rounded-full bg-accent px-2 py-0.5 text-[11px] font-medium text-white">
+          24/7
+        </span>
+      </span>
+
+      {/* Project switcher: full select on ≥640 px, icon link below. */}
+      <Link
+        to="/projects"
+        aria-label="Projects"
+        className="flex min-h-11 min-w-11 items-center justify-center rounded-lg border border-border text-text-muted transition-colors hover:text-text sm:hidden"
+      >
+        <Icon icon={icons.Folder} size={20} />
+      </Link>
+      <label className="sr-only" htmlFor="project-switcher">
+        Project
+      </label>
+      <select
+        id="project-switcher"
+        aria-label="Project switcher"
+        className="hidden w-56 truncate rounded-lg border border-border bg-surface-raised px-3 py-1.5 text-sm text-text max-md:min-h-11 sm:block"
+        value={currentProjectId}
+        onChange={(event) => {
+          const id = event.target.value;
+          if (id.length > 0) navigate(`/projects/${id}`);
+        }}
+      >
+        {projects === null ? (
+          <option value="" disabled>
+            Loading projects…
+          </option>
+        ) : projects.length === 0 ? (
+          <option value="" disabled>
+            No projects yet
+          </option>
+        ) : (
+          <>
+            <option value="" disabled>
+              Switch project…
+            </option>
+            {projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+          </>
+        )}
+      </select>
+
+      <div
+        role="status"
+        aria-label={`Server status: ${label}`}
+        className="flex items-center gap-2 rounded-full border border-border px-2 py-1 text-sm sm:px-3"
+      >
+        <StatusDot state={status} />
+        <span className="max-[479px]:hidden">{label}</span>
+        {serverVersion !== null && (
+          <span className="hidden font-mono text-xs text-text-muted sm:inline">v{serverVersion}</span>
+        )}
+      </div>
+
+      <div className="ml-auto flex items-center gap-2">
+        <button
+          type="button"
+          onClick={togglePaused}
+          className="rounded-lg bg-accent px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-accent-hover max-md:min-h-11"
+        >
+          {paused ? 'Resume' : 'Pause'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setPaletteOpen(true)}
+          className="rounded-lg border border-border px-3 py-1.5 font-mono text-sm text-text-muted transition-colors hover:text-text max-md:min-h-11"
+        >
+          ⌘K<span className="sr-only"> — open command palette</span>
+        </button>
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          className="rounded-lg border border-border px-3 py-1.5 text-sm text-text-muted transition-colors hover:text-text max-md:min-h-11"
+        >
+          {theme === 'dark' ? '☀' : '☾'}
+          <span className="max-sm:hidden"> {theme === 'dark' ? 'Light' : 'Dark'}</span>
+        </button>
+      </div>
+    </header>
+  );
+}

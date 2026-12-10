@@ -1,0 +1,54 @@
+const { catalogNodes } = require('./catalog');
+const { buildModuleLessons } = require('./lessonBuilder');
+const { getProgrammingOverrides } = require('./overrides/programming');
+const { getMathematicsOverrides } = require('./overrides/mathematics');
+const { getScienceOverrides } = require('./overrides/science');
+const { getHistoryOverrides } = require('./overrides/history');
+const { getGeographyOverrides } = require('./overrides/geography');
+const { getExtendedOverrides } = require('./overrides/extendedModules');
+
+const detailedLessons = {};
+
+function registerLessons(nodeId, sections) {
+  detailedLessons[nodeId] = { sections, lessons: sections };
+}
+
+for (const meta of catalogNodes) {
+  const sections = buildModuleLessons(meta.id, meta);
+  registerLessons(meta.id, sections);
+}
+
+const overrides = {
+  ...getExtendedOverrides(),
+  ...getProgrammingOverrides(),
+  ...getMathematicsOverrides(),
+  ...getScienceOverrides(),
+  ...getHistoryOverrides(),
+  ...getGeographyOverrides(),
+};
+
+for (const [nodeId, sections] of Object.entries(overrides)) {
+  registerLessons(nodeId, sections);
+}
+
+function getLessonsForNode(nodeId) {
+  const entry = detailedLessons[nodeId];
+  if (!entry) return { sections: [], lessons: [] };
+  const sections = entry.sections || entry.lessons || [];
+  return { ...entry, sections, lessons: sections };
+}
+
+function getAllLessonNodeIds() {
+  return Object.keys(detailedLessons);
+}
+
+function getCatalogMeta(nodeId) {
+  return catalogNodes.find((n) => n.id === nodeId) || null;
+}
+
+module.exports = {
+  detailedLessons,
+  getLessonsForNode,
+  getAllLessonNodeIds,
+  getCatalogMeta,
+};

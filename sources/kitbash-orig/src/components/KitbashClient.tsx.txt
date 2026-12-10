@@ -1,0 +1,117 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Builder from "./Builder";
+import { STARTER_CAMERA, starterObjects } from "@/game/starter";
+import {
+  CURRENT_WORLD_ID_KEY, KITS_KEY,
+  createWorld, ensureStorage, listWorlds, loadWorld, readLegacyWorlds, storageErrorMessage,
+  type StorageFailure, type StoredWorld,
+} from "@/game/storage";
+import type { Kit, WorldData } from "@/game/types";
+
+function defaultWorld(): WorldData {
+  return {
+    id: "first-camp",
+    name: "First Camp",
+    env: "meadow",
+    objects: starterObjects(),
+    camera: STARTER_CAMERA,
+  };
+}
+
+export default function KitbashClient() {
+  const [world, setWorld] = useState<WorldData | null>(null);
+  const [kits, setKits] = useState<Kit[]>([]);
+  const [storageIssue, setStorageIssue] = useState<StorageFailure | null>(null);
+
+  useEffect(() => {
+    // Run after hydration so the server paint stays identical to the first
+    // client paint and all localStorage work happens outside the render path.
+    const timer = window.setTimeout(() => {
+      // 1. Kits (independent of the world migration).
+      let loadedKits: Kit[] = [];
+      try {
+        const kRaw = localStorage.getItem(KITS_KEY);
+        if (kRaw) loadedKits = JSON.parse(kRaw) as Kit[];
+      } catch {
+        /* kits are optional; the built-in parts still work */
+      }
+      setKits(loadedKits);
+
+      // 2. Worlds: split the old monolithic key into per-world storage first.
+      const migration = ensureStorage();
+      let issue: StorageFailure | null = migration.ok
+        ? null
+        : {
+            ok: false,
+            code: migration.code ?? "unknown",
+            message: migration.message ?? storageErrorMessage(migration.code ?? "unknown"),
+          };
+
+      let worlds: WorldData[] = [];
+      const listed = listWorlds();
+      if (listed.ok && listed.worlds.length > 0) {
+        worlds = listed.worlds
+          .map((summary) => loadWorld(summary.id))
+          .filter((w): w is StoredWorld => w !== null);
+      } else if (!listed.ok) {
+        issue ??= listed;
+      }
+
+      // If migration failed the legacy blob is still intact: read it in memory
+      // so the user can export it instead of staring at an empty editor.
+      if (worlds.length === 0) worlds = readLegacyWorlds();
+
+      let active: WorldData | null = null;
+      if (worlds.length > 0) {
+        let targetId = window.location.hash.replace("#", "").trim();
+        if (!targetId) {
+          try {
+            targetId = localStorage.getItem(CURRENT_WORLD_ID_KEY) ?? "";
+          } catch {
+            targetId = "";
+          }
+        }
+        active = worlds.find((w) => w.id === targetId) ?? worlds[0];
+      } else {
+        // 3. First run: create the starter camp through the same quota-aware path.
+        const created = createWorld({
+          name: "First Camp",
+          env: "meadow",
+          objects: starterObjects(),
+          camera: STARTER_CAMERA,
+        });
+        if (created.ok) active = created.world;
+        else {
+          issue ??= created;
+          active = defaultWorld();
+        }
+      }
+
+      setStorageIssue(issue);
+      setWorld(active);
+      if (active) {
+        try {
+          localStorage.setItem(CURRENT_WORLD_ID_KEY, active.id);
+        } catch {
+          /* the hash still selects the world */
+        }
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  if (!world) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-[#07080b] text-[#f4eee2] font-mono">
+        <div className="flex items-center gap-3">
+          <div className="h-4 w-4 animate-spin rounded-full border-2 border-[#ffd38a] border-t-transparent"></div>
+          <span>Loading 3D Kitbash Studio...</span>
+        </div>
+      </div>
+    );
+  }
+
+  return <Builder key={world.id} world={world} kits={kits} initialStorageIssue={storageIssue} />;
+}

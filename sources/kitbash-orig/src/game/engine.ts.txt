@@ -1,0 +1,1758 @@
+// The Kitbash engine: an imperative three.js scene with a surface-aware
+// placement system. React only talks to it through the public methods and the
+// `onState` snapshot.
+
+import * as THREE from "three";
+import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { getDef } from "./prefabs";
+import {
+  ENVS, uid,
+  type CameraState, type EnvDef, type EnvId, type Finish, type Kit, type Quat, type StampItem, type Vec3,
+  type WorldData, type WorldObject,
+} from "./types";
+import { disposeNode, makeNode, renderThumbs, retarget, variantOf } from "./variants";
+
+export type Tool = "select" | "build" | "paint" | "erase";
+export type GizmoMode = "translate" | "rotate" | "scale";
+
+export interface SingleInfo { id: string; p: Vec3; r: Vec3; s: Vec3 }
+
+export interface LookInfo {
+  name: string;
+  code: string;
+  colors: [string, string];
+  slots: number;
+  finish: Finish;
+  seeded: boolean;
+}
+
+export interface SelInfo extends LookInfo { count: number; single: SingleInfo | null; grouped: boolean }
+export interface StampInfo extends LookInfo { key: string; count: number; editable: boolean }
+
+export interface EngineState {
+  tool: Tool;
+  gizmo: GizmoMode;
+  snap: boolean;
+  grid: number;
+  hug: boolean;
+  scatter: boolean;
+  sel: SelInfo | null;
+  stamp: StampInfo | null;
+  rot: number;
+  scale: number;
+  lift: number;
+  count: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  env: EnvId;
+  paint: string;
+  paintFinish: Finish | null;
+}
+
+export interface EngineOptions {
+  world: WorldData;
+  onState: (s: EngineState) => void;
+  onChange: () => void;
+}
+
+export interface LookPatch { c?: string; c2?: string; f?: Finish; reroll?: boolean }
+export interface TransformPatch { p?: Vec3; r?: Vec3; s?: Vec3 }
+
+interface Stamp { key: string; name: string; items: StampItem[]; bounds: THREE.Box3; roll: boolean }
+interface Hit { point: THREE.Vector3; normal: THREE.Vector3; id: string | null; dist: number }
+interface Carry {
+  ids: string[]; ex: Set<string>; start: Map<string, THREE.Vector3>;
+  pivot0: THREE.Vector3; h0: THREE.Vector3; off0: THREE.Vector3; size: THREE.Vector3; planeY: number; moved: boolean;
+}
+type Mode =
+  | "none" | "orbit" | "pan" | "maybeOrbit" | "maybeCarry" | "carry" | "brush" | "aim"
+  | "erase" | "paint" | "marquee" | "gizmo" | "gesture" | "ignore";
+
+export const MAX_OBJECTS = 20000;
+
+const UP = new THREE.Vector3(0, 1, 0);
+const ACCENT = 0xe5482d;
+const DEG = Math.PI / 180;
+const TAU = Math.PI * 2;
+const SKY_R = 2400;
+const GROUND = 3200;
+const rnd = (n: number, d = 4) => {
+  const k = 10 ** d;
+  return Math.round(n * k) / k || 0;
+};
+const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+const randSeed = () => 1 + Math.floor(Math.random() * 998);
+const noRaycast: THREE.Object3D["raycast"] = () => {};
+const CAGE_EDGES = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
+const CAGE_BOX = new THREE.BoxGeometry(1, 1, 1);
+
+export class Engine {
+  private host: HTMLElement;
+  private opts: EngineOptions;
+  private renderer: THREE.WebGLRenderer;
+  private dom: HTMLCanvasElement;
+  private marquee: HTMLDivElement;
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(45, 1, 0.1, 6000);
+  private raycaster = new THREE.Raycaster();
+  private ndc = new THREE.Vector2(0, 0);
+  private pickRoot = new THREE.Group();
+  private ghostRoot = new THREE.Group();
+  private ghostCage: THREE.LineSegments;
+  private hoverCage: THREE.LineSegments;
+  private hoverMat = new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true });
+  private cageLine = new THREE.LineBasicMaterial({ color: ACCENT, depthTest: false, transparent: true });
+  private cageFill = new THREE.MeshBasicMaterial({ color: ACCENT, transparent: true, opacity: 0.05, depthWrite: false });
+  private pivot = new THREE.Object3D();
+  private gizmo: TransformControls;
+  private gizmoHelper: THREE.Object3D;
+  private sky: THREE.Mesh;
+  private ground: THREE.Mesh;
+  private groundCanvas: HTMLCanvasElement;
+  private groundTex: THREE.CanvasTexture;
+  private envTex: THREE.Texture;
+  private hemi = new THREE.HemisphereLight(0xffffff, 0x888888, 1);
+  private sun = new THREE.DirectionalLight(0xffffff, 2);
+  private sunDir = new THREE.Vector3(0.5, 0.9, 0.4).normalize();
+  private ro: ResizeObserver;
+  private raf = 0;
+  private lastT = 0;
+  private dirty = true;
+  private stateDirty = true;
+  private disposed = false;
+  private reduced = false;
+
+  private objects = new Map<string, WorldObject>();
+  private nodes = new Map<string, THREE.Group>();
+  private selection = new Set<string>();
+  private history: WorldObject[][] = [];
+  private hIndex = 0;
+  private lastCoalesce: string | null = null;
+  private lastCommitAt = 0;
+
+  private tool: Tool = "select";
+  private gizmoMode: GizmoMode = "translate";
+  private snap = true;
+  private grid = 0.5;
+  private hug = false;
+  private scatter = false;
+  private env: EnvId;
+  private paint = "#e5482d";
+  private paintFinish: Finish | null = null;
+
+  private stamp: Stamp | null = null;
+  private rot = 0;
+  private scale = 1;
+  private lift = 0;
+  private jitterYaw = 0;
+  private jitterScale = 1;
+  private strokeIds: Set<string> | null = null;
+  private strokeChanged = false;
+  private lastPlaced = new THREE.Vector3();
+  private pops: { node: THREE.Group; t0: number; s: THREE.Vector3 }[] = [];
+
+  private cam = { t: new THREE.Vector3(0, 1, 0), yaw: 0.65, pitch: 0.55, dist: 30 };
+  private goal = { t: new THREE.Vector3(0, 1, 0), yaw: 0.65, pitch: 0.55, dist: 30 };
+  private keys = new Set<string>();
+
+  private mode: Mode = "none";
+  private pointers = new Map<number, { x: number; y: number }>();
+  private down: { x: number; y: number; moved: boolean; button: number } | null = null;
+  private px = 0;
+  private py = 0;
+  private mods = { alt: false, shift: false };
+  private inside = false;
+  private pointerDirty = false;
+  private gesture: { cx: number; cy: number; d: number; ang: number } | null = null;
+  private hoverId: string | null = null;
+  private lastClickId: string | null = null;
+  private lastClickAt = 0;
+  private carry: Carry | null = null;
+  private gizmoInv = new THREE.Matrix4();
+  private dragStart = new Map<string, THREE.Matrix4>();
+
+  private tmpV = new THREE.Vector3();
+  private tmpV2 = new THREE.Vector3();
+  private tmpV3 = new THREE.Vector3();
+  private tmpV4 = new THREE.Vector3();
+  private tmpQ = new THREE.Quaternion();
+  private tmpQ2 = new THREE.Quaternion();
+  private tmpS = new THREE.Vector3();
+  private tmpM = new THREE.Matrix4();
+  private tmpM2 = new THREE.Matrix4();
+  private tmpN = new THREE.Matrix3();
+  private tmpBox = new THREE.Box3();
+  private tmpE = new THREE.Euler();
+
+  constructor(host: HTMLElement, opts: EngineOptions) {
+    this.host = host;
+    this.opts = opts;
+    this.env = opts.world.env;
+    this.reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer = renderer;
+    this.dom = renderer.domElement;
+    this.dom.style.cssText = "display:block;width:100%;height:100%;touch-action:none;outline:none;";
+    this.dom.setAttribute("aria-label", "3D building area");
+    host.appendChild(this.dom);
+
+    this.marquee = document.createElement("div");
+    this.marquee.style.cssText =
+      "position:absolute;display:none;pointer-events:none;border:1.5px dashed #e5482d;background:rgba(229,72,45,.1);border-radius:2px;";
+    host.appendChild(this.marquee);
+
+    // Environment: sky dome, fog, ground, lights.
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    this.envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+    this.scene.environment = this.envTex;
+    this.scene.fog = new THREE.Fog(0xffffff, 80, 700);
+
+    const skyGeo = new THREE.SphereGeometry(SKY_R, 32, 24);
+    skyGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(skyGeo.getAttribute("position").count * 3), 3));
+    this.sky = new THREE.Mesh(
+      skyGeo,
+      new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }),
+    );
+    this.sky.frustumCulled = false;
+    this.sky.renderOrder = -10;
+    this.scene.add(this.sky);
+
+    this.groundCanvas = document.createElement("canvas");
+    this.groundCanvas.width = this.groundCanvas.height = 256;
+    this.groundTex = new THREE.CanvasTexture(this.groundCanvas);
+    this.groundTex.wrapS = this.groundTex.wrapT = THREE.RepeatWrapping;
+    this.groundTex.repeat.set(GROUND / 4, GROUND / 4);
+    this.groundTex.colorSpace = THREE.SRGBColorSpace;
+    this.groundTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    this.ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(GROUND, GROUND).rotateX(-Math.PI / 2),
+      new THREE.MeshStandardMaterial({
+        map: this.groundTex, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+      }),
+    );
+    this.ground.receiveShadow = true;
+    this.scene.add(this.ground);
+
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.bias = -0.0005;
+    this.sun.shadow.normalBias = 0.05;
+    this.scene.add(this.hemi, this.sun, this.sun.target);
+
+    // Helpers.
+    this.ghostCage = new THREE.LineSegments(CAGE_EDGES, this.cageLine);
+    this.ghostCage.renderOrder = 20;
+    this.ghostRoot.visible = false;
+    this.hoverCage = new THREE.LineSegments(CAGE_EDGES, this.hoverMat);
+    this.hoverCage.matrixAutoUpdate = false;
+    this.hoverCage.visible = false;
+    this.hoverCage.renderOrder = 21;
+    this.hoverCage.frustumCulled = false;
+    this.scene.add(this.pickRoot, this.ghostRoot, this.hoverCage, this.pivot);
+
+    // The gizmo registers its pointer listeners first, so by the time ours
+    // run we know whether a handle was grabbed.
+    this.gizmo = new TransformControls(this.camera, this.dom);
+    this.gizmo.setSize(0.72);
+    this.gizmoHelper = this.gizmo.getHelper();
+    this.scene.add(this.gizmoHelper);
+    this.gizmo.addEventListener("dragging-changed", (e) => {
+      if (e.value) this.beginGizmo();
+      else this.endGizmo();
+    });
+    this.gizmo.addEventListener("change", () => this.invalidate());
+    this.gizmo.addEventListener("objectChange", () => this.applyGizmo());
+
+    const cs = opts.world.camera;
+    if (cs) {
+      this.goal.t.fromArray(cs.t);
+      this.goal.yaw = cs.yaw;
+      this.goal.pitch = cs.pitch;
+      this.goal.dist = cs.dist;
+    }
+    this.cam.t.copy(this.goal.t);
+    this.cam.yaw = this.goal.yaw;
+    this.cam.pitch = this.goal.pitch;
+    this.cam.dist = this.goal.dist;
+
+    for (const o of opts.world.objects) this.addObject(o);
+    this.history = [this.snapshot()];
+
+    this.dom.addEventListener("pointerdown", this.onPointerDown);
+    this.dom.addEventListener("pointermove", this.onPointerMove);
+    this.dom.addEventListener("pointerup", this.onPointerUp);
+    this.dom.addEventListener("pointercancel", this.onPointerCancel);
+    this.dom.addEventListener("pointerleave", this.onPointerLeave);
+    this.dom.addEventListener("pointerenter", this.onPointerEnter);
+    this.dom.addEventListener("wheel", this.onWheel, { passive: false });
+    this.dom.addEventListener("contextmenu", this.onContextMenu);
+    window.addEventListener("keydown", this.onKeyDown);
+    window.addEventListener("keyup", this.onKeyUp);
+    window.addEventListener("blur", this.onBlur);
+
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(host);
+    this.resize();
+    this.applyEnv();
+    this.placeCamera();
+    this.syncSnap();
+    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  /* ============================ public API ============================ */
+
+  getState(): EngineState {
+    return {
+      tool: this.tool, gizmo: this.gizmoMode, snap: this.snap, grid: this.grid, hug: this.hug, scatter: this.scatter,
+      sel: this.selInfo(), stamp: this.stampInfo(),
+      rot: Math.round(((this.rot / DEG) % 360 + 360) % 360), scale: rnd(this.scale, 2), lift: rnd(this.lift, 2),
+      count: this.objects.size, canUndo: this.hIndex > 0, canRedo: this.hIndex < this.history.length - 1,
+      env: this.env, paint: this.paint, paintFinish: this.paintFinish,
+    };
+  }
+
+  setTool(tool: Tool) {
+    if (tool === "build" && !this.stamp) {
+      this.setStampPrefab("block");
+      return;
+    }
+    this.cancelAction();
+    if (tool !== "select" && this.selection.size) this.select([]);
+    this.tool = tool;
+    this.ghostRoot.visible = false;
+    this.hoverId = null;
+    this.hoverCage.visible = false;
+    this.dom.style.cursor = tool === "select" ? "default" : "crosshair";
+    this.syncGizmo();
+    this.pointerDirty = true;
+    this.changed();
+  }
+
+  setStampPrefab(id: string) {
+    const def = getDef(id);
+    const item: StampItem = { prefab: id, p: [0, 0, 0], q: [0, 0, 0, 1], s: [1, 1, 1] };
+    if (def.seeded) item.seed = randSeed();
+    this.setStamp(`p:${id}`, def.name, [item], true);
+  }
+
+  setStampKit(kit: Kit) {
+    if (!kit.items.length) return;
+    this.setStamp(`k:${kit.id}`, kit.name, kit.items.map((it) => ({ ...it })), false);
+  }
+
+  setGizmoMode(mode: GizmoMode) {
+    this.gizmoMode = mode;
+    if (this.tool !== "select") this.setTool("select");
+    else {
+      this.syncGizmo();
+      this.changed();
+    }
+  }
+
+  setSnap(on: boolean) { this.snap = on; this.syncSnap(); this.pointerDirty = true; this.changed(); }
+  setGrid(size: number) { this.grid = clamp(size, 0.05, 8); this.syncSnap(); this.pointerDirty = true; this.changed(); }
+  setHug(on: boolean) { this.hug = on; this.pointerDirty = true; this.changed(); }
+  setScatter(on: boolean) { this.scatter = on; this.pointerDirty = true; this.changed(); }
+  setPaint(color: string, finish?: Finish | null) {
+    this.paint = color;
+    if (finish !== undefined) this.paintFinish = finish;
+    this.hoverMat.color.set(color);
+    this.changed();
+  }
+
+  setEnv(env: EnvId) {
+    if (env === this.env) return;
+    this.env = env;
+    this.applyEnv();
+    this.opts.onChange();
+    this.changed();
+  }
+
+  setBuild(patch: { rot?: number; scale?: number; lift?: number }) {
+    if (patch.rot !== undefined) this.rot = patch.rot * DEG;
+    if (patch.scale !== undefined) this.scale = clamp(patch.scale, 0.1, 40);
+    if (patch.lift !== undefined) this.lift = clamp(patch.lift, -100, 500);
+    this.pointerDirty = true;
+    this.changed();
+  }
+
+  updateStamp(patch: LookPatch) {
+    const st = this.stamp;
+    if (!st || st.items.length !== 1) return;
+    const it = { ...st.items[0] };
+    if (patch.c) it.c = patch.c;
+    if (patch.c2) it.c2 = patch.c2;
+    if (patch.f) it.f = patch.f;
+    if (patch.reroll) it.seed = randSeed();
+    st.items[0] = it;
+    this.rebuildGhost();
+    this.pointerDirty = true;
+    this.changed();
+  }
+
+  updateSelection(patch: LookPatch) {
+    if (!this.selection.size) return;
+    for (const id of this.selection) {
+      const o = this.objects.get(id);
+      if (!o) continue;
+      const next: WorldObject = { ...o };
+      if (patch.c) next.c = patch.c;
+      if (patch.c2) next.c2 = patch.c2;
+      if (patch.f) next.f = patch.f;
+      if (patch.reroll && getDef(o.prefab).seeded) next.seed = randSeed();
+      this.putObject(next);
+    }
+    this.syncGizmo();
+    this.commit(`look:${Object.keys(patch).join()}:${this.selection.size}`);
+  }
+
+  transformSingle(patch: TransformPatch) {
+    if (this.selection.size !== 1) return;
+    const id = this.selection.values().next().value as string;
+    const o = this.objects.get(id);
+    if (!o) return;
+    const next: WorldObject = { ...o };
+    if (patch.p) next.p = patch.p.map((v) => rnd(clamp(v, -1e5, 1e5))) as Vec3;
+    if (patch.s) next.s = patch.s.map((v) => rnd(clamp(Math.abs(v) || 0.01, 0.01, 1000))) as Vec3;
+    if (patch.r) {
+      this.tmpQ.setFromEuler(this.tmpE.set(patch.r[0] * DEG, patch.r[1] * DEG, patch.r[2] * DEG, "XYZ"));
+      next.q = this.tmpQ.toArray().map((v) => rnd(v, 5)) as Quat;
+    }
+    this.putObject(next);
+    this.syncGizmo();
+    this.commit(`xf:${Object.keys(patch).join()}:${id}`);
+  }
+
+  undo() {
+    if (this.hIndex <= 0) return;
+    this.cancelAction();
+    this.hIndex--;
+    this.restore(this.history[this.hIndex]);
+  }
+
+  redo() {
+    if (this.hIndex >= this.history.length - 1) return;
+    this.cancelAction();
+    this.hIndex++;
+    this.restore(this.history[this.hIndex]);
+  }
+
+  deleteSelection() {
+    if (!this.selection.size) return;
+    for (const id of [...this.selection]) this.removeObject(id);
+    this.syncGizmo();
+    this.commit();
+  }
+
+  /** Pick the selection up as a stamp so copies can be placed anywhere. */
+  duplicate() {
+    const items = this.selectionItems();
+    if (!items) return;
+    const name = items.length === 1 ? getDef(items[0].prefab).name : `Copy · ${items.length} parts`;
+    this.setStamp("copy", name, items, false);
+  }
+
+  group() {
+    if (this.selection.size < 2) return;
+    const g = uid();
+    for (const id of this.selection) {
+      const o = this.objects.get(id);
+      if (o) this.objects.set(id, { ...o, g });
+    }
+    this.commit();
+  }
+
+  ungroup() {
+    let changed = false;
+    for (const id of this.selection) {
+      const o = this.objects.get(id);
+      if (!o?.g) continue;
+      const next = { ...o };
+      delete next.g;
+      this.objects.set(id, next);
+      changed = true;
+    }
+    if (changed) this.commit();
+  }
+
+  selectAll() {
+    if (this.tool !== "select") this.setTool("select");
+    this.select(this.objects.keys());
+  }
+
+  clearSelection() { this.select([]); }
+
+  /** Drop the selection onto whatever is beneath it. */
+  settle() {
+    if (!this.selection.size) return;
+    const ids = [...this.selection];
+    const ex = new Set(ids);
+    const box = this.boundsOf(ids);
+    if (box.isEmpty()) return;
+    const c = box.getCenter(new THREE.Vector3());
+    this.raycaster.set(new THREE.Vector3(c.x, box.max.y, c.z), new THREE.Vector3(0, -1, 0));
+    let y = 0;
+    for (const h of this.raycaster.intersectObjects(this.pickRoot.children, true)) {
+      const id = this.idOf(h.object);
+      if (id && !ex.has(id)) {
+        y = Math.max(0, h.point.y);
+        break;
+      }
+    }
+    const dy = y - box.min.y;
+    if (Math.abs(dy) < 1e-4) return;
+    for (const id of ids) {
+      const n = this.nodes.get(id);
+      if (n) n.position.y += dy;
+    }
+    this.writeBack(ids);
+    this.syncGizmo();
+    this.commit();
+  }
+
+  focus() {
+    const box = this.boundsOf(this.selection.size ? this.selection : this.nodes.keys());
+    if (box.isEmpty()) {
+      this.goal.t.set(0, 1, 0);
+      this.goal.dist = 30;
+    } else {
+      const sphere = box.getBoundingSphere(new THREE.Sphere());
+      this.goal.t.copy(sphere.center);
+      this.goal.dist = clamp(sphere.radius * 2.8, 5, 500);
+    }
+    this.invalidate();
+  }
+
+  /** The current selection as kit items (relative to its base centre) plus a preview. */
+  exportSelection(): { items: StampItem[]; thumb: string | null } | null {
+    const items = this.selectionItems();
+    if (!items) return null;
+    return { items, thumb: renderThumbs([{ key: "k", items }]).k ?? null };
+  }
+
+  serialize(): { env: EnvId; objects: WorldObject[]; camera: CameraState } {
+    const g = this.goal;
+    return {
+      env: this.env,
+      objects: this.snapshot(),
+      camera: { t: [rnd(g.t.x, 2), rnd(g.t.y, 2), rnd(g.t.z, 2)], yaw: rnd(g.yaw % TAU, 3), pitch: rnd(g.pitch, 3), dist: rnd(g.dist, 2) },
+    };
+  }
+
+  /** A small JPEG of the current view without editor helpers. */
+  capture(w = 360, h = 220): string | null {
+    try {
+      const vis = [this.ghostRoot.visible, this.hoverCage.visible, this.gizmoHelper.visible];
+      this.ghostRoot.visible = this.hoverCage.visible = this.gizmoHelper.visible = false;
+      this.cageLine.visible = this.cageFill.visible = false;
+      this.renderer.render(this.scene, this.camera);
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext("2d");
+      const sw = this.dom.width, sh = this.dom.height;
+      let cw = sw, ch = (sw * h) / w;
+      if (ch > sh) {
+        ch = sh;
+        cw = (sh * w) / h;
+      }
+      ctx?.drawImage(this.dom, (sw - cw) / 2, (sh - ch) / 2, cw, ch, 0, 0, w, h);
+      [this.ghostRoot.visible, this.hoverCage.visible, this.gizmoHelper.visible] = vis;
+      this.cageLine.visible = this.cageFill.visible = true;
+      this.dirty = true;
+      return ctx ? c.toDataURL("image/jpeg", 0.72) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    this.ro.disconnect();
+    this.dom.removeEventListener("pointerdown", this.onPointerDown);
+    this.dom.removeEventListener("pointermove", this.onPointerMove);
+    this.dom.removeEventListener("pointerup", this.onPointerUp);
+    this.dom.removeEventListener("pointercancel", this.onPointerCancel);
+    this.dom.removeEventListener("pointerleave", this.onPointerLeave);
+    this.dom.removeEventListener("pointerenter", this.onPointerEnter);
+    this.dom.removeEventListener("wheel", this.onWheel);
+    this.dom.removeEventListener("contextmenu", this.onContextMenu);
+    window.removeEventListener("keydown", this.onKeyDown);
+    window.removeEventListener("keyup", this.onKeyUp);
+    window.removeEventListener("blur", this.onBlur);
+    this.gizmo.detach();
+    this.gizmo.dispose();
+    for (const node of this.nodes.values()) disposeNode(node);
+    for (const child of this.ghostRoot.children) disposeNode(child);
+    this.groundTex.dispose();
+    this.envTex.dispose();
+    this.sky.geometry.dispose();
+    this.ground.geometry.dispose();
+    this.renderer.dispose();
+    this.renderer.forceContextLoss();
+    this.dom.remove();
+    this.marquee.remove();
+  }
+
+  /* ============================== state =============================== */
+
+  private changed() {
+    this.stateDirty = true;
+    this.dirty = true;
+  }
+
+  private invalidate() { this.dirty = true; }
+
+  private look(o: StampItem): LookInfo {
+    const def = getDef(o.prefab);
+    return {
+      name: def.name, code: def.code,
+      colors: [o.c ?? def.colors[0], o.c2 ?? def.colors[1] ?? def.colors[0]],
+      slots: Math.min(2, def.colors.length),
+      finish: o.f ?? def.finish ?? "matte",
+      seeded: Boolean(def.seeded),
+    };
+  }
+
+  private selInfo(): SelInfo | null {
+    const n = this.selection.size;
+    if (!n) return null;
+    let first: WorldObject | null = null, slots = 1, seeded = false, grouped = false;
+    for (const id of this.selection) {
+      const o = this.objects.get(id);
+      if (!o) continue;
+      first ??= o;
+      const def = getDef(o.prefab);
+      slots = Math.max(slots, Math.min(2, def.colors.length));
+      seeded ||= Boolean(def.seeded);
+      grouped ||= Boolean(o.g);
+    }
+    if (!first) return null;
+    const base = this.look(first);
+    let single: SingleInfo | null = null;
+    if (n === 1) {
+      const node = this.nodes.get(first.id);
+      if (node) {
+        const e = this.tmpE.setFromQuaternion(node.quaternion, "XYZ");
+        single = {
+          id: first.id,
+          p: [rnd(node.position.x, 2), rnd(node.position.y, 2), rnd(node.position.z, 2)],
+          r: [rnd(e.x / DEG, 1), rnd(e.y / DEG, 1), rnd(e.z / DEG, 1)],
+          s: [rnd(node.scale.x, 2), rnd(node.scale.y, 2), rnd(node.scale.z, 2)],
+        };
+      }
+    }
+    return { ...base, name: n === 1 ? base.name : `${n} parts`, code: n === 1 ? base.code : "", slots, seeded, grouped, count: n, single };
+  }
+
+  private stampInfo(): StampInfo | null {
+    const st = this.stamp;
+    if (!st) return null;
+    const base = this.look(st.items[0]);
+    const editable = st.items.length === 1;
+    return {
+      ...base, key: st.key, name: st.name, count: st.items.length, editable,
+      code: editable ? base.code : "KIT", seeded: editable && base.seeded,
+    };
+  }
+
+  /* ============================= documents ============================ */
+
+  private snapshot(): WorldObject[] { return Array.from(this.objects.values()); }
+
+  private addObject(o: WorldObject): THREE.Group {
+    this.objects.set(o.id, o);
+    const node = makeNode(o);
+    node.userData.id = o.id;
+    this.pickRoot.add(node);
+    node.updateMatrixWorld(true);
+    this.nodes.set(o.id, node);
+    return node;
+  }
+
+  private removeObject(id: string) {
+    const node = this.nodes.get(id);
+    if (node) {
+      this.pickRoot.remove(node);
+      disposeNode(node);
+      this.nodes.delete(id);
+    }
+    this.objects.delete(id);
+    this.selection.delete(id);
+    if (this.hoverId === id) {
+      this.hoverId = null;
+      this.hoverCage.visible = false;
+    }
+  }
+
+  private putObject(o: WorldObject) {
+    const node = this.nodes.get(o.id);
+    if (!node) {
+      this.addObject(o);
+      return;
+    }
+    this.objects.set(o.id, o);
+    if (retarget(node, o)) this.syncCage(node);
+    node.position.fromArray(o.p);
+    node.quaternion.fromArray(o.q);
+    node.scale.fromArray(o.s);
+    node.updateMatrixWorld(true);
+  }
+
+  /** Copy node transforms back into the immutable records. */
+  private writeBack(ids: Iterable<string>) {
+    for (const id of ids) {
+      const node = this.nodes.get(id), o = this.objects.get(id);
+      if (!node || !o) continue;
+      node.scale.set(clamp(node.scale.x, 0.01, 1000), clamp(node.scale.y, 0.01, 1000), clamp(node.scale.z, 0.01, 1000));
+      node.updateMatrixWorld(true);
+      this.objects.set(id, {
+        ...o,
+        p: [rnd(node.position.x), rnd(node.position.y), rnd(node.position.z)],
+        q: [rnd(node.quaternion.x, 5), rnd(node.quaternion.y, 5), rnd(node.quaternion.z, 5), rnd(node.quaternion.w, 5)],
+        s: [rnd(node.scale.x), rnd(node.scale.y), rnd(node.scale.z)],
+      });
+    }
+  }
+
+  private commit(coalesce?: string) {
+    const snap = this.snapshot();
+    const now = performance.now();
+    const atTip = this.hIndex === this.history.length - 1;
+    if (coalesce && coalesce === this.lastCoalesce && now - this.lastCommitAt < 900 && atTip && this.hIndex > 0) {
+      this.history[this.hIndex] = snap;
+    } else {
+      this.history.length = this.hIndex + 1;
+      this.history.push(snap);
+      if (this.history.length > 160) this.history.shift();
+      this.hIndex = this.history.length - 1;
+    }
+    this.lastCoalesce = coalesce ?? null;
+    this.lastCommitAt = now;
+    this.opts.onChange();
+    this.changed();
+  }
+
+  private restore(snap: WorldObject[]) {
+    const next = new Map<string, WorldObject>();
+    for (const o of snap) next.set(o.id, o);
+    for (const id of [...this.objects.keys()]) if (!next.has(id)) this.removeObject(id);
+    for (const o of snap) {
+      const cur = this.objects.get(o.id);
+      if (!cur) this.addObject(o);
+      else if (cur !== o) this.putObject(o);
+    }
+    this.objects = next;
+    this.lastCoalesce = null;
+    this.syncGizmo();
+    this.pointerDirty = true;
+    this.opts.onChange();
+    this.changed();
+  }
+
+  /* ============================= selection ============================ */
+
+  private groupOf(id: string): string[] {
+    const g = this.objects.get(id)?.g;
+    if (!g) return [id];
+    const out: string[] = [];
+    for (const o of this.objects.values()) if (o.g === g) out.push(o.id);
+    return out;
+  }
+
+  private select(ids: Iterable<string>) {
+    const next = new Set<string>();
+    for (const id of ids) if (this.objects.has(id)) next.add(id);
+    const prev = this.selection;
+    this.selection = next;
+    for (const id of prev) {
+      const n = this.nodes.get(id);
+      if (n && !next.has(id)) this.syncCage(n);
+    }
+    for (const id of next) {
+      const n = this.nodes.get(id);
+      if (n) this.syncCage(n);
+    }
+    this.syncGizmo();
+    this.changed();
+  }
+
+  private syncCage(node: THREE.Group) {
+    const selected = this.selection.has(node.userData.id as string);
+    let cage = node.userData.cage as THREE.Group | undefined;
+    if (!selected) {
+      if (cage) {
+        node.remove(cage);
+        node.userData.cage = undefined;
+      }
+      return;
+    }
+    if (!cage) {
+      cage = new THREE.Group();
+      const fill = new THREE.Mesh(CAGE_BOX, this.cageFill);
+      const lines = new THREE.LineSegments(CAGE_EDGES, this.cageLine);
+      fill.raycast = noRaycast;
+      lines.raycast = noRaycast;
+      fill.renderOrder = 19;
+      lines.renderOrder = 20;
+      cage.add(fill, lines);
+      node.add(cage);
+      node.userData.cage = cage;
+    }
+    const b = variantOf(node).bounds;
+    b.getCenter(cage.position);
+    b.getSize(cage.scale).addScalar(0.03);
+  }
+
+  private boundsOf(ids: Iterable<string>, out = new THREE.Box3()): THREE.Box3 {
+    out.makeEmpty();
+    for (const id of ids) {
+      const n = this.nodes.get(id);
+      if (!n) continue;
+      n.updateMatrix();
+      out.union(this.tmpBox.copy(variantOf(n).bounds).applyMatrix4(n.matrix));
+    }
+    return out;
+  }
+
+  private pivotPoint(out: THREE.Vector3): THREE.Vector3 {
+    if (this.selection.size === 1) {
+      const n = this.nodes.get(this.selection.values().next().value as string);
+      if (n) return out.copy(n.position);
+    }
+    const box = this.boundsOf(this.selection);
+    return out.set((box.min.x + box.max.x) / 2, box.min.y, (box.min.z + box.max.z) / 2);
+  }
+
+  private syncGizmo() {
+    if (this.tool !== "select" || !this.selection.size || this.carry) {
+      this.gizmo.detach();
+      this.invalidate();
+      return;
+    }
+    const single = this.selection.size === 1;
+    this.pivotPoint(this.pivot.position);
+    const node = single ? this.nodes.get(this.selection.values().next().value as string) : null;
+    if (node) this.pivot.quaternion.copy(node.quaternion);
+    else this.pivot.quaternion.identity();
+    this.pivot.scale.set(1, 1, 1);
+    this.pivot.updateMatrixWorld(true);
+    this.gizmo.attach(this.pivot);
+    this.gizmo.setMode(this.gizmoMode);
+    this.gizmo.setSpace(this.gizmoMode === "translate" || !single ? "world" : "local");
+    this.invalidate();
+  }
+
+  private syncSnap() {
+    this.gizmo.setTranslationSnap(this.snap ? this.grid : null);
+    this.gizmo.setRotationSnap(this.snap ? 15 * DEG : null);
+    this.gizmo.setScaleSnap(this.snap ? 0.1 : null);
+  }
+
+  private beginGizmo() {
+    this.pivot.updateMatrixWorld(true);
+    this.gizmoInv.copy(this.pivot.matrixWorld).invert();
+    this.dragStart.clear();
+    for (const id of this.selection) {
+      const n = this.nodes.get(id);
+      if (!n) continue;
+      n.updateMatrix();
+      this.dragStart.set(id, n.matrix.clone());
+    }
+    this.hoverCage.visible = false;
+  }
+
+  private applyGizmo() {
+    if (!this.dragStart.size) return;
+    const p = this.pivot;
+    p.scale.set(Math.max(0.02, p.scale.x), Math.max(0.02, p.scale.y), Math.max(0.02, p.scale.z));
+    p.updateMatrixWorld(true);
+    this.tmpM.multiplyMatrices(p.matrixWorld, this.gizmoInv);
+    for (const [id, m0] of this.dragStart) {
+      const n = this.nodes.get(id);
+      if (!n) continue;
+      this.tmpM2.multiplyMatrices(this.tmpM, m0).decompose(n.position, n.quaternion, n.scale);
+      n.updateMatrixWorld(true);
+    }
+    this.changed();
+  }
+
+  private endGizmo() {
+    if (!this.dragStart.size) return;
+    this.writeBack(this.dragStart.keys());
+    this.dragStart.clear();
+    this.syncGizmo();
+    this.commit();
+  }
+
+  private transformSelection(m: THREE.Matrix4, coalesce: string) {
+    for (const id of this.selection) {
+      const n = this.nodes.get(id);
+      if (!n) continue;
+      n.updateMatrix();
+      this.tmpM2.multiplyMatrices(m, n.matrix).decompose(n.position, n.quaternion, n.scale);
+    }
+    this.writeBack(this.selection);
+    this.syncGizmo();
+    this.commit(coalesce);
+  }
+
+  private rotateBy(rad: number) {
+    if (this.tool === "build") {
+      this.rot = (this.rot + rad) % TAU;
+      this.pointerDirty = true;
+      this.changed();
+      return;
+    }
+    if (this.tool !== "select" || !this.selection.size) return;
+    const c = this.pivotPoint(this.tmpV);
+    const m = new THREE.Matrix4().makeTranslation(c.x, c.y, c.z)
+      .multiply(this.tmpM.makeRotationY(rad))
+      .multiply(this.tmpM.makeTranslation(-c.x, -c.y, -c.z));
+    this.transformSelection(m, "rot");
+  }
+
+  private scaleBy(f: number) {
+    if (this.tool === "build") {
+      this.scale = clamp(this.scale * f, 0.1, 40);
+      this.pointerDirty = true;
+      this.changed();
+      return;
+    }
+    if (this.tool !== "select" || !this.selection.size) return;
+    const c = this.pivotPoint(this.tmpV);
+    const m = new THREE.Matrix4().makeTranslation(c.x, c.y, c.z)
+      .multiply(this.tmpM.makeScale(f, f, f))
+      .multiply(this.tmpM.makeTranslation(-c.x, -c.y, -c.z));
+    this.transformSelection(m, "scale");
+  }
+
+  private selectionItems(): StampItem[] | null {
+    if (!this.selection.size) return null;
+    const ids = [...this.selection];
+    const box = this.boundsOf(ids);
+    if (box.isEmpty()) return null;
+    const px = (box.min.x + box.max.x) / 2, py = box.min.y, pz = (box.min.z + box.max.z) / 2;
+    const items: StampItem[] = [];
+    for (const id of ids) {
+      const o = this.objects.get(id);
+      if (!o) continue;
+      const item: StampItem = { prefab: o.prefab, p: [rnd(o.p[0] - px), rnd(o.p[1] - py), rnd(o.p[2] - pz)], q: o.q, s: o.s };
+      if (o.c) item.c = o.c;
+      if (o.c2) item.c2 = o.c2;
+      if (o.seed !== undefined) item.seed = o.seed;
+      if (o.f) item.f = o.f;
+      items.push(item);
+    }
+    return items.length ? items : null;
+  }
+
+  /* ============================== placing ============================= */
+
+  private setStamp(key: string, name: string, items: StampItem[], roll: boolean) {
+    this.stamp = { key, name, items, bounds: new THREE.Box3(), roll };
+    this.rot = 0;
+    this.scale = 1;
+    this.lift = 0;
+    this.jitterYaw = Math.random() * TAU;
+    this.jitterScale = 0.8 + Math.random() * 0.45;
+    this.rebuildGhost();
+    this.setTool("build");
+  }
+
+  private rebuildGhost() {
+    for (const child of [...this.ghostRoot.children]) {
+      this.ghostRoot.remove(child);
+      disposeNode(child);
+    }
+    const st = this.stamp;
+    if (!st) return;
+    st.bounds.makeEmpty();
+    for (const it of st.items) {
+      const node = makeNode(it, true);
+      node.updateMatrix();
+      st.bounds.union(this.tmpBox.copy(variantOf(node).bounds).applyMatrix4(node.matrix));
+      this.ghostRoot.add(node);
+    }
+    st.bounds.getCenter(this.ghostCage.position);
+    st.bounds.getSize(this.ghostCage.scale);
+    this.ghostRoot.add(this.ghostCage);
+  }
+
+  private rollStamp() {
+    const st = this.stamp;
+    if (!st) return;
+    this.jitterYaw = Math.random() * TAU;
+    this.jitterScale = 0.8 + Math.random() * 0.45;
+    if (st.roll && st.items.length === 1 && getDef(st.items[0].prefab).seeded) {
+      st.items[0] = { ...st.items[0], seed: randSeed() };
+      this.rebuildGhost();
+    }
+    this.pointerDirty = true;
+  }
+
+  private cast(exclude?: Set<string> | null, ground = true): Hit | null {
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    let best: Hit | null = null;
+    for (const h of this.raycaster.intersectObjects(this.pickRoot.children, true)) {
+      const id = this.idOf(h.object);
+      if (!id || !h.face || (exclude && exclude.has(id))) continue;
+      const normal = h.face.normal.clone().applyMatrix3(this.tmpN.getNormalMatrix(h.object.matrixWorld)).normalize();
+      best = { point: h.point.clone(), normal, id, dist: h.distance };
+      break;
+    }
+    if (ground) {
+      const ray = this.raycaster.ray;
+      if (ray.direction.y < -1e-4) {
+        const t = -ray.origin.y / ray.direction.y;
+        if (t > 0 && t < 2600 && (!best || t < best.dist)) {
+          best = { point: ray.at(t, new THREE.Vector3()), normal: UP.clone(), id: null, dist: t };
+        }
+      }
+    }
+    return best;
+  }
+
+  private planePoint(y: number): THREE.Vector3 | null {
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    const r = this.raycaster.ray;
+    if (Math.abs(r.direction.y) < 1e-5) return null;
+    const t = (y - r.origin.y) / r.direction.y;
+    return t > 0 && t < 3000 ? r.at(t, new THREE.Vector3()) : null;
+  }
+
+  private idOf(obj: THREE.Object3D): string | null {
+    let o: THREE.Object3D | null = obj;
+    while (o && o !== this.pickRoot) {
+      if (typeof o.userData.id === "string") return o.userData.id;
+      o = o.parent;
+    }
+    return null;
+  }
+
+  private snapTo(v: number): number { return Math.round(v / this.grid) * this.grid; }
+
+  /** Position the ghost so the stamp rests against whatever the cursor is over. */
+  private updateGhost() {
+    const st = this.stamp, g = this.ghostRoot;
+    if (!st || this.tool !== "build") {
+      g.visible = false;
+      return;
+    }
+    const hit = this.cast(this.strokeIds);
+    if (!hit) {
+      g.visible = false;
+      return;
+    }
+    const n = hit.normal, b = st.bounds;
+    const sc = clamp(this.scale * (this.scatter ? this.jitterScale : 1), 0.05, 100);
+    let yaw = this.rot + (this.scatter ? this.jitterYaw : 0);
+    const pos = this.tmpV.copy(hit.point);
+    const floor = n.y >= 0.5, ceil = n.y <= -0.5, flat = Math.abs(n.y) > 0.999;
+
+    if (this.hug && !(floor && flat)) {
+      // Stand the stamp up along the surface normal.
+      this.tmpQ.setFromUnitVectors(UP, n);
+      g.quaternion.copy(this.tmpQ).multiply(this.tmpQ2.setFromAxisAngle(UP, yaw));
+      pos.addScaledVector(n, -b.min.y * sc + this.lift);
+    } else if (floor) {
+      g.quaternion.setFromAxisAngle(UP, yaw);
+      pos.y += -b.min.y * sc + this.lift;
+    } else if (ceil) {
+      g.quaternion.setFromAxisAngle(UP, yaw);
+      pos.y -= b.max.y * sc + this.lift;
+    } else {
+      // Wall: face outward and rest the stamp's back against it.
+      const nh = this.tmpV2.set(n.x, 0, n.z).normalize();
+      yaw += Math.atan2(nh.x, nh.z);
+      g.quaternion.setFromAxisAngle(UP, yaw);
+      let d = -Infinity;
+      for (let i = 0; i < 4; i++) {
+        this.tmpV3.set(i & 1 ? b.max.x : b.min.x, 0, i & 2 ? b.max.z : b.min.z).multiplyScalar(sc).applyQuaternion(g.quaternion);
+        d = Math.max(d, -nh.dot(this.tmpV3));
+      }
+      pos.addScaledVector(nh, d + this.lift);
+      pos.y -= b.min.y * sc;
+    }
+
+    if (this.snap && !this.scatter) {
+      if (flat) {
+        pos.x = this.snapTo(pos.x);
+        pos.z = this.snapTo(pos.z);
+      } else if (!floor && !ceil && !this.hug) {
+        pos.y = this.snapTo(pos.y);
+        if (Math.abs(n.x) > 0.99) pos.z = this.snapTo(pos.z);
+        else if (Math.abs(n.z) > 0.99) pos.x = this.snapTo(pos.x);
+      }
+    }
+    g.position.copy(pos);
+    g.scale.setScalar(sc);
+    g.visible = true;
+  }
+
+  private placeStamp() {
+    const st = this.stamp, g = this.ghostRoot;
+    if (!st || !g.visible || this.objects.size + st.items.length > MAX_OBJECTS) return;
+    g.updateMatrix();
+    const gid = st.items.length > 1 ? uid() : undefined;
+    const p = this.tmpV3, q = this.tmpQ2, s = this.tmpS;
+    for (const it of st.items) {
+      this.tmpM.compose(p.fromArray(it.p), q.fromArray(it.q), s.fromArray(it.s)).premultiply(g.matrix).decompose(p, q, s);
+      const o: WorldObject = {
+        ...it, id: uid(),
+        p: [rnd(p.x), rnd(p.y), rnd(p.z)],
+        q: [rnd(q.x, 5), rnd(q.y, 5), rnd(q.z, 5), rnd(q.w, 5)],
+        s: [rnd(s.x), rnd(s.y), rnd(s.z)],
+      };
+      if (gid) o.g = gid;
+      const node = this.addObject(o);
+      this.strokeIds?.add(o.id);
+      if (!this.reduced) {
+        this.pops.push({ node, t0: performance.now(), s: node.scale.clone() });
+        node.scale.multiplyScalar(0.6);
+      }
+    }
+    this.lastPlaced.copy(g.position);
+    this.commit();
+    this.rollStamp();
+  }
+
+  private brushStep() {
+    const st = this.stamp, g = this.ghostRoot;
+    if (!st || !g.visible) return;
+    const foot = Math.max(0.3, Math.max(st.bounds.max.x - st.bounds.min.x, st.bounds.max.z - st.bounds.min.z) * g.scale.x);
+    const spacing = this.scatter ? foot * 0.9 : foot;
+    if (g.position.distanceTo(this.lastPlaced) >= spacing - 1e-3) this.placeStamp();
+  }
+
+  private updatePops(now: number) {
+    this.pops = this.pops.filter((p) => {
+      const k = (now - p.t0) / 190;
+      if (!p.node.parent) return false;
+      if (k >= 1) {
+        p.node.scale.copy(p.s);
+        return false;
+      }
+      const e = 1 + 2.70158 * (k - 1) ** 3 + 1.70158 * (k - 1) ** 2;
+      p.node.scale.copy(p.s).multiplyScalar(0.6 + 0.4 * e);
+      return true;
+    });
+  }
+
+  /* =========================== carry / tools ========================== */
+
+  private supportOffset(size: THREE.Vector3, n: THREE.Vector3): THREE.Vector3 {
+    if (n.y >= 0.5) return new THREE.Vector3();
+    if (n.y <= -0.5) return new THREE.Vector3(0, -size.y, 0);
+    const nh = new THREE.Vector3(n.x, 0, n.z).normalize();
+    return nh.multiplyScalar((Math.abs(nh.x) * size.x) / 2 + (Math.abs(nh.z) * size.z) / 2);
+  }
+
+  /** Start sliding the selection across surfaces under the cursor. */
+  private beginCarry() {
+    const ids = [...this.selection];
+    const box = this.boundsOf(ids);
+    if (!ids.length || box.isEmpty()) {
+      this.mode = "none";
+      return;
+    }
+    const size = box.getSize(new THREE.Vector3());
+    const pivot0 = new THREE.Vector3((box.min.x + box.max.x) / 2, box.min.y, (box.min.z + box.max.z) / 2);
+    const ex = new Set(ids);
+    const hit = this.cast(ex);
+    const h0 = hit ? hit.point.clone() : this.planePoint(pivot0.y) ?? pivot0.clone();
+    const start = new Map<string, THREE.Vector3>();
+    for (const id of ids) {
+      const n = this.nodes.get(id);
+      if (n) start.set(id, n.position.clone());
+    }
+    this.carry = { ids, ex, start, pivot0, h0, off0: this.supportOffset(size, hit ? hit.normal : UP), size, planeY: h0.y, moved: false };
+    this.mode = "carry";
+    this.gizmo.detach();
+    this.hoverCage.visible = false;
+    this.dom.style.cursor = "grabbing";
+  }
+
+  private updateCarry() {
+    const c = this.carry;
+    if (!c) return;
+    const hit = this.cast(c.ex);
+    const point = hit ? hit.point : this.planePoint(c.planeY);
+    if (!point) return;
+    const np = this.tmpV.copy(c.pivot0).add(point).sub(c.h0).add(this.supportOffset(c.size, hit ? hit.normal : UP)).sub(c.off0);
+    if (this.snap) {
+      np.x = this.snapTo(np.x);
+      np.z = this.snapTo(np.z);
+    }
+    np.sub(c.pivot0);
+    for (const id of c.ids) {
+      const n = this.nodes.get(id), s = c.start.get(id);
+      if (n && s) {
+        n.position.copy(s).add(np);
+        n.updateMatrixWorld(true);
+      }
+    }
+    c.moved = true;
+    this.changed();
+  }
+
+  private endCarry(keep: boolean) {
+    const c = this.carry;
+    if (!c) return;
+    this.carry = null;
+    if (keep && c.moved) {
+      this.writeBack(c.ids);
+      this.commit();
+    } else {
+      for (const id of c.ids) {
+        const n = this.nodes.get(id), s = c.start.get(id);
+        if (n && s) {
+          n.position.copy(s);
+          n.updateMatrixWorld(true);
+        }
+      }
+    }
+    this.dom.style.cursor = "default";
+    this.syncGizmo();
+    this.changed();
+  }
+
+  private eraseAt() {
+    const hit = this.cast(null, false);
+    if (!hit?.id) return;
+    for (const id of this.groupOf(hit.id)) this.removeObject(id);
+    this.strokeChanged = true;
+    this.changed();
+  }
+
+  private paintAt() {
+    const hit = this.cast(null, false);
+    const o = hit?.id ? this.objects.get(hit.id) : null;
+    if (!o) return;
+    if (this.mods.alt) {
+      this.setPaint(o.c ?? getDef(o.prefab).colors[0]);
+      return;
+    }
+    const cur = this.mods.shift ? o.c2 : o.c;
+    if (cur === this.paint && (!this.paintFinish || o.f === this.paintFinish)) return;
+    const next: WorldObject = { ...o };
+    if (this.mods.shift) next.c2 = this.paint;
+    else next.c = this.paint;
+    if (this.paintFinish) next.f = this.paintFinish;
+    this.putObject(next);
+    this.strokeChanged = true;
+    this.changed();
+  }
+
+  private updateHover() {
+    const hit = this.gizmo.dragging ? null : this.cast(null, false);
+    const id = hit?.id ?? null;
+    this.hoverId = id;
+    const node = id ? this.nodes.get(id) : null;
+    if (!id || !node) {
+      this.hoverCage.visible = false;
+      this.dom.style.cursor = this.tool === "select" ? "default" : "crosshair";
+      return;
+    }
+    const ids = this.tool === "paint" ? [id] : this.groupOf(id);
+    const selected = this.tool === "select" && this.selection.has(id);
+    const m = this.hoverCage.matrix;
+    if (ids.length === 1) {
+      const b = variantOf(node).bounds;
+      node.updateMatrix();
+      m.copy(node.matrix).multiply(this.tmpM.makeTranslation(b.getCenter(this.tmpV)))
+        .multiply(this.tmpM.makeScale(b.max.x - b.min.x + 0.03, b.max.y - b.min.y + 0.03, b.max.z - b.min.z + 0.03));
+    } else {
+      const box = this.boundsOf(ids);
+      m.makeTranslation(box.getCenter(this.tmpV)).multiply(this.tmpM.makeScale(box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z));
+    }
+    this.hoverCage.matrixWorld.copy(m);
+    this.hoverCage.visible = !selected;
+    this.hoverMat.color.set(this.tool === "erase" ? ACCENT : this.tool === "paint" ? this.paint : 0xffffff);
+    this.dom.style.cursor = this.tool === "select" ? (selected ? "grab" : "pointer") : "crosshair";
+  }
+
+  private endMarquee() {
+    this.marquee.style.display = "none";
+    const d = this.down;
+    if (!d) return;
+    const r = this.dom.getBoundingClientRect();
+    const x0 = Math.min(d.x, this.px), x1 = Math.max(d.x, this.px), y0 = Math.min(d.y, this.py), y1 = Math.max(d.y, this.py);
+    if (x1 - x0 < 4 && y1 - y0 < 4) return;
+    const ids = new Set(this.selection), groups = new Set<string>();
+    for (const [id, n] of this.nodes) {
+      n.updateMatrix();
+      const c = this.tmpBox.copy(variantOf(n).bounds).applyMatrix4(n.matrix).getCenter(this.tmpV).project(this.camera);
+      if (c.z > 1) continue;
+      const sx = r.left + ((c.x + 1) / 2) * r.width, sy = r.top + ((1 - c.y) / 2) * r.height;
+      if (sx < x0 || sx > x1 || sy < y0 || sy > y1) continue;
+      ids.add(id);
+      const g = this.objects.get(id)?.g;
+      if (g) groups.add(g);
+    }
+    if (groups.size) for (const o of this.objects.values()) if (o.g && groups.has(o.g)) ids.add(o.id);
+    this.select(ids);
+  }
+
+  /** Abort whatever pointer action is in flight. */
+  private cancelAction() {
+    if (this.carry) this.endCarry(false);
+    if ((this.mode === "erase" || this.mode === "paint") && this.strokeChanged) this.commit();
+    this.strokeChanged = false;
+    this.strokeIds = null;
+    this.marquee.style.display = "none";
+    if (this.mode !== "gesture" && this.mode !== "gizmo") this.mode = this.pointers.size ? "ignore" : "none";
+  }
+
+  /* ============================== camera ============================== */
+
+  private orbitBy(dx: number, dy: number) {
+    this.goal.yaw -= dx * 0.006;
+    this.goal.pitch = clamp(this.goal.pitch + dy * 0.006, 0.04, 1.52);
+  }
+
+  private panBy(dx: number, dy: number) {
+    const g = this.goal;
+    const k = (g.dist * Math.tan((this.camera.fov * DEG) / 2) * 2) / Math.max(1, this.dom.clientHeight);
+    const rx = Math.cos(g.yaw), rz = -Math.sin(g.yaw);
+    const fx = -Math.sin(g.yaw), fz = -Math.cos(g.yaw);
+    const f = (dy * k) / Math.max(0.35, Math.sin(g.pitch));
+    g.t.x += -rx * dx * k + fx * f;
+    g.t.z += -rz * dx * k + fz * f;
+  }
+
+  private zoomBy(f: number) {
+    const g = this.goal;
+    const next = clamp(g.dist * f, 2, 600);
+    const hit = this.inside ? this.cast() : null;
+    if (hit && hit.dist < g.dist * 4) g.t.addScaledVector(this.tmpV.subVectors(hit.point, g.t), 1 - next / g.dist);
+    g.t.y = clamp(g.t.y, 0, 400);
+    g.dist = next;
+  }
+
+  private updateKeys(dt: number): boolean {
+    const k = this.keys;
+    const fwd = (k.has("w") || k.has("ArrowUp") ? 1 : 0) - (k.has("s") || k.has("ArrowDown") ? 1 : 0);
+    const side = (k.has("d") || k.has("ArrowRight") ? 1 : 0) - (k.has("a") || k.has("ArrowLeft") ? 1 : 0);
+    if (!fwd && !side) return false;
+    const g = this.goal, v = g.dist * 0.9 * dt;
+    g.t.x += (-Math.sin(g.yaw) * fwd + Math.cos(g.yaw) * side) * v;
+    g.t.z += (-Math.cos(g.yaw) * fwd - Math.sin(g.yaw) * side) * v;
+    return true;
+  }
+
+  private updateCamera(dt: number): boolean {
+    const c = this.cam, g = this.goal;
+    g.t.x = clamp(g.t.x, -1200, 1200);
+    g.t.z = clamp(g.t.z, -1200, 1200);
+    const dYaw = g.yaw - c.yaw, dPitch = g.pitch - c.pitch, dDist = g.dist - c.dist;
+    const far = c.t.distanceTo(g.t);
+    if (far < 1e-3 && Math.abs(dYaw) < 1e-4 && Math.abs(dPitch) < 1e-4 && Math.abs(dDist) < 1e-3) return false;
+    const k = this.reduced ? 1 : 1 - Math.exp(-dt * 18);
+    c.t.lerp(g.t, k);
+    c.yaw += dYaw * k;
+    c.pitch += dPitch * k;
+    c.dist += dDist * k;
+    this.placeCamera();
+    return true;
+  }
+
+  private placeCamera() {
+    const c = this.cam;
+    const cp = Math.cos(c.pitch);
+    this.camera.position.set(c.t.x + Math.sin(c.yaw) * cp * c.dist, c.t.y + Math.sin(c.pitch) * c.dist, c.t.z + Math.cos(c.yaw) * cp * c.dist);
+    this.camera.lookAt(c.t);
+    this.camera.updateMatrixWorld();
+    this.sky.position.copy(this.camera.position);
+    this.ground.position.set(Math.round(c.t.x / 4) * 4, 0, Math.round(c.t.z / 4) * 4);
+
+    const half = clamp(c.dist * 1.2, 20, 170);
+    const sc = this.sun.shadow.camera;
+    if (Math.abs(sc.right - half) > half * 0.12) {
+      sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half;
+      sc.near = 1; sc.far = half * 6;
+      sc.updateProjectionMatrix();
+    }
+    const tx = Math.round(c.t.x), tz = Math.round(c.t.z);
+    this.sun.target.position.set(tx, 0, tz);
+    this.sun.position.set(tx, 0, tz).addScaledVector(this.sunDir, sc.right * 3);
+    this.sun.target.updateMatrixWorld();
+
+    const fog = this.scene.fog as THREE.Fog;
+    fog.near = c.dist * 1.6 + 60;
+    fog.far = c.dist * 7 + 520;
+  }
+
+  private applyEnv() {
+    const e: EnvDef = ENVS[this.env];
+    const geo = this.sky.geometry;
+    const pos = geo.getAttribute("position"), col = geo.getAttribute("color");
+    const top = new THREE.Color(e.zenith), bot = new THREE.Color(e.horizon), c = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const k = clamp(pos.getY(i) / SKY_R / 0.6, 0, 1);
+      c.copy(bot).lerp(top, k * k * (3 - 2 * k));
+      col.setXYZ(i, c.r, c.g, c.b);
+    }
+    col.needsUpdate = true;
+    (this.scene.fog as THREE.Fog).color.set(e.horizon);
+
+    const ctx = this.groundCanvas.getContext("2d");
+    if (ctx) {
+      const S = this.groundCanvas.width;
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = e.ground;
+      ctx.fillRect(0, 0, S, S);
+      ctx.strokeStyle = e.grid;
+      ctx.globalAlpha = 0.6;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let i = 1; i < 4; i++) {
+        ctx.moveTo(i * 64, 0); ctx.lineTo(i * 64, S);
+        ctx.moveTo(0, i * 64); ctx.lineTo(S, i * 64);
+      }
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 5;
+      ctx.strokeRect(0, 0, S, S);
+      this.groundTex.needsUpdate = true;
+    }
+
+    this.hemi.color.set(e.hemiSky);
+    this.hemi.groundColor.set(e.hemiGround);
+    this.hemi.intensity = e.hemiIntensity;
+    this.sun.color.set(e.sun);
+    this.sun.intensity = e.sunIntensity;
+    this.sunDir.set(e.sunDir[0], e.sunDir[1], e.sunDir[2]).normalize();
+    this.scene.environmentIntensity = e.envIntensity;
+    this.placeCamera();
+    this.invalidate();
+  }
+
+  private resize() {
+    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight);
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.invalidate();
+  }
+
+  private frame = (t: number) => {
+    if (this.disposed) return;
+    this.raf = requestAnimationFrame(this.frame);
+    const dt = Math.min(0.05, Math.max(0.001, (t - this.lastT) / 1000));
+    this.lastT = t;
+    let moving = this.updateKeys(dt);
+    moving = this.updateCamera(dt) || moving;
+    if (moving && this.inside) this.pointerDirty = true;
+    if (this.pointerDirty) {
+      this.pointerDirty = false;
+      this.pointerFrame();
+      this.dirty = true;
+    }
+    if (this.pops.length) {
+      this.updatePops(performance.now());
+      this.dirty = true;
+    }
+    if (this.stateDirty) {
+      this.stateDirty = false;
+      this.opts.onState(this.getState());
+    }
+    if (!this.dirty && !moving) return;
+    this.dirty = false;
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  /* ============================== input =============================== */
+
+  private setPointer(e: PointerEvent | WheelEvent) {
+    const r = this.dom.getBoundingClientRect();
+    this.px = e.clientX;
+    this.py = e.clientY;
+    this.ndc.set(((e.clientX - r.left) / Math.max(1, r.width)) * 2 - 1, -((e.clientY - r.top) / Math.max(1, r.height)) * 2 + 1);
+    this.mods.alt = e.altKey;
+    this.mods.shift = e.shiftKey;
+  }
+
+  /** Per-frame pointer work (raycasts), coalesced from pointer events. */
+  private pointerFrame() {
+    switch (this.mode) {
+      case "none":
+        if (!this.inside) {
+          this.ghostRoot.visible = false;
+          this.hoverCage.visible = false;
+        } else if (this.tool === "build") this.updateGhost();
+        else this.updateHover();
+        break;
+      case "carry": this.updateCarry(); break;
+      case "brush": this.updateGhost(); this.brushStep(); break;
+      case "aim": this.updateGhost(); break;
+      case "erase": this.eraseAt(); break;
+      case "paint": this.paintAt(); break;
+      default: break;
+    }
+  }
+
+  private gestureInfo() {
+    const [a, b] = [...this.pointers.values()];
+    return { cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y), ang: Math.atan2(b.y - a.y, b.x - a.x) };
+  }
+
+  private onPointerDown = (e: PointerEvent) => {
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    this.setPointer(e);
+    this.inside = true;
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) document.activeElement.blur();
+    if (this.pointers.size === 2) {
+      this.cancelAction();
+      this.ghostRoot.visible = false;
+      this.mode = "gesture";
+      this.gesture = this.gestureInfo();
+      return;
+    }
+    if (this.pointers.size > 2) return;
+    try {
+      this.dom.setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer already gone */
+    }
+    this.down = { x: e.clientX, y: e.clientY, moved: false, button: e.button };
+    this.invalidate();
+    if (this.gizmo.dragging) {
+      this.mode = "gizmo";
+      return;
+    }
+    const space = this.keys.has(" ");
+    if (e.button === 1 || e.button === 2 || (e.button === 0 && space)) {
+      this.mode = e.button === 1 || space || e.shiftKey ? "pan" : "orbit";
+      return;
+    }
+    if (e.button !== 0) return;
+    const touch = e.pointerType !== "mouse";
+
+    if (this.tool === "build") {
+      this.strokeIds = new Set();
+      this.updateGhost();
+      if (touch) this.mode = "aim";
+      else {
+        this.mode = "brush";
+        this.placeStamp();
+      }
+    } else if (this.tool === "erase") {
+      this.mode = "erase";
+      this.strokeChanged = false;
+      this.eraseAt();
+    } else if (this.tool === "paint") {
+      this.mode = "paint";
+      this.strokeChanged = false;
+      this.paintAt();
+    } else {
+      const hit = this.cast(null, false);
+      if (hit?.id) {
+        const now = performance.now();
+        const dbl = this.lastClickId === hit.id && now - this.lastClickAt < 450;
+        this.lastClickId = hit.id;
+        this.lastClickAt = now;
+        const ids = dbl ? [hit.id] : this.groupOf(hit.id);
+        if (e.shiftKey || e.ctrlKey || e.metaKey) {
+          const next = new Set(this.selection);
+          const on = ids.every((id) => next.has(id));
+          for (const id of ids) {
+            if (on) next.delete(id);
+            else next.add(id);
+          }
+          this.select(next);
+          this.mode = "ignore";
+        } else {
+          if (dbl || !ids.every((id) => this.selection.has(id))) this.select(ids);
+          this.mode = "maybeCarry";
+        }
+      } else if (e.shiftKey) this.mode = "marquee";
+      else this.mode = "maybeOrbit";
+    }
+  };
+
+  private onPointerMove = (e: PointerEvent) => {
+    const p = this.pointers.get(e.pointerId);
+    const dx = p ? e.clientX - p.x : 0, dy = p ? e.clientY - p.y : 0;
+    if (p) {
+      p.x = e.clientX;
+      p.y = e.clientY;
+    }
+    if (this.mode === "gesture") {
+      if (this.pointers.size >= 2 && this.gesture) {
+        const g = this.gestureInfo(), o = this.gesture;
+        this.panBy(g.cx - o.cx, g.cy - o.cy);
+        this.goal.dist = clamp(this.goal.dist * (o.d / Math.max(1, g.d)), 2, 600);
+        let da = g.ang - o.ang;
+        if (da > Math.PI) da -= TAU;
+        if (da < -Math.PI) da += TAU;
+        this.goal.yaw += da;
+        this.gesture = g;
+        this.invalidate();
+      }
+      return;
+    }
+    this.setPointer(e);
+    this.inside = true;
+    const d = this.down;
+    if (d && !d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) d.moved = true;
+    switch (this.mode) {
+      case "orbit": this.orbitBy(dx, dy); break;
+      case "pan": this.panBy(dx, dy); break;
+      case "maybeOrbit": if (d?.moved) this.orbitBy(dx, dy); break;
+      case "maybeCarry": if (d?.moved) this.beginCarry(); break;
+      case "marquee":
+        if (d) {
+          const r = this.host.getBoundingClientRect(), s = this.marquee.style;
+          s.display = "block";
+          s.left = `${Math.min(d.x, e.clientX) - r.left}px`;
+          s.top = `${Math.min(d.y, e.clientY) - r.top}px`;
+          s.width = `${Math.abs(e.clientX - d.x)}px`;
+          s.height = `${Math.abs(e.clientY - d.y)}px`;
+        }
+        break;
+      default: this.pointerDirty = true;
+    }
+    this.invalidate();
+  };
+
+  private onPointerUp = (e: PointerEvent) => {
+    this.pointers.delete(e.pointerId);
+    if (this.mode === "gesture") {
+      if (this.pointers.size < 2) {
+        this.gesture = null;
+        this.mode = this.pointers.size ? "ignore" : "none";
+      }
+      return;
+    }
+    if (this.pointers.size) return;
+    const mode = this.mode, d = this.down;
+    this.mode = "none";
+    switch (mode) {
+      case "maybeOrbit": if (!d?.moved) this.select([]); break;
+      case "orbit": if (!d?.moved && d?.button === 2 && this.tool !== "select") this.setTool("select"); break;
+      case "carry": this.endCarry(true); break;
+      case "brush": this.strokeIds = null; break;
+      case "aim":
+        this.placeStamp();
+        this.strokeIds = null;
+        this.ghostRoot.visible = false;
+        this.inside = false;
+        break;
+      case "erase": case "paint":
+        if (this.strokeChanged) this.commit();
+        this.strokeChanged = false;
+        break;
+      case "marquee": this.endMarquee(); break;
+      default: break;
+    }
+    this.down = null;
+    this.pointerDirty = true;
+    this.invalidate();
+  };
+
+  private onPointerCancel = (e: PointerEvent) => {
+    this.pointers.delete(e.pointerId);
+    this.cancelAction();
+    if (!this.pointers.size) {
+      this.mode = "none";
+      this.gesture = null;
+      this.down = null;
+    }
+    this.invalidate();
+  };
+
+  private onPointerLeave = () => {
+    if (this.pointers.size) return;
+    this.inside = false;
+    this.pointerDirty = true;
+  };
+
+  /** Hand the keyboard back to the world once the pointer returns to it. */
+  private onPointerEnter = () => {
+    const a = document.activeElement;
+    if (a instanceof HTMLElement && (a.tagName === "BUTTON" || a.tagName === "SELECT")) a.blur();
+  };
+
+  private onContextMenu = (e: Event) => e.preventDefault();
+
+  private onWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    this.setPointer(e);
+    this.inside = true;
+    let delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+    if (e.deltaMode === 1) delta *= 16;
+    if (!delta) return;
+    const editing = this.tool === "build" || (this.tool === "select" && this.selection.size > 0);
+    if (editing && e.shiftKey) this.rotateBy(-Math.sign(delta) * 15 * DEG);
+    else if (editing && e.altKey) this.scaleBy(delta < 0 ? 1.08 : 1 / 1.08);
+    else this.zoomBy(Math.exp(clamp(delta, -400, 400) * (e.ctrlKey ? 0.01 : 0.0013)));
+    this.invalidate();
+  };
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    const el = e.target as HTMLElement | null;
+    if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) return;
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (e.ctrlKey || e.metaKey) {
+      if (k === "z") { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); }
+      else if (k === "y") { e.preventDefault(); this.redo(); }
+      else if (k === "d") { e.preventDefault(); this.duplicate(); }
+      else if (k === "g") { e.preventDefault(); if (e.shiftKey) this.ungroup(); else this.group(); }
+      else if (k === "a") { e.preventDefault(); this.selectAll(); }
+      return;
+    }
+    if (e.altKey) return;
+    const step = (e.shiftKey ? 90 : 15) * DEG;
+    switch (k) {
+      case "v": this.setTool("select"); break;
+      case "b": this.setTool("build"); break;
+      case "c": this.setTool("paint"); break;
+      case "x": this.setTool("erase"); break;
+      case "g": this.setGizmoMode("translate"); break;
+      case "r":
+        if (this.tool === "build") this.rotateBy(-step);
+        else this.setGizmoMode("rotate");
+        break;
+      case "t": this.setGizmoMode("scale"); break;
+      case "q": this.rotateBy(step); break;
+      case "e": this.rotateBy(-step); break;
+      case "[": this.scaleBy(1 / 1.1); break;
+      case "]": this.scaleBy(1.1); break;
+      case "n": this.setSnap(!this.snap); break;
+      case "h": this.setHug(!this.hug); break;
+      case "j": this.setScatter(!this.scatter); break;
+      case "f": this.focus(); break;
+      case "PageUp": e.preventDefault(); if (this.tool === "build") this.setBuild({ lift: this.lift + this.grid }); break;
+      case "PageDown": e.preventDefault(); if (this.tool === "build") this.setBuild({ lift: this.lift - this.grid }); break;
+      case "Delete": case "Backspace": this.deleteSelection(); break;
+      case "Escape":
+        if (this.carry) this.cancelAction();
+        else if (this.tool !== "select") this.setTool("select");
+        else this.select([]);
+        break;
+      case " ": if (el === document.body || el === this.dom) e.preventDefault(); this.keys.add(" "); break;
+      case "w": case "a": case "s": case "d":
+      case "ArrowUp": case "ArrowDown": case "ArrowLeft": case "ArrowRight":
+        if (k.startsWith("Arrow")) e.preventDefault();
+        this.keys.add(k);
+        this.invalidate();
+        break;
+      default: break;
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    this.keys.delete(e.key.length === 1 ? e.key.toLowerCase() : e.key);
+  };
+
+  private onBlur = () => this.keys.clear();
+}

@@ -169,9 +169,45 @@
   var origFetch = window.fetch;
   if (typeof origFetch === "function") {
     window.fetch = function(input, init) {
+      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
+      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
+      rewriteUrl = function(u) {
+        if (!u || typeof u !== "string") return u;
+        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
+        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
+        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
+        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
+        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
+          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
+        }
+        return _origRewrite(u);
+      };
+      try {
+        if (window.EventSource && !window.__yaegerEsWrapped) {
+          var OrigES = window.EventSource;
+          window.EventSource = function(u, cfg) {
+            return new OrigES(rewriteUrl(String(u)), cfg);
+          };
+          window.EventSource.prototype = OrigES.prototype;
+          window.__yaegerEsWrapped = true;
+        }
+        if (window.WebSocket && !window.__yaegerWsWrapped) {
+          var OrigWS = window.WebSocket;
+          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
+          window.WebSocket = function(u, protos) {
+            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
+            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
+            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.__yaegerWsWrapped = true;
+        }
+      } catch (_e) {}
       var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
-      if (rawCheck.indexOf("socket.io") !== -1) {
-        return Promise.resolve(new Response('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}', { status: 200, headers: { "Content-Type": "text/plain" } }));
+      if (rawCheck) {
+        var nextUrl = rewriteUrl(rawCheck);
+        if (typeof input === "string") input = nextUrl;
+        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
       }
       var targetUrl = "";
       try {
@@ -216,12 +252,7 @@
       var args = Array.prototype.slice.call(arguments);
       try {
         var uStr = String(url);
-        if (uStr.indexOf("socket.io") !== -1) {
-          args[1] = "data:text/plain," + encodeURIComponent('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}');
-          args[0] = "GET";
-        } else {
-          args[1] = rewriteUrl(uStr);
-        }
+        args[1] = rewriteUrl(uStr);
       } catch (e) {}
       return origOpen.apply(this, args);
     };
@@ -229,94 +260,15 @@
 })();
 </script>
 <!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OURAI — The 1000-Step Riddle Protocol | Global Puzzle Game</title>
-    <meta name="description" content="OURAI is a global collaborative puzzle game. 1,000 progressive riddles, brain teasers, and ciphers locked behind an AI mainframe. Solve them all with the world." />
-    <meta name="keywords" content="riddle game, puzzle game, global puzzle, ai puzzle, collaborative game, brain teasers, progressive riddles, 1000 steps, ourai" />
-    <meta name="robots" content="index, follow" />
-    <meta property="og:title" content="OURAI — The 1000-Step Riddle Protocol" />
-    <meta property="og:description" content="Solve 1,000 progressively harder riddles with the world. Each answer unlocks the next global step." />
-    <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://ourai.site" />
-    <meta property="og:image" content="https://ourai.site/og-image.png" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="OURAI — 1000-Step Riddle Protocol" />
-    <meta name="twitter:description" content="A global riddle game. 1,000 puzzles. One world. Solve together." />
-    <link rel="canonical" href="https://ourai.site" />
-    <link rel="icon" type="image/svg+xml" href="/apps/ourai/favicon.svg" />
-    <script type="application/ld+json">
-    {
-      "@context": "https://schema.org",
-      "@type": "WebApplication",
-      "name": "OURAI — 1000-Step Riddle Protocol",
-      "description": "A global collaborative puzzle game with 1,000 progressively harder riddles, brain teasers, and ciphers.",
-      "applicationCategory": "GameApplication",
-      "browserRequirements": "Requires JavaScript"
-    }
-    </script>
-    <script type="module" crossorigin src="/apps/ourai/assets/index-BjhQ2H10.js"></script>
-    <link rel="stylesheet" crossorigin href="/apps/ourai/assets/index-e9AwkZmM.css">
-  
-</head>
+    <title>OURAI — 1000 Steps AI Cohesion Protocol</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <script type="module" crossorigin src="./assets/index-D34exEP0.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DlvrweEt.css">
+  </head>
   <body>
     <div id="root"></div>
   </body>
 </html>
+

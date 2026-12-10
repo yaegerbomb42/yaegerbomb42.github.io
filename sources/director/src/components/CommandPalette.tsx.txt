@@ -1,0 +1,560 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { CommandPalette as UiCommandPalette, useToast, type PaletteCommand } from '@director/ui';
+import { useApp } from '../lib/store.js';
+import {
+  cyclePhaseLabel,
+  getCurrentCycle,
+  getCycle,
+  listCycles,
+  listModels,
+  listProjects,
+  listTelemetrySessions,
+  pauseCycle,
+  resumeCycle,
+  setStopAfterCycle,
+  skipMilestone,
+  stopCycle,
+  updateCycleSettings,
+  updateRouterSession,
+  vetoMilestone,
+  type ApprovalMode,
+  type CatalogModel,
+  type CycleDetail,
+  type CycleMilestone,
+  type Project,
+} from '../lib/api.js';
+
+/**
+ * Context-aware command palette (Phase 10 design §3, D-015).
+ *
+ * The 9 Phase 0 commands are untouched. Cycle/director commands are
+ * project-scoped: without a project in context they do not appear at
+ * all. Context (project from the URL, else the first active project;
+ * its current cycle; live sessions; merged milestones) loads on every
+ * open and is shown in the palette placeholder, so a command never
+ * runs against a project the user cannot see.
+ *
+ * Two-step commands (stop confirm, skip/veto/swap pickers) re-open the
+ * palette with just the picker commands: the design-system palette
+ * closes on every run, so the wrapper re-opens it with the next step.
+ *
+ * Honest states (§3.3): a command never reports success without a
+ * server response — every run awaits its API call and surfaces the
+ * error as a toast. Where the design wants a disabled-with-hint state
+ * the wrapper instead shows the reason as the command's hint and the
+ * run toasts it plainly: the `disabled`/`disabledHint` palette props
+ * the design describes live in `@director/ui`, which this phase does
+ * not touch.
+ *
+ * Two commands cannot carry free text: the design-system palette does
+ * not expose the typed query to the wrapper, so `focus <area>` opens
+ * the Director tab with the composer prefilled "Focus on " (the area
+ * is typed there) and `directive <new>` navigates to the project page
+ * with the add-directive input focused. Carrying the typed text needs
+ * the palette to expose its query — a `@director/ui` change.
+ */
+
+interface SwappableSession {
+  id: string;
+  routerSessionId: string;
+  label: string;
+}
+
+interface PaletteContext {
+  project: Project | null;
+  cycle: CycleDetail | null;
+  hasMerged: boolean;
+  sessions: SwappableSession[];
+  models: CatalogModel[];
+}
+
+type PickerStep =
+  | { kind: 'stop-confirm'; cycleNumber: number }
+  | { kind: 'skip'; milestones: CycleMilestone[] }
+  | { kind: 'veto'; bets: { bet: string; milestoneId: string; unfinished: number }[] }
+  | { kind: 'swap-session'; sessions: SwappableSession[] }
+  | { kind: 'swap-model'; session: SwappableSession };
+
+const APPROVAL_MODES: { mode: ApprovalMode; label: string }[] = [
+  { mode: 'auto', label: 'auto' },
+  { mode: 'plan-approval', label: 'plan approval' },
+  { mode: 'merge-approval', label: 'merge approval' },
+];
+
+function vetoableBets(cycle: CycleDetail): { bet: string; milestoneId: string; unfinished: number }[] {
+  const byBet = new Map<string, CycleMilestone[]>();
+  for (const milestone of cycle.milestones) {
+    const list = byBet.get(milestone.bigBet) ?? [];
+    list.push(milestone);
+    byBet.set(milestone.bigBet, list);
+  }
+  const out: { bet: string; milestoneId: string; unfinished: number }[] = [];
+  for (const [bet, milestones] of byBet) {
+    const unfinished = milestones.filter((m) => m.status === 'planned' || m.status === 'building');
+    if (unfinished.length === 0) continue;
+    const first = unfinished[0];
+    if (first !== undefined) out.push({ bet, milestoneId: first.id, unfinished: unfinished.length });
+  }
+  return out;
+}
+
+export function CommandPalette(): React.ReactNode {
+  const { paletteOpen, setPaletteOpen, toggleTheme, toggleAdvanced, paused, togglePaused } =
+    useApp();
+  const { push } = useToast();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [context, setContext] = useState<PaletteContext | null>(null);
+  const [picker, setPicker] = useState<PickerStep | null>(null);
+  /** Set when a run is re-opening the palette for a picker step, so
+   * the close handler does not clear the step first (the palette
+   * closes before the command's run executes). */
+  const reopenRef = useRef(false);
+
+  const loadContext = useCallback(async (): Promise<void> => {
+    try {
+      const projectMatch = /^\/projects\/([^/]+)$/.exec(location.pathname);
+      const { projects } = await listProjects();
+      let project: Project | null = null;
+      if (projectMatch?.[1] !== undefined) {
+        const id = decodeURIComponent(projectMatch[1]);
+        project = projects.find((p) => p.id === id) ?? null;
+      }
+      if (project === null) {
+        project = projects.find((p) => p.status === 'active') ?? null;
+      }
+      if (project === null) {
+        setContext({ project: null, cycle: null, hasMerged: false, sessions: [], models: [] });
+        return;
+      }
+      const [cycle, sessionsRes, modelsRes] = await Promise.all([
+        getCurrentCycle(project.id).catch(() => null),
+        listTelemetrySessions().catch(() => ({ sessions: [] })),
+        listModels('cost', 'asc').catch(() => ({ models: [] as CatalogModel[] })),
+      ]);
+      let hasMerged = cycle !== null && cycle.merges.length > 0;
+      if (!hasMerged) {
+        // No live cycle (or nothing merged in it): check the latest cycle.
+        try {
+          const { cycles } = await listCycles(project.id);
+          const latest = cycles[0];
+          if (latest !== undefined && (cycle === null || latest.id !== cycle.cycle.id)) {
+            const detail = await getCycle(project.id, latest.id);
+            hasMerged = detail.merges.length > 0;
+          }
+        } catch {
+          // Merged state stays unknown — the command reports that honestly.
+        }
+      }
+      const sessions: SwappableSession[] = sessionsRes.sessions
+        .filter(
+          (s) =>
+            s.projectId === project?.id &&
+            s.status === 'running' &&
+            s.metrics !== null &&
+            s.metrics.routerSessionId !== null,
+        )
+        .map((s) => ({
+          id: s.id,
+          routerSessionId: (s.metrics as { routerSessionId: string }).routerSessionId,
+          label: `${s.harness} — ${s.provider}:${s.model}${s.metrics?.milestoneTitle !== undefined && s.metrics.milestoneTitle.length > 0 ? ` — ${s.metrics.milestoneTitle}` : ''}`,
+        }));
+      setContext({
+        project,
+        cycle,
+        hasMerged,
+        sessions,
+        models: modelsRes.models.filter((m) => m.chatOk),
+      });
+    } catch {
+      // Context is best-effort: the 9 base commands still work, and a
+      // failed context load just hides the cycle commands.
+      setContext(null);
+    }
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!paletteOpen) return;
+    void loadContext();
+  }, [paletteOpen, loadContext]);
+
+  function handleOpenChange(open: boolean): void {
+    setPaletteOpen(open);
+    if (open) {
+      reopenRef.current = false;
+      return;
+    }
+    // Defer the clear: a run that re-opens for a picker sets
+    // reopenRef synchronously right after this close fires.
+    window.setTimeout(() => {
+      if (!reopenRef.current) setPicker(null);
+    }, 0);
+  }
+
+  const reopenWith = useCallback((step: PickerStep): void => {
+    reopenRef.current = true;
+    setPicker(step);
+    setPaletteOpen(false);
+    window.setTimeout(() => setPaletteOpen(true), 0);
+  }, [setPaletteOpen]);
+
+  const fail = useCallback(
+    (title: string, err: unknown): void => {
+      push({
+        title,
+        description: err instanceof Error ? err.message : 'Unknown error',
+        tone: 'failed',
+      });
+    },
+    [push],
+  );
+
+  const project = context?.project ?? null;
+  const cycle = context?.cycle ?? null;
+  const cycleId = cycle?.cycle.id ?? null;
+  const cycleNumber = cycle?.cycle.number ?? null;
+
+  const commands = useMemo<PaletteCommand[]>(() => {
+    const base: PaletteCommand[] = [
+      { id: 'home', title: 'Go to Home', hint: 'Navigate', run: () => navigate('/') },
+      { id: 'projects', title: 'Go to Projects', hint: 'Navigate', run: () => navigate('/projects') },
+      { id: 'agents', title: 'Go to Agents', hint: 'Navigate', run: () => navigate('/agents') },
+      { id: 'keys', title: 'Go to Keys', hint: 'Navigate', run: () => navigate('/keys') },
+      { id: 'settings', title: 'Go to Settings', hint: 'Navigate', run: () => navigate('/settings') },
+      { id: 'design', title: 'Go to Design tokens', hint: 'Navigate', run: () => navigate('/design') },
+      { id: 'theme', title: 'Toggle theme', hint: 'Light / dark', run: toggleTheme },
+      { id: 'advanced', title: 'Toggle Advanced mode', hint: 'Show Router + Logs', run: toggleAdvanced },
+      {
+        id: 'pause',
+        title: paused ? 'Resume' : 'Pause',
+        hint: 'Global run state',
+        run: togglePaused,
+      },
+    ];
+
+    if (picker !== null) {
+      const cancel: PaletteCommand = {
+        id: 'picker-cancel',
+        title: 'Cancel',
+        hint: 'Keep things as they are',
+        run: () => setPicker(null),
+      };
+      if (picker.kind === 'stop-confirm') {
+        return [
+          {
+            id: 'stop-confirm',
+            title: `Stop cycle ${picker.cycleNumber} now? This kills the live session.`,
+            hint: 'Confirm — terminal, cannot be undone',
+            run: () => {
+              if (project === null || cycleId === null) return;
+              setPicker(null);
+              void stopCycle(project.id, cycleId)
+                .then(() => push({ title: 'Cycle stopped', description: project.name, tone: 'ok' }))
+                .catch((err: unknown) => fail('Could not stop the cycle', err));
+            },
+          },
+          cancel,
+        ];
+      }
+      if (picker.kind === 'skip') {
+        return [
+          ...picker.milestones.map((m) => ({
+            id: `skip-${m.id}`,
+            title: `Skip: ${m.title}`,
+            hint: m.bigBet,
+            run: () => {
+              if (project === null || cycleId === null) return;
+              setPicker(null);
+              void skipMilestone(project.id, cycleId, m.id)
+                .then(() => push({ title: 'Milestone skipped', description: m.title, tone: 'ok' }))
+                .catch((err: unknown) => fail('Could not skip the milestone', err));
+            },
+          })),
+          cancel,
+        ];
+      }
+      if (picker.kind === 'veto') {
+        return [
+          ...picker.bets.map((bet) => ({
+            id: `veto-${bet.bet}`,
+            title: `Veto bet: ${bet.bet}`,
+            hint: `${bet.unfinished} unfinished milestone${bet.unfinished === 1 ? '' : 's'} will be skipped`,
+            run: () => {
+              if (project === null || cycleId === null) return;
+              setPicker(null);
+              void vetoMilestone(project.id, cycleId, bet.milestoneId)
+                .then(() =>
+                  push({
+                    title: 'Bet vetoed',
+                    description: `Unfinished milestones of “${bet.bet}” were skipped.`,
+                    tone: 'ok',
+                  }),
+                )
+                .catch((err: unknown) => fail('Could not veto the bet', err));
+            },
+          })),
+          cancel,
+        ];
+      }
+      if (picker.kind === 'swap-session') {
+        return [
+          ...picker.sessions.map((session) => ({
+            id: `swap-session-${session.id}`,
+            title: `Swap model on: ${session.label}`,
+            hint: 'Pick a session first',
+            run: () => reopenWith({ kind: 'swap-model', session }),
+          })),
+          cancel,
+        ];
+      }
+      // swap-model
+      const models = context?.models ?? [];
+      return [
+        ...models.slice(0, 20).map((model) => ({
+          id: `swap-model-${model.provider}-${model.model}`,
+          title: `Use ${model.provider}:${model.model}`,
+          hint: `Next request on ${picker.session.label}`,
+          run: () => {
+            setPicker(null);
+            void updateRouterSession(picker.session.routerSessionId, {
+              provider: model.provider,
+              model: model.model,
+            })
+              .then(() =>
+                push({
+                  title: 'Model swapped',
+                  description: `Next request uses ${model.provider}:${model.model}.`,
+                  tone: 'ok',
+                }),
+              )
+              .catch((err: unknown) => fail('Could not swap the model', err));
+          },
+        })),
+        ...(models.length === 0
+          ? [
+              {
+                id: 'swap-model-none',
+                title: 'No tested models available',
+                hint: 'Test a key first, then swap',
+                run: () => fail('No tested models available', new Error('No model with a passing chat test was found.')),
+              } as PaletteCommand,
+            ]
+          : []),
+        cancel,
+      ];
+    }
+
+    if (project === null || context === null) return base;
+
+    const cycleCommands: PaletteCommand[] = [];
+
+    if (cycle !== null && cycle.cycle.status === 'running') {
+      cycleCommands.push({
+        id: 'cycle-pause',
+        title: `Pause cycle ${cycle.cycle.number}`,
+        hint: `Project: ${project.name}`,
+        run: () => {
+          void pauseCycle(project.id, cycle.cycle.id)
+            .then(() => push({ title: 'Cycle paused', description: project.name, tone: 'ok' }))
+            .catch((err: unknown) => fail('Could not pause the cycle', err));
+        },
+      });
+    } else if (cycle !== null && cycle.cycle.status === 'paused') {
+      cycleCommands.push({
+        id: 'cycle-resume',
+        title: `Resume cycle ${cycle.cycle.number}`,
+        hint: `Project: ${project.name}`,
+        run: () => {
+          void resumeCycle(project.id, cycle.cycle.id)
+            .then(() => push({ title: 'Cycle resumed', description: project.name, tone: 'ok' }))
+            .catch((err: unknown) => fail('Could not resume the cycle', err));
+        },
+      });
+    }
+
+    if (cycle !== null && cycleNumber !== null) {
+      cycleCommands.push(
+        {
+          id: 'cycle-stop',
+          title: `Stop cycle ${cycleNumber}`,
+          hint: `Project: ${project.name} — terminal, asks to confirm`,
+          run: () => reopenWith({ kind: 'stop-confirm', cycleNumber }),
+        },
+        {
+          id: 'cycle-stop-after',
+          title: 'Stop when this cycle ends',
+          hint: `Project: ${project.name} — this cycle finishes normally`,
+          run: () => {
+            void setStopAfterCycle(project.id, cycle.cycle.id, true)
+              .then(() =>
+                push({
+                  title: 'Stopping after this cycle',
+                  description: `Cycle ${cycleNumber} finishes normally; no next cycle starts.`,
+                  tone: 'ok',
+                }),
+              )
+              .catch((err: unknown) => fail('Could not set stop-after-cycle', err));
+          },
+        },
+      );
+
+      const skippable = cycle.milestones.filter(
+        (m) => m.status === 'planned' || m.status === 'building' || m.status === 'verifying',
+      );
+      cycleCommands.push({
+        id: 'cycle-skip',
+        title: 'Skip milestone',
+        hint:
+          skippable.length === 0
+            ? 'No milestone is skippable right now'
+            : `Project: ${project.name} — ${skippable.length} skippable`,
+        run: () => {
+          if (skippable.length === 0) {
+            fail('Nothing to skip', new Error('No milestone is skippable right now.'));
+            return;
+          }
+          reopenWith({ kind: 'skip', milestones: skippable });
+        },
+      });
+
+      const bets = vetoableBets(cycle);
+      cycleCommands.push({
+        id: 'cycle-veto',
+        title: 'Veto bet',
+        hint:
+          bets.length === 0 ? 'No active bets' : `Project: ${project.name} — ${bets.length} active bet${bets.length === 1 ? '' : 's'}`,
+        run: () => {
+          if (bets.length === 0) {
+            fail('Nothing to veto', new Error('No active bets with unfinished milestones.'));
+            return;
+          }
+          reopenWith({ kind: 'veto', bets });
+        },
+      });
+    }
+
+    cycleCommands.push(
+      {
+        id: 'cycle-focus',
+        title: 'Focus on…',
+        hint: `Project: ${project.name} — opens the Director chat with “Focus on ” prefilled`,
+        run: () =>
+          navigate(
+            `/projects/${project.id}?tab=director&prefill=${encodeURIComponent('Focus on ')}`,
+          ),
+      },
+      {
+        id: 'cycle-directive',
+        title: 'New directive…',
+        hint: `Project: ${project.name} — opens the project page with the directive input focused`,
+        run: () => navigate(`/projects/${project.id}?focusDirective=1`),
+      },
+    );
+
+    for (const { mode, label } of APPROVAL_MODES) {
+      cycleCommands.push({
+        id: `cycle-approve-mode-${mode}`,
+        title: `Approval mode: ${label}`,
+        hint: `Project: ${project.name} — applies to the next decision; a parked decision stays parked`,
+        run: () => {
+          void updateCycleSettings(project.id, { approvalMode: mode })
+            .then(() =>
+              push({
+                title: `Approval mode: ${label}`,
+                description: 'Applies to the next decision; a parked decision stays parked.',
+                tone: 'ok',
+              }),
+            )
+            .catch((err: unknown) => fail('Could not change the approval mode', err));
+        },
+      });
+    }
+
+    cycleCommands.push({
+      id: 'cycle-last-diff',
+      title: 'Show last diff',
+      hint: context.hasMerged
+        ? `Project: ${project.name} — opens the History tab`
+        : 'Nothing merged yet',
+      run: () => {
+        if (!context.hasMerged) {
+          fail('Nothing merged yet', new Error('No milestone has merged yet, so there is no diff to show.'));
+          return;
+        }
+        navigate(`/projects/${project.id}?tab=history`);
+      },
+    });
+
+    const sessions = context.sessions;
+    cycleCommands.push({
+      id: 'cycle-swap-model',
+      title: 'Swap model',
+      hint:
+        sessions.length === 0
+          ? 'No live sessions to swap'
+          : `Project: ${project.name} — ${sessions.length} live session${sessions.length === 1 ? '' : 's'}`,
+      run: () => {
+        if (sessions.length === 0) {
+          fail('No live sessions to swap', new Error('No worker or harness session is running on this project.'));
+          return;
+        }
+        if (sessions.length === 1 && sessions[0] !== undefined) {
+          reopenWith({ kind: 'swap-model', session: sessions[0] });
+          return;
+        }
+        reopenWith({ kind: 'swap-session', sessions });
+      },
+    });
+
+    return [...cycleCommands, ...base];
+  }, [
+    navigate,
+    toggleTheme,
+    toggleAdvanced,
+    paused,
+    togglePaused,
+    picker,
+    project,
+    context,
+    cycle,
+    cycleId,
+    cycleNumber,
+    push,
+    fail,
+    reopenWith,
+  ]);
+
+  const placeholder =
+    picker !== null
+      ? 'Pick one…'
+      : project === null
+        ? 'Type a command… — open a project to see cycle commands'
+        : cycle !== null
+          ? `Project: ${project.name} — Cycle ${cycle.cycle.number} · ${cyclePhaseLabel(cycle.cycle.phase)} — type a command…`
+          : `Project: ${project.name} — no live cycle — type a command…`;
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        // Functional update: the listener's closure can hold a stale
+        // `paletteOpen` right after a close (an option run closes the
+        // palette, then ⌘K arrives before React re-runs this effect),
+        // which would toggle closed→closed instead of opening.
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [setPaletteOpen]);
+
+  return (
+    <UiCommandPalette
+      open={paletteOpen}
+      onOpenChange={handleOpenChange}
+      commands={commands}
+      placeholder={placeholder}
+    />
+  );
+}

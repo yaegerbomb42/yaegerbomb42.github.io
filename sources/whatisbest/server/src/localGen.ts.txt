@@ -1,0 +1,54 @@
+import { Comparison, GenerateRequest } from './types';
+import { PACKS } from './localPacks2';
+
+const GENERIC = [
+  { l: 'Classic Original', r: 'Modern Remix' },
+  { l: 'Budget Pick', r: 'Premium Pick' },
+  { l: 'Fan Favorite', r: 'Critics Choice' },
+  { l: 'Old School', r: 'New School' },
+  { l: 'Crowd Pleaser', r: 'Cult Classic' },
+  { l: 'Speed & Power', r: 'Comfort & Style' },
+];
+
+const IMGS = [
+  'https://images.unsplash.com/photo-1513104890138-7c749659a591?w=800&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1565299585323-38d6b0865b47?w=800&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1579871494447-9811cf80d66c?w=800&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1508739773434-c26b3d09e071?w=800&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1542751371-adc38448a05e?w=800&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=800&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1509042239860-f550ce710b93?w=800&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1514888286974-6c03e2ca1dba?w=800&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1543466835-00a7907e9de1?w=800&auto=format&fit=crop&q=80',
+  'https://images.unsplash.com/photo-1550745165-9bc0b252726f?w=800&auto=format&fit=crop&q=80',
+];
+
+function imgFor(text: string, salt: number): string {
+  let h = 0;
+  for (const c of text) h += c.charCodeAt(0) * (salt + 7);
+  return IMGS[Math.abs(h) % IMGS.length];
+}
+
+export function localPackFor(category: string) {
+  return PACKS[category.toLowerCase()] || GENERIC;
+}
+
+export function buildLocalComparisons(req: GenerateRequest): Comparison[] {
+  const count = req.count || 5;
+  const pack = localPackFor(req.classification);
+  const out: Comparison[] = [];
+  const slug = req.classification.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  for (let i = 0; i < count; i++) {
+    const t = pack[i % pack.length];
+    const suffix = i >= pack.length ? ` ${Math.floor(i / pack.length) + 1}` : '';
+    const now = new Date().toISOString();
+    out.push({
+      id: `${slug || 'match'}-${Date.now()}-${i}`,
+      left_text: t.l + suffix, right_text: t.r + suffix,
+      left_image: imgFor(t.l, i), right_image: imgFor(t.r, i),
+      left_votes: 0, right_votes: 0, total_votes: 0,
+      category: req.classification, created_at: now, updated_at: now, is_active: 1,
+    });
+  }
+  return out;
+}

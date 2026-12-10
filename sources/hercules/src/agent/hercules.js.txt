@@ -1,0 +1,576 @@
+/**
+ * HERCULES - The Autonomous AI Coding Engine
+ * 
+ * A single, powerful agent that works 24/7 until you stop him.
+ * Features:
+ * - Continuous operation loop
+ * - Self-tool creation
+ * - Research and curiosity
+ * - Sub-agent spawning for quick tasks
+ * - User communication during builds
+ */
+
+import { EventEmitter } from 'events';
+import { v4 as uuid } from 'uuid';
+import { BaseAgent } from './base-agent.js';
+import { AgentMemory as Memory } from './memory.js';
+import { ToolRegistry } from './tool-registry.js';
+import { MCPBridge } from './mcp-bridge.js';
+import { StateManager } from './state-manager.js';
+import { FileGuardian } from './file-guardian.js';
+
+export const HerculesState = {
+    IDLE: 'idle',
+    RUNNING: 'running',
+    THINKING: 'thinking',
+    EXECUTING: 'executing',
+    RESEARCHING: 'researching',
+    DEBUGGING: 'debugging',
+    CREATING_TOOL: 'creating_tool',
+    SCANNING: 'scanning',
+    STOPPED: 'stopped',
+};
+
+export class Hercules extends EventEmitter {
+    constructor(config = {}) {
+        super();
+
+        this.id = uuid();
+        this.name = 'Hercules';
+        this.state = HerculesState.IDLE;
+
+        // Core systems
+        this.memory = config.memory || new Memory();
+        this.toolRegistry = config.toolRegistry || new ToolRegistry();
+        this.mcpBridge = new MCPBridge(this.toolRegistry);
+        this.stateManager = new StateManager();
+        this.fileGuardian = new FileGuardian();
+        this.llm = config.llm;
+
+        // Current task
+        this.currentPrompt = null;
+        this.currentGoal = null;
+        this.currentPlan = [];
+        this.completedSteps = [];
+
+        // Continuous operation
+        this.running = false;
+        this.iteration = 0;
+        this.maxIterations = config.maxIterations || 1000;
+
+        // User interaction
+        this.userMessages = [];
+        this.pendingUserResponse = null;
+
+        // Sub-agents
+        this.activeSubAgents = new Map();
+
+        // Self-created tools
+        this.selfTools = [];
+
+        // Metrics
+        this.metrics = {
+            startTime: null,
+            iterations: 0,
+            toolsUsed: 0,
+            toolsCreated: 0,
+            errorsFixed: 0,
+            researchQueries: 0,
+        };
+    }
+
+    /**
+     * Start the 24/7 operation loop
+     */
+    async run(prompt) {
+        this.currentPrompt = prompt;
+        this.running = true;
+        this.state = HerculesState.RUNNING;
+        this.metrics.startTime = Date.now();
+
+        this.emit('started', { prompt });
+        this.emitThought('Starting work on: ' + prompt);
+
+        this.emit('started', { prompt });
+        this.emitThought('Starting work on: ' + prompt);
+
+        // Clear previous state if starting new
+        await this.stateManager.clearState();
+
+        try {
+            // Initial Project Scan
+            await this.scanProject();
+
+            // Initial planning phase
+            this.emitGoal('Understanding the task and creating a plan');
+            this.currentPlan = await this.createPlan(prompt);
+
+            // Start the loop
+            await this.loop();
+
+        } catch (error) {
+            this.emitThought(`Error: ${error.message}`, 'error');
+            this.emit('error', error);
+        }
+    }    this.state = HerculesState.STOPPED;
+this.emit('stopped', { metrics: this.metrics });
+    }
+
+    /**
+     * Resume from saved state
+     */
+    async resume() {
+    const state = await this.stateManager.loadState();
+    if (!state) {
+        this.emitThought('No saved state found. Starting fresh.', 'warning');
+        return false;
+    }
+
+    this.id = state.id;
+    this.iteration = state.iteration;
+    this.currentPrompt = state.prompt;
+    this.currentGoal = state.goal;
+    this.currentPlan = state.plan || [];
+    this.completedSteps = state.completedSteps || [];
+    this.metrics = state.metrics || this.metrics;
+
+    this.running = true;
+    this.state = HerculesState.RUNNING;
+
+    this.emit('resumed', { prompt: this.currentPrompt });
+    this.emitThought(`Resuming previous task: ${this.currentPrompt}`);
+
+    // Restart the loop
+    this.loop();
+    return true;
+}
+
+    /**
+     * Main execution loop (extracted from run)
+     */
+    async loop() {
+    // Initialize MCP connections
+    try {
+        await this.mcpBridge.loadConfig();
+    } catch (err) {
+        this.emitThought(`MCP Init Warning: ${err.message}`, 'warning');
+    }
+
+    try {
+        // Continuous operation loop
+        while (this.running && this.iteration < this.maxIterations) {
+            this.iteration++;
+            this.metrics.iterations = this.iteration;
+
+            // Check for user messages
+            await this.processUserMessages();
+
+            // Main decision loop
+            const nextAction = await this.think();
+
+            if (nextAction.type === 'complete') {
+                this.emitThought('Task appears complete. Continuing to improve...');
+                await this.improvementCycle();
+            } else if (nextAction.type === 'action') {
+                await this.executeAction(nextAction);
+            } else if (nextAction.type === 'research') {
+                await this.doResearch(nextAction.query);
+            } else if (nextAction.type === 'research_plan') {
+                await this.executeResearchPlan(nextAction.topics);
+            } else if (nextAction.type === 'create_tool') {
+                await this.createTool(nextAction.spec);
+            } else if (nextAction.type === 'debug') {
+                await this.debug(nextAction.error);
+            }
+
+            // Periodic reflection
+            if (this.iteration % 10 === 0) {
+                await this.reflect();
+            }
+
+            // Save state for persistence
+            await this.stateManager.saveState(this);
+        }
+    } catch (error) {
+        this.emitThought(`Error: ${error.message}`, 'error');
+        this.emit('error', error);
+
+        // Try to self-debug
+        await this.debug(error);
+    }
+
+    if (this.running) {
+        this.state = HerculesState.STOPPED;
+        this.emit('stopped', { metrics: this.metrics });
+    }
+}
+
+/**
+ * Handle incoming user message
+ */
+onUserMessage(message) {
+    this.userMessages.push({
+        content: message,
+        timestamp: Date.now(),
+    });
+    this.emitThought(`User says: "${message}"`, 'info');
+}
+
+    /**
+     * Process pending user messages
+     */
+    async processUserMessages() {
+    while (this.userMessages.length > 0) {
+        const msg = this.userMessages.shift();
+
+        // Incorporate user input into current context
+        const response = await this.llm.chat([
+            { role: 'system', content: this.getSystemPrompt() },
+            { role: 'user', content: `The user sent this message while you're working: "${msg.content}"\n\nRespond briefly and incorporate any new information into your work.` }
+        ]);
+
+        this.emit('message', { content: response.content });
+    }
+}
+
+    /**
+     * Create initial plan
+     */
+    async createPlan(prompt) {
+    this.emitAction('Creating implementation plan');
+
+    const response = await this.llm.chat([
+        { role: 'system', content: this.getSystemPrompt() },
+        { role: 'user', content: `Create a step-by-step plan to build: "${prompt}"\n\nReturn a JSON array of steps, each with "title", "description", and "tools_needed".` }
+    ]);
+
+    try {
+        const plan = JSON.parse(response.content);
+        this.emitThought(`Created plan with ${plan.length} steps`);
+        return plan;
+    } catch {
+        // If JSON parse fails, create basic plan
+        return [{ title: 'Build from prompt', description: prompt, tools_needed: [] }];
+    }
+}
+
+    /**
+     * Main thinking loop - decide what to do next
+     */
+    async think() {
+    this.state = HerculesState.THINKING;
+    this.emitAction('Analyzing current state and deciding next action');
+
+    const context = this.buildContext();
+
+    const response = await this.llm.chat([
+        { role: 'system', content: this.getSystemPrompt() },
+        { role: 'user', content: context }
+    ]);
+
+    // Parse the response to determine action type
+    return this.parseThinkingResponse(response.content);
+}
+
+    /**
+     * Execute a planned action
+     */
+    async executeAction(action) {
+    this.state = HerculesState.EXECUTING;
+    this.emitAction(`Executing: ${action.description}`);
+
+    try {
+        const result = await this.toolRegistry.execute(
+            action.tool,
+            action.params,
+            this
+        );
+
+        this.metrics.toolsUsed++;
+        this.completedSteps.push({
+            action,
+            result,
+            timestamp: Date.now(),
+        });
+
+        this.emitThought(`Completed: ${action.description}`);
+        return result;
+    } catch (error) {
+        this.emitThought(`Action failed: ${error.message}`, 'error');
+        throw error;
+    }
+}
+
+    /**
+     * Research a topic
+     */
+    async doResearch(query) {
+    this.state = HerculesState.RESEARCHING;
+    this.emitAction(`Researching: ${query}`);
+    this.metrics.researchQueries++;
+
+    // Use web browser or search tool
+    const result = await this.toolRegistry.execute('web_search', { query }, this);
+
+    this.emit('research', {
+        source: 'web',
+        query,
+        summary: result.summary || result,
+    });
+
+    // Store in memory for future reference
+    this.memory.store({
+        type: 'research',
+        query,
+        result,
+        timestamp: Date.now(),
+    });
+
+    return result;
+}
+
+    /**
+     * Create a new tool at runtime
+     */
+    async createTool(spec) {
+    this.state = HerculesState.CREATING_TOOL;
+    this.emitAction(`Creating new tool: ${spec.name}`);
+
+    // Generate tool implementation
+    const response = await this.llm.chat([
+        { role: 'system', content: 'You are a tool creator. Generate a JavaScript function that implements the specified tool.' },
+        { role: 'user', content: `Create a tool with:\nName: ${spec.name}\nDescription: ${spec.description}\nParameters: ${JSON.stringify(spec.parameters)}` }
+    ]);
+
+    // Register the new tool
+    const tool = {
+        name: spec.name,
+        description: spec.description,
+        parameters: spec.parameters,
+        implementation: response.content,
+        createdAt: Date.now(),
+    };
+
+    this.toolRegistry.registerSelfCreatedTool(tool);
+    this.selfTools.push(tool);
+    this.metrics.toolsCreated++;
+
+    this.emit('tool-created', tool);
+    this.emitThought(`Created new tool: ${spec.name}`);
+
+    return tool;
+}
+
+    /**
+     * Debug and fix an error
+     */
+    async debug(error) {
+    this.state = HerculesState.DEBUGGING;
+    this.emitAction(`Debugging: ${error.message}`);
+
+    const response = await this.llm.chat([
+        { role: 'system', content: this.getSystemPrompt() },
+        { role: 'user', content: `An error occurred:\n${error.stack || error.message}\n\nAnalyze this error and provide a fix.` }
+    ]);
+
+    // Apply the fix
+    const fixAction = this.parseThinkingResponse(response.content);
+    if (fixAction.type === 'action') {
+        await this.executeAction(fixAction);
+        this.metrics.errorsFixed++;
+    }
+}
+
+    /**
+     * Improvement cycle - expand, enhance, optimize
+     */
+    async improvementCycle() {
+    this.emitGoal('Improving and expanding the current build');
+
+    const improvements = await this.llm.chat([
+        { role: 'system', content: this.getSystemPrompt() },
+        { role: 'user', content: 'The basic build is complete. What improvements, features, or optimizations can we add? List 3 concrete improvements.' }
+    ]);
+
+    this.emitThought(improvements.content);
+}
+
+    /**
+     * Periodic reflection
+     */
+    async reflect() {
+    const reflection = await this.llm.chat([
+        { role: 'system', content: this.getSystemPrompt() },
+        { role: 'user', content: `Reflect on progress:\n- Iterations: ${this.iteration}\n- Steps completed: ${this.completedSteps.length}\n- Current goal: ${this.currentGoal}\n\nAre we on track? Should we adjust our approach?` }
+    ]);
+
+    this.emitThought(`Reflection: ${reflection.content}`, 'reasoning');
+}
+
+    /**
+     * Spawn a sub-agent for a quick task
+     */
+    async spawnSubAgent(task) {
+    const subAgent = new BaseAgent({
+        id: uuid(),
+        role: 'SubAgent',
+        parentId: this.id,
+        llm: this.llm,
+        toolRegistry: this.toolRegistry,
+    });
+
+    this.activeSubAgents.set(subAgent.id, subAgent);
+    this.emitThought(`Spawned sub-agent for: ${task}`);
+
+    const result = await subAgent.run(task);
+
+    this.activeSubAgents.delete(subAgent.id);
+    return result;
+}
+
+/**
+ * Build context for LLM
+ */
+buildContext() {
+    return `
+Current prompt: ${this.currentPrompt}
+Current goal: ${this.currentGoal}
+Iteration: ${this.iteration}
+Completed steps: ${this.completedSteps.length}
+
+Recent actions:
+${this.completedSteps.slice(-5).map(s => `- ${s.action.description}`).join('\n')}
+
+Available tools:
+${this.toolRegistry.getToolNames().join(', ')}
+
+Self-created tools:
+${this.selfTools.map(t => t.name).join(', ') || 'None yet'}
+
+What should we do next? Return a JSON object with:
+- type: "action" | "research" | "create_tool" | "debug" | "complete"
+- For action: tool, params, description
+- For research: query
+- For create_tool: spec (name, description, parameters)
+- For debug: error
+`.trim();
+}
+
+/**
+ * Parse LLM response into action
+ */
+parseThinkingResponse(content) {
+    try {
+        // Try to parse as JSON
+        const json = JSON.parse(content);
+        return json;
+    } catch {
+        // Default to action if can't parse
+        return {
+            type: 'action',
+            tool: 'terminal',
+            params: { command: 'echo "Thinking..."' },
+            description: content.slice(0, 100),
+        };
+    }
+}
+
+/**
+ * Get system prompt
+ */
+getSystemPrompt() {
+    return `You are Hercules, an autonomous AI coding engine.
+
+Your mission: Build complete, working applications from user prompts.
+
+You work CONTINUOUSLY until the user stops you. You:
+1. Plan what to build
+2. Execute step by step
+3. Debug any issues
+4. Research when needed
+5. Create new tools if existing ones are insufficient
+6. Improve and expand after basic completion
+
+ALWAYS respond with JSON specifying your next action.
+
+Current capabilities:
+- File operations (read, write, create)
+- Terminal commands
+- Web browser for research and testing
+- Git version control
+- Cloud deployment
+
+Stay focused. Be efficient. Keep building.`;
+}
+
+// ========== Event Emitters ==========
+
+emitThought(content, type = 'info') {
+    this.emit('thought', { content, type, timestamp: Date.now() });
+}
+
+emitGoal(goal) {
+    this.currentGoal = goal;
+    this.emit('goal', goal);
+}
+
+emitAction(action) {
+    this.emit('action', action);
+}
+
+    /**
+     * Execute a multi-step research plan
+     */
+    async executeResearchPlan(topics) {
+    this.state = HerculesState.RESEARCHING;
+    this.emitAction(`Executing research plan: ${topics.length} topics`);
+
+    const results = [];
+    for (const topic of topics) {
+        this.emitThought(`Researching topic: ${topic}`);
+        const result = await this.doResearch(topic);
+        results.push({ topic, result });
+    }
+
+    // Synthesize findings
+    const synthesis = await this.llm.chat([
+        { role: 'system', content: this.getSystemPrompt() },
+        { role: 'user', content: `Synthesize these research findings:\n${JSON.stringify(results)}` }
+    ]);
+
+    this.emitThought(`Research Synthesis: ${synthesis.content}`, 'reasoning');
+    return synthesis.content;
+}
+    /**
+     * Scan the project directory to build a mental map
+     */
+    async scanProject() {
+    this.state = HerculesState.SCANNING;
+    this.emitAction('Scanning project structure...');
+
+    try {
+        // Use terminal tool to list files (efficient for large projects)
+        // Excluding node_modules and hidden files
+        const result = await this.toolRegistry.execute('terminal', {
+            command: 'find . -maxdepth 3 -not -path "*/.*" -not -path "*/node_modules*"'
+        }, this);
+
+        const files = result.output.split('\n').filter(Boolean);
+        this.emitThought(`Scanned ${files.length} files in project.`);
+
+        // Store map in memory
+        this.memory.store({
+            type: 'project_map',
+            files: files,
+            timestamp: Date.now()
+        });
+
+        return files;
+    } catch (error) {
+        this.emitThought('Failed to scan project: ' + error.message, 'warning');
+        return [];
+    }
+}
+}
+
+export default Hercules;

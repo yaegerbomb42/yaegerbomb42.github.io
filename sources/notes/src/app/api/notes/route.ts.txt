@@ -1,0 +1,42 @@
+import { NextResponse, NextRequest } from "next/server";
+
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
+export async function GET(request: NextRequest) {
+  try {
+    const { prisma } = await import("@/lib/prisma");
+    const { searchParams } = new URL(request.url);
+    const workspace = searchParams.get("workspace") || "regular";
+
+    const notes = await prisma.note.findMany({
+      where: { workspace },
+      orderBy: { createdAt: "desc" },
+    });
+
+    return NextResponse.json(notes);
+  } catch (error) {
+    console.error("Notes list error:", error);
+    return NextResponse.json({ error: "Failed to fetch notes" }, { status: 500 });
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const { prisma } = await import("@/lib/prisma");
+    const body = await request.json();
+    const { content, workspace } = body;
+
+    const note = await prisma.note.create({
+      data: {
+        content,
+        workspace: workspace || "regular",
+      },
+    });
+
+    return NextResponse.json(note);
+  } catch (error) {
+    console.error("Note creation error:", error);
+    return NextResponse.json({ error: "Failed to create note" }, { status: 500 });
+  }
+}

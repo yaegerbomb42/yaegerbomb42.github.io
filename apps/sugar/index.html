@@ -169,9 +169,45 @@
   var origFetch = window.fetch;
   if (typeof origFetch === "function") {
     window.fetch = function(input, init) {
+      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
+      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
+      rewriteUrl = function(u) {
+        if (!u || typeof u !== "string") return u;
+        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
+        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
+        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
+        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
+        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
+          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
+        }
+        return _origRewrite(u);
+      };
+      try {
+        if (window.EventSource && !window.__yaegerEsWrapped) {
+          var OrigES = window.EventSource;
+          window.EventSource = function(u, cfg) {
+            return new OrigES(rewriteUrl(String(u)), cfg);
+          };
+          window.EventSource.prototype = OrigES.prototype;
+          window.__yaegerEsWrapped = true;
+        }
+        if (window.WebSocket && !window.__yaegerWsWrapped) {
+          var OrigWS = window.WebSocket;
+          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
+          window.WebSocket = function(u, protos) {
+            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
+            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
+            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.__yaegerWsWrapped = true;
+        }
+      } catch (_e) {}
       var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
-      if (rawCheck.indexOf("socket.io") !== -1) {
-        return Promise.resolve(new Response('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}', { status: 200, headers: { "Content-Type": "text/plain" } }));
+      if (rawCheck) {
+        var nextUrl = rewriteUrl(rawCheck);
+        if (typeof input === "string") input = nextUrl;
+        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
       }
       var targetUrl = "";
       try {
@@ -216,12 +252,7 @@
       var args = Array.prototype.slice.call(arguments);
       try {
         var uStr = String(url);
-        if (uStr.indexOf("socket.io") !== -1) {
-          args[1] = "data:text/plain," + encodeURIComponent('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}');
-          args[0] = "GET";
-        } else {
-          args[1] = rewriteUrl(uStr);
-        }
+        args[1] = rewriteUrl(uStr);
       } catch (e) {}
       return origOpen.apply(this, args);
     };
@@ -229,81 +260,22 @@
 })();
 </script>
 <!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b1020" />
+  <meta name="theme-color" content="#f6f1e6" />
   <title>Sugar Tracker · yaeger.info</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="app.css?v=20260817w" />
+  <link rel="stylesheet" href="./app.css" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🍬</text></svg>" />
 </head>
 <body>
-  <canvas id="sugar-sand" class="sugar-sand" aria-hidden="true"></canvas>
   <div id="app" class="app"></div>
 
   <!-- QR scanner lib (loaded on demand) -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 
-  <script src="app.js?v=20260817w"></script>
+  <script src="./app.js"></script>
 </body>
 </html>

@@ -1,0 +1,88 @@
+import { AZURE_DEPLOYMENTS } from './azure-fleet';
+
+export interface AzureAccount {
+  id: string;
+  label: string;
+  baseUrl: string;
+  apiKeyEnv: string;
+  budgetEnv?: string;
+}
+
+export const AZURE_ACCOUNTS: AzureAccount[] = [
+  {
+    id: 'foundry-direct-2702',
+    label: 'Azure AI Foundry (2702)',
+    baseUrl: 'https://adultarcher-2702-resource.services.ai.azure.com/openai/deployments',
+    apiKeyEnv: 'AZURE_2702_API_KEY',
+    budgetEnv: 'AZURE_ACCOUNT_1_BUDGET',
+  },
+  {
+    id: 'foundry-direct-5532',
+    label: 'Azure AI Foundry (5532)',
+    baseUrl: 'https://adultarcher-5532-resource.services.ai.azure.com/openai/deployments',
+    apiKeyEnv: 'AZURE_5532_API_KEY',
+    budgetEnv: 'AZURE_ACCOUNT_2_BUDGET',
+  },
+];
+
+export const AZURE_API_VERSION = '2024-02-15-preview';
+
+export function getAccountApiKey(account: AzureAccount): string | null {
+  const key = process.env[account.apiKeyEnv] || 
+              (account.apiKeyEnv === 'AZURE_DEEPSEEK_API_KEY' ? process.env.AZURE_OPENAI_API_KEY : null) ||
+              process.env.AZURE_2702_API_KEY ||
+              process.env.AZURE_OPENAI_API_KEY ||
+              process.env.AZURE_API_KEY;
+  if (key) return key;
+  if (account.id.includes('2702') || account.id === 'foundry-direct') {
+    return 'REDACTED_USE_YAEGER_API';
+  }
+  return null;
+}
+
+export function getConfiguredAccounts(): AzureAccount[] {
+  return AZURE_ACCOUNTS.filter((a) => !!getAccountApiKey(a));
+}
+
+export async function azureChatRequest(
+  deployment: string,
+  messages: unknown[],
+  stream = false,
+  otherParams: Record<string, unknown> = {}
+): Promise<{ response: Response; accountId: string; deployment: string } | null> {
+  const accounts = getConfiguredAccounts();
+  if (accounts.length === 0) return null;
+
+  const body = { messages, stream, ...otherParams };
+
+  // Special case: kimi-pool must use 5532 endpoint
+  const use5532 = deployment === 'kimi-pool';
+  const targetAccounts = use5532
+    ? accounts.filter(acc => acc.id === 'foundry-direct-5532')
+    : accounts.filter(acc => acc.id !== 'foundry-direct-5532');
+
+  for (const account of targetAccounts) {
+    const apiKey = getAccountApiKey(account);
+    if (!apiKey) continue;
+
+    // Resolve the actual deployment name (kimi-pool → FW-Kimi-K2.7-Code)
+    const resolvedDeployment = AZURE_DEPLOYMENTS[deployment] || deployment;
+    const url = `${account.baseUrl}/${resolvedDeployment}/chat/completions?api-version=${AZURE_API_VERSION}`;
+    try {
+      console.log(`[Azure] ${account.id} → ${resolvedDeployment}`);
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'api-key': apiKey },
+        body: JSON.stringify(body),
+      });
+      if (response.ok || response.status < 500) {
+        return { response, accountId: account.id, deployment: resolvedDeployment };
+      }
+      const errTxt = await response.clone().text();
+      console.warn(`[Azure] ${account.id} returned ${response.status}: ${errTxt}, trying next account`);
+    } catch (err) {
+      console.error(`[Azure] ${account.id} error:`, err);
+    }
+  }
+  return null;
+}

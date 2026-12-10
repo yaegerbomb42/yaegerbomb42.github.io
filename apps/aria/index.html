@@ -167,9 +167,45 @@
   var origFetch = window.fetch;
   if (typeof origFetch === "function") {
     window.fetch = function(input, init) {
+      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
+      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
+      rewriteUrl = function(u) {
+        if (!u || typeof u !== "string") return u;
+        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
+        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
+        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
+        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
+        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
+          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
+        }
+        return _origRewrite(u);
+      };
+      try {
+        if (window.EventSource && !window.__yaegerEsWrapped) {
+          var OrigES = window.EventSource;
+          window.EventSource = function(u, cfg) {
+            return new OrigES(rewriteUrl(String(u)), cfg);
+          };
+          window.EventSource.prototype = OrigES.prototype;
+          window.__yaegerEsWrapped = true;
+        }
+        if (window.WebSocket && !window.__yaegerWsWrapped) {
+          var OrigWS = window.WebSocket;
+          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
+          window.WebSocket = function(u, protos) {
+            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
+            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
+            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.__yaegerWsWrapped = true;
+        }
+      } catch (_e) {}
       var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
-      if (rawCheck.indexOf("socket.io") !== -1) {
-        return Promise.resolve(new Response('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}', { status: 200, headers: { "Content-Type": "text/plain" } }));
+      if (rawCheck) {
+        var nextUrl = rewriteUrl(rawCheck);
+        if (typeof input === "string") input = nextUrl;
+        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
       }
       var targetUrl = "";
       try {
@@ -214,74 +250,11 @@
       var args = Array.prototype.slice.call(arguments);
       try {
         var uStr = String(url);
-        if (uStr.indexOf("socket.io") !== -1) {
-          args[1] = "data:text/plain," + encodeURIComponent('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}');
-          args[0] = "GET";
-        } else {
-          args[1] = rewriteUrl(uStr);
-        }
+        args[1] = rewriteUrl(uStr);
       } catch (e) {}
       return origOpen.apply(this, args);
     };
   }
 })();
 </script>
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<!-- YAEGER_API_BRIDGE -->
-
-<!-- /YAEGER_API_BRIDGE -->
-<meta charSet="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="preload" href="./_next/static/media/22a5144ee8d83bca-s.p.woff2" as="font" crossorigin="" type="font/woff2"/><link rel="preload" href="./_next/static/media/7d4881bb7e1bf84d-s.p.woff2" as="font" crossorigin="" type="font/woff2"/><link rel="stylesheet" href="./_next/static/css/70885e4a104e739e.css" data-precedence="next"/><link rel="preload" as="script" fetchPriority="low" href="./_next/static/chunks/webpack-d62a453e84cae5dd.js"/><script src="./_next/static/chunks/4bd1b696-de5f050b7baa8e6e.js" async=""></script><script src="./_next/static/chunks/517-e62ee81ad9fb19e9.js" async=""></script><script src="./_next/static/chunks/main-app-e6e9101258674474.js" async=""></script><script src="./_next/static/chunks/app/page-e02474f919cf683a.js" async=""></script><meta name="next-size-adjust" content=""/><title>ARIA — Flow Operating System</title><meta name="description" content="ARIA is a dopamine-engineered flow console. Dump your mind, race the clock, stack your streak."/><script src="./_next/static/chunks/polyfills-42372ed130431b0a.js" noModule=""></script></head><body class="__variable_c2b0c7 __variable_ce7ce9 antialiased"><main class="relative min-h-screen w-full overflow-hidden font-sans"><div class="starfield"></div><div class="aurora"></div><div class="grid-overlay"></div><div class="aurora-orb orb-volt"></div><div class="aurora-orb orb-pulse"></div><div class="aurora-orb orb-nova"></div><div class="vignette"></div><div class="relative z-10 w-full"><div class="w-full min-h-screen flex items-center justify-center bg-transparent"><div class="flex flex-col items-center gap-4"><div class="w-12 h-12 rounded-2xl glow-frame flex items-center justify-center"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-loader-circle w-5 h-5 text-[#00e5ff] animate-spin"><path d="M21 12a9 9 0 1 1-6.219-8.56"></path></svg></div><span class="label-caps">booting flow os</span></div></div></div><canvas class="fixed inset-0 w-full h-full pointer-events-none z-50"></canvas></main><script src="./_next/static/chunks/webpack-d62a453e84cae5dd.js" async=""></script><script>(self.__next_f=self.__next_f||[]).push([0])</script><script>self.__next_f.push([1,"1:\"$Sreact.fragment\"\n2:I[5244,[],\"\"]\n3:I[3866,[],\"\"]\n4:I[5309,[\"974\",\"static/chunks/app/page-e02474f919cf683a.js\"],\"AriaApp\"]\n5:I[8728,[\"974\",\"static/chunks/app/page-e02474f919cf683a.js\"],\"ConfettiCanvas\"]\n6:I[6213,[],\"OutletBoundary\"]\n8:I[6213,[],\"MetadataBoundary\"]\na:I[6213,[],\"ViewportBoundary\"]\nc:I[4835,[],\"\"]\n:HL[\"./_next/static/media/22a5144ee8d83bca-s.p.woff2\",\"font\",{\"crossOrigin\":\"\",\"type\":\"font/woff2\"}]\n:HL[\"./_next/static/media/7d4881bb7e1bf84d-s.p.woff2\",\"font\",{\"crossOrigin\":\"\",\"type\":\"font/woff2\"}]\n:HL[\"./_next/static/css/70885e4a104e739e.css\",\"style\"]\n"])</script><script>self.__next_f.push([1,"0:{\"P\":null,\"b\":\"Dy6I4MzMnFKxS5kYcwnPA\",\"p\":\"/aria\",\"c\":[\"\",\"\"],\"i\":false,\"f\":[[[\"\",{\"children\":[\"__PAGE__\",{}]},\"$undefined\",\"$undefined\",true],[\"\",[\"$\",\"$1\",\"c\",{\"children\":[[[\"$\",\"link\",\"0\",{\"rel\":\"stylesheet\",\"href\":\"./_next/static/css/70885e4a104e739e.css\",\"precedence\":\"next\",\"crossOrigin\":\"$undefined\",\"nonce\":\"$undefined\"}]],[\"$\",\"html\",null,{\"lang\":\"en\",\"className\":\"bg-[#05060a]\",\"children\":[\"$\",\"body\",null,{\"className\":\"__variable_c2b0c7 __variable_ce7ce9 antialiased\",\"children\":[\"$\",\"$L2\",null,{\"parallelRouterKey\":\"children\",\"segmentPath\":[\"children\"],\"error\":\"$undefined\",\"errorStyles\":\"$undefined\",\"errorScripts\":\"$undefined\",\"template\":[\"$\",\"$L3\",null,{}],\"templateStyles\":\"$undefined\",\"templateScripts\":\"$undefined\",\"notFound\":[[],[[\"$\",\"title\",null,{\"children\":\"404: This page could not be found.\"}],[\"$\",\"div\",null,{\"style\":{\"fontFamily\":\"system-ui,\\\"Segoe UI\\\",Roboto,Helvetica,Arial,sans-serif,\\\"Apple Color Emoji\\\",\\\"Segoe UI Emoji\\\"\",\"height\":\"100vh\",\"textAlign\":\"center\",\"display\":\"flex\",\"flexDirection\":\"column\",\"alignItems\":\"center\",\"justifyContent\":\"center\"},\"children\":[\"$\",\"div\",null,{\"children\":[[\"$\",\"style\",null,{\"dangerouslySetInnerHTML\":{\"__html\":\"body{color:#000;background:#fff;margin:0}.next-error-h1{border-right:1px solid rgba(0,0,0,.3)}@media (prefers-color-scheme:dark){body{color:#fff;background:#000}.next-error-h1{border-right:1px solid rgba(255,255,255,.3)}}\"}}],[\"$\",\"h1\",null,{\"className\":\"next-error-h1\",\"style\":{\"display\":\"inline-block\",\"margin\":\"0 20px 0 0\",\"padding\":\"0 23px 0 0\",\"fontSize\":24,\"fontWeight\":500,\"verticalAlign\":\"top\",\"lineHeight\":\"49px\"},\"children\":404}],[\"$\",\"div\",null,{\"style\":{\"display\":\"inline-block\"},\"children\":[\"$\",\"h2\",null,{\"style\":{\"fontSize\":14,\"fontWeight\":400,\"lineHeight\":\"49px\",\"margin\":0},\"children\":\"This page could not be found.\"}]}]]}]}]]],\"forbidden\":\"$undefined\",\"unauthorized\":\"$undefined\"}]}]}]]}],{\"children\":[\"__PAGE__\",[\"$\",\"$1\",\"c\",{\"children\":[[\"$\",\"main\",null,{\"className\":\"relative min-h-screen w-full overflow-hidden font-sans\",\"children\":[[\"$\",\"div\",null,{\"className\":\"starfield\"}],[\"$\",\"div\",null,{\"className\":\"aurora\"}],[\"$\",\"div\",null,{\"className\":\"grid-overlay\"}],[\"$\",\"div\",null,{\"className\":\"aurora-orb orb-volt\"}],[\"$\",\"div\",null,{\"className\":\"aurora-orb orb-pulse\"}],[\"$\",\"div\",null,{\"className\":\"aurora-orb orb-nova\"}],[\"$\",\"div\",null,{\"className\":\"vignette\"}],[\"$\",\"div\",null,{\"className\":\"relative z-10 w-full\",\"children\":[\"$\",\"$L4\",null,{}]}],[\"$\",\"$L5\",null,{}]]}],null,[\"$\",\"$L6\",null,{\"children\":\"$L7\"}]]}],{},null,false]},null,false],[\"$\",\"$1\",\"h\",{\"children\":[null,[\"$\",\"$1\",\"DMYF2YC6lv0Q4wbLGAXZu\",{\"children\":[[\"$\",\"$L8\",null,{\"children\":\"$L9\"}],[\"$\",\"$La\",null,{\"children\":\"$Lb\"}],[\"$\",\"meta\",null,{\"name\":\"next-size-adjust\",\"content\":\"\"}]]}]]}],false]],\"m\":\"$undefined\",\"G\":[\"$c\",\"$undefined\"],\"s\":false,\"S\":true}\n"])</script><script>self.__next_f.push([1,"b:[[\"$\",\"meta\",\"0\",{\"name\":\"viewport\",\"content\":\"width=device-width, initial-scale=1\"}]]\n9:[[\"$\",\"meta\",\"0\",{\"charSet\":\"utf-8\"}],[\"$\",\"title\",\"1\",{\"children\":\"ARIA — Flow Operating System\"}],[\"$\",\"meta\",\"2\",{\"name\":\"description\",\"content\":\"ARIA is a dopamine-engineered flow console. Dump your mind, race the clock, stack your streak.\"}]]\n"])</script><script>self.__next_f.push([1,"7:null\n"])</script></body></html>
+<!-- /YAEGER_API_BRIDGE --><meta charSet="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="preload" href="/apps/aria/_next/static/media/22a5144ee8d83bca-s.p.woff2" as="font" crossorigin="" type="font/woff2"/><link rel="preload" href="/apps/aria/_next/static/media/7d4881bb7e1bf84d-s.p.woff2" as="font" crossorigin="" type="font/woff2"/><link rel="stylesheet" href="/apps/aria/_next/static/css/9bcca239854972bb.css" data-precedence="next"/><link rel="preload" as="script" fetchPriority="low" href="/apps/aria/_next/static/chunks/webpack-9495ce4096f2d365.js"/><script src="/apps/aria/_next/static/chunks/4bd1b696-de5f050b7baa8e6e.js" async=""></script><script src="/apps/aria/_next/static/chunks/517-a114985f405515ec.js" async=""></script><script src="/apps/aria/_next/static/chunks/main-app-fc5793edc6e299d4.js" async=""></script><script src="/apps/aria/_next/static/chunks/app/page-276266b5a8f76347.js" async=""></script><meta name="next-size-adjust" content=""/><title>ARIA — Flow Operating System</title><meta name="description" content="ARIA is a dopamine-engineered flow console. Dump your mind, race the clock, stack your streak."/><script src="/apps/aria/_next/static/chunks/polyfills-42372ed130431b0a.js" noModule=""></script></head><body class="__variable_713589 __variable_ae4db5 antialiased"><main class="relative min-h-screen w-full overflow-hidden font-sans"><div class="starfield"></div><div class="aurora"></div><div class="grid-overlay"></div><div class="aurora-orb orb-volt"></div><div class="aurora-orb orb-pulse"></div><div class="aurora-orb orb-nova"></div><div class="vignette"></div><div class="relative z-10 w-full"><div class="w-full min-h-screen flex items-center justify-center bg-transparent"><div class="flex flex-col items-center gap-4"><div class="w-12 h-12 rounded-2xl glow-frame flex items-center justify-center"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-loader-circle w-5 h-5 text-[#00e5ff] animate-spin"><path d="M21 12a9 9 0 1 1-6.219-8.56"></path></svg></div><span class="label-caps">booting flow os</span></div></div></div><canvas class="fixed inset-0 w-full h-full pointer-events-none z-50"></canvas></main><script src="/apps/aria/_next/static/chunks/webpack-9495ce4096f2d365.js" async=""></script><script>(self.__next_f=self.__next_f||[]).push([0])</script><script>self.__next_f.push([1,"1:\"$Sreact.fragment\"\n2:I[5244,[],\"\"]\n3:I[3866,[],\"\"]\n4:I[5309,[\"974\",\"static/chunks/app/page-276266b5a8f76347.js\"],\"AriaApp\"]\n5:I[8728,[\"974\",\"static/chunks/app/page-276266b5a8f76347.js\"],\"ConfettiCanvas\"]\n6:I[6213,[],\"OutletBoundary\"]\n8:I[6213,[],\"MetadataBoundary\"]\na:I[6213,[],\"ViewportBoundary\"]\nc:I[4835,[],\"\"]\n:HL[\"/apps/aria/_next/static/media/22a5144ee8d83bca-s.p.woff2\",\"font\",{\"crossOrigin\":\"\",\"type\":\"font/woff2\"}]\n:HL[\"/apps/aria/_next/static/media/7d4881bb7e1bf84d-s.p.woff2\",\"font\",{\"crossOrigin\":\"\",\"type\":\"font/woff2\"}]\n:HL[\"/apps/aria/_next/static/css/9bcca239854972bb.css\",\"style\"]\n"])</script><script>self.__next_f.push([1,"0:{\"P\":null,\"b\":\"Ea8lDZ8Uk9HEG0rI9oZ2b\",\"p\":\"/apps/aria\",\"c\":[\"\",\"\"],\"i\":false,\"f\":[[[\"\",{\"children\":[\"__PAGE__\",{}]},\"$undefined\",\"$undefined\",true],[\"\",[\"$\",\"$1\",\"c\",{\"children\":[[[\"$\",\"link\",\"0\",{\"rel\":\"stylesheet\",\"href\":\"/apps/aria/_next/static/css/9bcca239854972bb.css\",\"precedence\":\"next\",\"crossOrigin\":\"$undefined\",\"nonce\":\"$undefined\"}]],[\"$\",\"html\",null,{\"lang\":\"en\",\"className\":\"bg-[#05060a]\",\"children\":[\"$\",\"body\",null,{\"className\":\"__variable_713589 __variable_ae4db5 antialiased\",\"children\":[\"$\",\"$L2\",null,{\"parallelRouterKey\":\"children\",\"segmentPath\":[\"children\"],\"error\":\"$undefined\",\"errorStyles\":\"$undefined\",\"errorScripts\":\"$undefined\",\"template\":[\"$\",\"$L3\",null,{}],\"templateStyles\":\"$undefined\",\"templateScripts\":\"$undefined\",\"notFound\":[[],[[\"$\",\"title\",null,{\"children\":\"404: This page could not be found.\"}],[\"$\",\"div\",null,{\"style\":{\"fontFamily\":\"system-ui,\\\"Segoe UI\\\",Roboto,Helvetica,Arial,sans-serif,\\\"Apple Color Emoji\\\",\\\"Segoe UI Emoji\\\"\",\"height\":\"100vh\",\"textAlign\":\"center\",\"display\":\"flex\",\"flexDirection\":\"column\",\"alignItems\":\"center\",\"justifyContent\":\"center\"},\"children\":[\"$\",\"div\",null,{\"children\":[[\"$\",\"style\",null,{\"dangerouslySetInnerHTML\":{\"__html\":\"body{color:#000;background:#fff;margin:0}.next-error-h1{border-right:1px solid rgba(0,0,0,.3)}@media (prefers-color-scheme:dark){body{color:#fff;background:#000}.next-error-h1{border-right:1px solid rgba(255,255,255,.3)}}\"}}],[\"$\",\"h1\",null,{\"className\":\"next-error-h1\",\"style\":{\"display\":\"inline-block\",\"margin\":\"0 20px 0 0\",\"padding\":\"0 23px 0 0\",\"fontSize\":24,\"fontWeight\":500,\"verticalAlign\":\"top\",\"lineHeight\":\"49px\"},\"children\":404}],[\"$\",\"div\",null,{\"style\":{\"display\":\"inline-block\"},\"children\":[\"$\",\"h2\",null,{\"style\":{\"fontSize\":14,\"fontWeight\":400,\"lineHeight\":\"49px\",\"margin\":0},\"children\":\"This page could not be found.\"}]}]]}]}]]],\"forbidden\":\"$undefined\",\"unauthorized\":\"$undefined\"}]}]}]]}],{\"children\":[\"__PAGE__\",[\"$\",\"$1\",\"c\",{\"children\":[[\"$\",\"main\",null,{\"className\":\"relative min-h-screen w-full overflow-hidden font-sans\",\"children\":[[\"$\",\"div\",null,{\"className\":\"starfield\"}],[\"$\",\"div\",null,{\"className\":\"aurora\"}],[\"$\",\"div\",null,{\"className\":\"grid-overlay\"}],[\"$\",\"div\",null,{\"className\":\"aurora-orb orb-volt\"}],[\"$\",\"div\",null,{\"className\":\"aurora-orb orb-pulse\"}],[\"$\",\"div\",null,{\"className\":\"aurora-orb orb-nova\"}],[\"$\",\"div\",null,{\"className\":\"vignette\"}],[\"$\",\"div\",null,{\"className\":\"relative z-10 w-full\",\"children\":[\"$\",\"$L4\",null,{}]}],[\"$\",\"$L5\",null,{}]]}],null,[\"$\",\"$L6\",null,{\"children\":\"$L7\"}]]}],{},null,false]},null,false],[\"$\",\"$1\",\"h\",{\"children\":[null,[\"$\",\"$1\",\"V2xRQDAYFPAiiEIQsGi03\",{\"children\":[[\"$\",\"$L8\",null,{\"children\":\"$L9\"}],[\"$\",\"$La\",null,{\"children\":\"$Lb\"}],[\"$\",\"meta\",null,{\"name\":\"next-size-adjust\",\"content\":\"\"}]]}]]}],false]],\"m\":\"$undefined\",\"G\":[\"$c\",\"$undefined\"],\"s\":false,\"S\":true}\n"])</script><script>self.__next_f.push([1,"b:[[\"$\",\"meta\",\"0\",{\"name\":\"viewport\",\"content\":\"width=device-width, initial-scale=1\"}]]\n9:[[\"$\",\"meta\",\"0\",{\"charSet\":\"utf-8\"}],[\"$\",\"title\",\"1\",{\"children\":\"ARIA — Flow Operating System\"}],[\"$\",\"meta\",\"2\",{\"name\":\"description\",\"content\":\"ARIA is a dopamine-engineered flow console. Dump your mind, race the clock, stack your streak.\"}]]\n"])</script><script>self.__next_f.push([1,"7:null\n"])</script></body></html>

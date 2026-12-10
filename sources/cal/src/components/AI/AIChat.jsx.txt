@@ -1,0 +1,886 @@
+import { useState, useRef, useEffect, useCallback } from 'react';
+// eslint-disable-next-line no-unused-vars -- motion.* used in JSX, ESLint false positive
+import { motion, AnimatePresence, useDragControls } from 'framer-motion';
+import { Send, X, Sparkles, Calendar, Check, Trash2, RotateCcw, Volume2, VolumeX, Mic, MicOff, ImagePlus, ExternalLink, Clock, Type, SquarePen, AlertTriangle } from 'lucide-react';
+import { geminiService } from '../../services/geminiService';
+import { localBrainService } from '../../services/localBrainService';
+import { voiceAIService } from '../../services/voiceAIService';
+import { useEvents } from '../../contexts/useEvents';
+import { useCalendar } from '../../contexts/useCalendar';
+import { detectIntent } from '../../services/aiIntentService';
+import { buildQueryResponse } from '../../services/aiQueryService';
+import { finalizeDraft } from '../../services/aiEventService';
+import { getClarificationPrompt, processEventInput } from '../../ai/AiProcessor';
+import { sanitizeAIOutput } from '../../ai/OutputSanitizer';
+import { AIParseError, AIServiceError, ValidationError } from '../../utils/errors';
+import { logger } from '../../utils/logger';
+import { firebaseService } from '../../services/firebaseService';
+import { getActiveAiProvider, supportsImageUpload, getImageUploadBlockedMessage } from '../../utils/aiCapabilities';
+import CalCharacter from './CalCharacter';
+import SentenceGraph from './SentenceGraph';
+import './AIChat.css';
+
+const formatEventWhen = (start, end) => {
+  const startDate = new Date(start);
+  if (Number.isNaN(startDate.getTime())) return 'Time not set';
+  const datePart = startDate.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  const startTime = startDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (!end) return `${datePart} · ${startTime}`;
+  const endDate = new Date(end);
+  if (Number.isNaN(endDate.getTime())) return `${datePart} · ${startTime}`;
+  const endTime = endDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return `${datePart} · ${startTime} – ${endTime}`;
+};
+
+const AIChat = ({ isOpen, onClose, initialMessage, onClearInitialMessage }) => {
+  const [messages, setMessages] = useState([
+    {
+      id: 1,
+      type: 'ai',
+      content: "Hey, I'm Cal! Ready to help. What would you like me to schedule?"
+    }
+  ]);
+  const [chatHistory, setChatHistory] = useState([]);
+  const [inputValue, setInputValue] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [isConnected, setIsConnected] = useState(false);
+  const [pendingEvent, setPendingEvent] = useState(null);
+  const [imageDrafts, setImageDrafts] = useState([]);
+  const [clarificationState, setClarificationState] = useState(null);
+  const [statusMessage, setStatusMessage] = useState(null);
+  const [isImageProcessing, setIsImageProcessing] = useState(false);
+  const [listenMode, setListenMode] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  // eslint-disable-next-line no-unused-vars
+  const [latestAiMessage, setLatestAiMessage] = useState('');
+  const [speakResponse, setSpeakResponse] = useState(false);
+  const [fullSpeechText, setFullSpeechText] = useState('');
+  const [currentSpeechIndex, setCurrentSpeechIndex] = useState(0);
+  const [lastProcessedInput, setLastProcessedInput] = useState(null);
+  const [calEmotion, setCalEmotion] = useState('idle');
+  const [showProof, setShowProof] = useState(false);
+  const [aiProvider, setAiProvider] = useState(() => getActiveAiProvider());
+  const imageUploadSupported = supportsImageUpload(aiProvider);
+
+  const [chatConfig, setChatConfig] = useState(() => {
+    const saved = localStorage.getItem('cal-chat-config');
+    return saved ? JSON.parse(saved) : { x: 0, y: 0, width: 420, height: 600 };
+  });
+
+  const dragControls = useDragControls();
+
+  const [isMobile, setIsMobile] = useState(window.innerWidth <= 768);
+
+  useEffect(() => {
+    const handleResize = () => {
+      setIsMobile(window.innerWidth <= 768);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  useEffect(() => {
+    const syncProvider = () => setAiProvider(getActiveAiProvider());
+    window.addEventListener('storage', syncProvider);
+    window.addEventListener('cal-ai-provider-changed', syncProvider);
+    return () => {
+      window.removeEventListener('storage', syncProvider);
+      window.removeEventListener('cal-ai-provider-changed', syncProvider);
+    };
+  }, []);
+
+  useEffect(() => {
+    const loadConfig = async () => {
+      // Priority: LocalStorage -> Firebase
+      const localS = localStorage.getItem('cal-chat-config');
+      if (localS) setChatConfig(JSON.parse(localS));
+
+      try {
+        const fbData = await firebaseService.getUserData();
+        if (fbData?.chatConfig) {
+          setChatConfig(fbData.chatConfig);
+          localStorage.setItem('cal-chat-config', JSON.stringify(fbData.chatConfig));
+        }
+      } catch (err) {
+        console.error("Firebase chat config load error:", err);
+      }
+    };
+    loadConfig();
+  }, []);
+
+  const saveConfig = useCallback((newConfig) => {
+    setChatConfig(prev => {
+      const updated = { ...prev, ...newConfig };
+      localStorage.setItem('cal-chat-config', JSON.stringify(updated));
+      // Sync to Firebase
+      firebaseService.saveUserData({ chatConfig: updated }).catch(console.error);
+      return updated;
+    });
+  }, []);
+
+  const messagesEndRef = useRef(null);
+  const imageInputRef = useRef(null);
+  const chatSidebarRef = useRef(null);
+  const { events, addEvent } = useEvents();
+  const { openEventModal } = useCalendar();
+
+  const setStatus = (type, message) => {
+    if (!type) {
+      setStatusMessage(null);
+      return;
+    }
+    setStatusMessage({ type, message });
+  };
+
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const lastProcessedRef = useRef(null);
+
+  const parseGesture = useCallback((content, type, context = {}) => {
+    if (type !== 'ai' && type !== 'status') return;
+    const text = content.toLowerCase();
+    if (context.gesture) {
+      setCalEmotion(context.gesture);
+      return;
+    }
+    if (text.includes('already have') || text.includes('duplicate')) {
+      setCalEmotion('pointing-left');
+    } else if (text.includes('created') || text.includes('added') || text.includes('scheduled')) {
+      setCalEmotion('celebrating');
+    } else if (text.includes('?') || text.includes('not sure') || text.includes('clarif')) {
+      setCalEmotion('confused');
+    } else if (text.includes('!') && (text.includes('great') || text.includes('perfect') || text.includes('nice'))) {
+      setCalEmotion('excited');
+    } else if (text.includes('error') || text.includes('problem') || text.includes('failed')) {
+      setCalEmotion('surprised');
+    } else if (text.includes('let me') || text.includes('checking') || text.includes('thinking')) {
+      setCalEmotion('thinking');
+    } else {
+      setCalEmotion(Math.random() < 0.1 ? 'bored' : 'idle');
+    }
+  }, []);
+
+  const addMessage = useCallback((type, content, context = {}) => {
+    if (lastProcessedRef.current === content) return;
+    lastProcessedRef.current = content;
+    setTimeout(() => { lastProcessedRef.current = null; }, 1000);
+
+    const newMessage = {
+      id: `${Date.now()}-${Math.random()}`,
+      type,
+      content,
+      timestamp: new Date()
+    };
+    setMessages(prev => [...prev, newMessage]);
+    parseGesture(content, type, context);
+    // Show speech bubble + talking animation on AI responses
+    if (type === 'ai') {
+      setIsSpeaking(true);
+      setLatestAiMessage(content.slice(0, 60) + (content.length > 60 ? '…' : ''));
+      setTimeout(() => {
+        setIsSpeaking(false);
+        setLatestAiMessage('');
+      }, 2800);
+    }
+    return newMessage;
+  }, [parseGesture]);
+
+  const checkProblematicness = useCallback(async (event, conflicts) => {
+    if (conflicts && conflicts.length > 0) {
+      addMessage('ai', `⚠️ Heads up: This conflicts with ${conflicts.length} existing event(s). Shall I continue?`);
+    }
+    const start = new Date(event.start);
+    const hours = start.getHours();
+    if (hours >= 22 || hours <= 5) {
+      addMessage('ai', "🌙 This is a bit late/early. Are you sure you want this on your schedule?");
+    }
+  }, [addMessage]);
+
+  const handleConfirmEvent = useCallback(async () => {
+    if (!pendingEvent) return;
+    try {
+      await addEvent(pendingEvent, { allowConflicts: true });
+      addMessage('ai', `Confirmed. "${pendingEvent.title}" has been added.`);
+      setPendingEvent(null);
+    } catch (error) {
+      logger.error('Event save error', { error });
+      addMessage('ai', 'Something went wrong while saving.');
+    }
+  }, [pendingEvent, addEvent, addMessage]);
+
+  const handleEditDraft = useCallback(() => {
+    if (!pendingEvent) return;
+    openEventModal(pendingEvent);
+    setPendingEvent(null);
+  }, [pendingEvent, openEventModal]);
+
+  const handleDiscardEvent = useCallback(() => {
+    setPendingEvent(null);
+    addMessage('ai', 'Cancelled — event not added.');
+  }, [addMessage]);
+
+  const handlePendingEventReply = useCallback(async (text) => {
+    if (!pendingEvent) return false;
+    const lower = text.toLowerCase().trim();
+
+    if (/^(yes|yeah|yep|yup|sure|ok|okay|correct|perfect|sounds good|looks good|that'?s good|thats good|schedule it|add it|confirm|go ahead|do it|please add)\b/i.test(lower)) {
+      await handleConfirmEvent();
+      return true;
+    }
+
+    if (/^(no|nope|cancel|nevermind|never mind|discard|don'?t|stop|forget it)\b/i.test(lower)) {
+      handleDiscardEvent();
+      return true;
+    }
+
+    if (/^(edit|modify)\b/i.test(lower)) {
+      handleEditDraft();
+      return true;
+    }
+
+    if (/\b(change|move|make it|update|instead|shift|reschedule)\b/i.test(lower)) {
+      const combined = `Original: ${pendingEvent.originalText || pendingEvent.title}\nAdjustment: ${text}`;
+      const result = await processEventInput(combined, { geminiService, localBrainService });
+      if (result.status === 'needs_clarification') {
+        setPendingEvent(null);
+        setClarificationState({
+          draft: result.draft,
+          missingFields: result.missingFields,
+          originalInput: combined
+        });
+        addMessage('ai', getClarificationPrompt(result.missingFields[0], { draft: result.draft }));
+        return true;
+      }
+      const finalized = finalizeDraft(result.draft);
+      setPendingEvent({ ...finalized, originalText: combined, graphData: result.graphData });
+      addMessage('ai', `Updated — "${finalized.title}" on ${formatEventWhen(finalized.start, finalized.end)}. Good to add?`);
+      return true;
+    }
+
+    return false;
+  }, [pendingEvent, handleConfirmEvent, handleDiscardEvent, handleEditDraft, addMessage]);
+
+  const processClarification = useCallback(async (text) => {
+    if (!clarificationState) return;
+    const { originalInput } = clarificationState;
+    const combined = `${originalInput}\nClarification: ${text}`;
+
+    const draftResult = await processEventInput(combined, { geminiService, localBrainService });
+
+    if (draftResult.status === 'needs_clarification') {
+      setClarificationState({
+        draft: draftResult.draft,
+        missingFields: draftResult.missingFields,
+        originalInput: combined
+      });
+      addMessage('ai', getClarificationPrompt(draftResult.missingFields[0], { draft: draftResult.draft }));
+      return;
+    }
+
+    const finalized = finalizeDraft(draftResult.draft);
+    const conflicts = await geminiService.checkConflicts(finalized, events);
+    await checkProblematicness(finalized, conflicts);
+
+    setPendingEvent({ ...finalized, conflicts, originalText: originalInput, graphData: draftResult.graphData });
+    setClarificationState(null);
+    addMessage('ai', "I've got everything I need. Does this event look right?");
+  }, [clarificationState, events, addMessage, checkProblematicness]);
+
+  const handleAIResponse = useCallback(async (response, userText) => {
+    try {
+      const cleanedResponse = sanitizeAIOutput(response);
+
+      const jsonMatch = cleanedResponse.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        try {
+          const data = JSON.parse(jsonMatch[0]);
+          if (data.type === 'action' && (data.intent === 'create_event' || data.intent === 'schedule_event')) {
+            if (Array.isArray(data.events) && data.events.length > 1) {
+              const drafts = data.events.map(item => finalizeDraft(item));
+              setImageDrafts(prev => [...prev, ...drafts]);
+              addMessage('ai', `I found ${drafts.length} events! Review each below and click ✓ to add or ✗ to cancel:`);
+              return;
+            }
+            let draft = data.draft;
+            let graphData = null;
+            if (!draft?.title || !draft?.start || !draft?.end) {
+              const parsed = await processEventInput(userText, { geminiService, localBrainService });
+              if (parsed.status === 'draft_multiple' && parsed.drafts?.length > 1) {
+                const drafts = parsed.drafts.map(item => finalizeDraft(item));
+                setImageDrafts(prev => [...prev, ...drafts]);
+                addMessage('ai', `I parsed ${drafts.length} events! Review each below and click ✓ to add or ✗ to cancel:`);
+                return;
+              }
+              graphData = parsed.graphData;
+              if (parsed.status === 'needs_clarification') {
+                setClarificationState({
+                  draft: parsed.draft,
+                  missingFields: parsed.missingFields,
+                  originalInput: userText
+                });
+                addMessage('ai', getClarificationPrompt(parsed.missingFields[0], { draft: parsed.draft }));
+                return;
+              }
+              draft = parsed.draft;
+            }
+            const finalized = finalizeDraft(draft);
+            const conflicts = await geminiService.checkConflicts(finalized, events);
+            setPendingEvent({ ...finalized, conflicts, originalText: userText, graphData });
+            addMessage('ai', data.answer || "Does this event look right?");
+            return;
+          }
+          if (data.answer) {
+            addMessage('ai', data.answer);
+            return;
+          }
+        } catch (e) {
+          logger.error("JSON parse error in AI response", { error: e });
+        }
+      }
+      addMessage('ai', response);
+    } catch (error) {
+      logger.error('Chat processing error:', { error });
+      addMessage('ai', "I had trouble processing that response.");
+    }
+  }, [addMessage, events]);
+
+  const processInput = useCallback(async (text) => {
+    setIsLoading(true);
+    try {
+      if (pendingEvent && await handlePendingEventReply(text)) {
+        return;
+      }
+      if (clarificationState) {
+        await processClarification(text);
+        return;
+      }
+      const preferLocal = localBrainService?.getPreferLocal?.();
+      const offlineOnly = preferLocal && !localBrainService?.isLoaded;
+
+      if (!offlineOnly) {
+        const response = await geminiService.chatResponse(text, chatHistory, events);
+        const aiText = sanitizeAIOutput(response, { input: text });
+        setChatHistory((prev) => [...prev, { isUser: true, text }, { isUser: false, text: aiText }]);
+        await handleAIResponse(aiText, text);
+        return;
+      }
+
+      const intent = detectIntent(text);
+      if (intent === 'event_query') {
+        addMessage('ai', buildQueryResponse(text, events));
+        return;
+      }
+      if (intent === 'event_create') {
+        const draftResult = await processEventInput(text, { geminiService, localBrainService });
+        if (draftResult.status === 'draft_multiple' && draftResult.drafts?.length > 1) {
+          const drafts = draftResult.drafts.map(item => finalizeDraft(item));
+          setImageDrafts(prev => [...prev, ...drafts]);
+          addMessage('ai', `I found ${drafts.length} events! Review each below and click ✓ to add or ✗ to cancel:`);
+          return;
+        }
+        if (draftResult.status === 'needs_clarification') {
+          setClarificationState({
+            draft: draftResult.draft,
+            missingFields: draftResult.missingFields,
+            originalInput: text
+          });
+          addMessage('ai', getClarificationPrompt(draftResult.missingFields[0], { draft: draftResult.draft }));
+          return;
+        }
+        const finalized = finalizeDraft(draftResult.draft);
+        const conflicts = await geminiService.checkConflicts(finalized, events);
+        try {
+          await addEvent(finalized, { allowConflicts: true });
+          let responseMsg = `I've added "${finalized.title}" to your calendar!`;
+          if (conflicts?.length > 0) responseMsg += ` ⚠️ Note: This conflicts with ${conflicts.length} existing event(s).`;
+          addMessage('ai', responseMsg);
+        } catch (err) {
+          addMessage('ai', err.message || 'Something went wrong while saving the event.');
+        }
+        return;
+      }
+
+      addMessage('ai', "I'm offline right now — connect SwarmConnect or load the local brain to chat.");
+    } catch (error) {
+      logger.error('Input processing error', { error });
+      addMessage('ai', 'I encountered an error processing your request.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [pendingEvent, handlePendingEventReply, clarificationState, events, addMessage, handleAIResponse, processClarification, addEvent, chatHistory]);
+
+  const handleConfirmImageEvent = async (index) => {
+    const draft = imageDrafts[index];
+    try {
+      await addEvent(draft, { allowConflicts: true });
+      setImageDrafts(prev => prev.filter((_, i) => i !== index));
+    } catch (error) {
+      logger.error('Image event save error', { error });
+      addMessage('ai', 'Error adding event.');
+    }
+  };
+
+  const handleEditImageEvent = (index) => {
+    const draft = imageDrafts[index];
+    openEventModal(draft);
+    setImageDrafts(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleDiscardImageEvent = (index) => {
+    setImageDrafts(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const processFiles = useCallback(async (files) => {
+    if (files.length === 0) return;
+    if (!supportsImageUpload(aiProvider)) {
+      addMessage('ai', getImageUploadBlockedMessage(aiProvider));
+      return;
+    }
+    setIsImageProcessing(true);
+    setStatus('info', 'Analyzing files...');
+    try {
+      const result = await geminiService.parseEventsFromImages(files, "");
+      if (result.events && result.events.length > 0) {
+        const drafts = result.events.map(event => finalizeDraft(event));
+        setImageDrafts(prev => [...prev, ...drafts]);
+        addMessage('ai', `I found ${drafts.length} potential events.`);
+      } else {
+        addMessage('ai', "No clear events found in those files.");
+      }
+    } catch (error) {
+      logger.error('File parsing error', { error });
+      addMessage('ai', 'Snag reading files.');
+    } finally {
+      setIsImageProcessing(false);
+      setStatus(null, null);
+    }
+  }, [addMessage, aiProvider]);
+
+  const handleFileUpload = async (e) => {
+    const files = Array.from(e.target.files || []);
+    await processFiles(files);
+  };
+
+  const handleSubmit = async (e) => {
+    if (e) e.preventDefault();
+    if (!inputValue.trim() || isLoading) return;
+    const text = inputValue.trim();
+    setInputValue('');
+    addMessage('user', text);
+    await processInput(text);
+  };
+
+  const [isDragging, setIsDragging] = useState(false);
+  const handleDragOver = (e) => { if (!imageUploadSupported) return; e.preventDefault(); setIsDragging(true); };
+  const handleDragLeave = (e) => { if (!imageUploadSupported) return; e.preventDefault(); setIsDragging(false); };
+  const handleDrop = async (e) => {
+    if (!imageUploadSupported) {
+      e.preventDefault();
+      addMessage('ai', getImageUploadBlockedMessage(aiProvider));
+      return;
+    }
+    e.preventDefault();
+    setIsDragging(false);
+    const files = Array.from(e.dataTransfer.files);
+    await processFiles(files);
+  };
+
+  useEffect(() => {
+    if (initialMessage && !isLoading) {
+      const msg = initialMessage;
+      if (onClearInitialMessage) onClearInitialMessage();
+      
+      if (typeof msg === 'object' && msg !== null) {
+        const { text, files } = msg;
+        if (files && files.length > 0) {
+          if (!supportsImageUpload(getActiveAiProvider())) {
+            addMessage('ai', getImageUploadBlockedMessage(getActiveAiProvider()));
+          } else {
+            processFiles(files);
+          }
+        }
+        if (text && text.trim()) {
+          addMessage('user', text);
+          processInput(text);
+        }
+      } else if (typeof msg === 'string' && msg.trim()) {
+        addMessage('user', msg);
+        processInput(msg);
+      }
+    }
+  }, [initialMessage, isLoading, onClearInitialMessage, processInput, addMessage, processFiles]);
+
+  useEffect(() => {
+    if (geminiService.isInitialized) setIsConnected(true);
+    const handlePing = (e) => {
+      if (!isOpen) return;
+      const { text, files, response } = e.detail;
+      
+      if (files && files.length > 0) {
+        if (!supportsImageUpload(getActiveAiProvider())) {
+          addMessage('ai', getImageUploadBlockedMessage(getActiveAiProvider()));
+        } else {
+          processFiles(files);
+        }
+      }
+      
+      if (text && text.trim()) {
+        if (text === lastProcessedInput) return;
+        setLastProcessedInput(text);
+        addMessage('user', text);
+        if (response) handleAIResponse(response);
+        else processInput(text);
+        setTimeout(() => setLastProcessedInput(null), 2000);
+      }
+    };
+    const handleGesture = (e) => {
+      if (e.detail?.gesture) setCalEmotion(e.detail.gesture);
+    };
+    window.addEventListener('calai-ping', handlePing);
+    window.addEventListener('calai-gesture', handleGesture);
+    return () => {
+      window.removeEventListener('calai-ping', handlePing);
+      window.removeEventListener('calai-gesture', handleGesture);
+    };
+  }, [processInput, processFiles, lastProcessedInput, isOpen, handleAIResponse, addMessage]);
+
+  useEffect(() => { scrollToBottom(); }, [messages, pendingEvent, clarificationState, imageDrafts]);
+
+  useEffect(() => {
+    const handleVoiceResult = (e) => {
+      if (e.detail.isFinal) {
+        const transcript = e.detail.transcript;
+        if (listenMode) {
+          addMessage('user', transcript);
+          processInput(transcript);
+        } else {
+          setInputValue(transcript);
+        }
+      }
+    };
+    const handleSpeechStart = (e) => { 
+      setIsSpeaking(true); 
+      setFullSpeechText(e.detail?.text || ''); 
+      setCurrentSpeechIndex(0);
+      // Pause listening while speaking to avoid feedback
+      if (listenMode) voiceAIService.stopListening();
+    };
+    
+    const handleSpeechEnd = () => { 
+      setIsSpeaking(false); 
+      setTimeout(() => setFullSpeechText(''), 1000);
+      // Resume listening if in listenMode for hands-free loop
+      if (listenMode) {
+        setTimeout(() => voiceAIService.startListening(), 300);
+      }
+    };
+    
+    const handleWord = (e) => { if (e.detail?.charIndex !== undefined) setCurrentSpeechIndex(e.detail.charIndex + e.detail.charLength); };
+
+    window.addEventListener('calai-voice-result', handleVoiceResult);
+    window.addEventListener('calai-speech-start', handleSpeechStart);
+    window.addEventListener('calai-speech-end', handleSpeechEnd);
+    window.addEventListener('calai-speech-word', handleWord);
+    return () => {
+      window.removeEventListener('calai-voice-result', handleVoiceResult);
+      window.removeEventListener('calai-speech-start', handleSpeechStart);
+      window.removeEventListener('calai-speech-end', handleSpeechEnd);
+      window.removeEventListener('calai-speech-word', handleWord);
+    };
+  }, [addMessage, listenMode, processInput]);
+
+  // Handle Automatic Speaking of AI Responses
+  useEffect(() => {
+    const lastMessage = messages[messages.length - 1];
+    if (lastMessage && lastMessage.type === 'ai' && speakResponse) {
+      voiceAIService.speak(lastMessage.content);
+    }
+  }, [messages, speakResponse]);
+
+  const inputRef = useRef(null);
+  useEffect(() => {
+    const handleFocus = (e) => {
+      const key = e.detail?.key;
+      inputRef.current?.focus();
+      if (key && key.length === 1) setInputValue(prev => key + prev);
+    };
+    window.addEventListener('calai-focus', handleFocus);
+    return () => window.removeEventListener('calai-focus', handleFocus);
+  }, []);
+
+  const handleResize = useCallback((e) => {
+    e.preventDefault();
+    if (!chatSidebarRef.current) return;
+    const startWidth = chatSidebarRef.current.offsetWidth;
+    const startHeight = chatSidebarRef.current.offsetHeight;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    
+    let finalWidth = startWidth;
+    let finalHeight = startHeight;
+
+    const onMouseMove = (me) => {
+      finalWidth = Math.max(320, Math.min(800, startWidth + (me.clientX - startX)));
+      finalHeight = Math.max(400, Math.min(900, startHeight + (me.clientY - startY)));
+      if (chatSidebarRef.current) {
+        chatSidebarRef.current.style.width = `${finalWidth}px`;
+        chatSidebarRef.current.style.height = `${finalHeight}px`;
+      }
+    };
+    
+    const onMouseUp = () => {
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+      saveConfig({ width: finalWidth, height: finalHeight });
+    };
+    
+    document.addEventListener('mousemove', onMouseMove);
+    document.addEventListener('mouseup', onMouseUp);
+  }, [saveConfig]);
+
+  if (!isOpen) return null;
+
+  return (
+    <AnimatePresence>
+      <motion.div
+        initial={{ opacity: 0, scale: 0.97 }}
+        animate={{ opacity: 1, scale: 1 }}
+        exit={{ opacity: 0, scale: 0.97 }}
+        transition={{ duration: 0.25, ease: 'easeOut' }}
+        className="ai-chat-overlay"
+        onClick={onClose}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        <motion.div
+          ref={chatSidebarRef}
+          drag={!isMobile}
+          dragListener={false}
+          dragControls={dragControls}
+          dragMomentum={false}
+          onDragEnd={(e, info) => {
+            if (isMobile) return;
+            const newX = chatConfig.x + info.offset.x;
+            const newY = chatConfig.y + info.offset.y;
+            saveConfig({ x: newX, y: newY });
+          }}
+          initial={{ opacity: 0, scale: 0.95, y: 20 }}
+          animate={{ opacity: 1, scale: 1, y: 0, x: chatConfig.x, width: chatConfig.width, height: chatConfig.height }}
+          transition={{ duration: 0.3, ease: [0.25, 0.46, 0.45, 0.94] }}
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => {
+            if (isMobile) return;
+            const isHeaderGrab = e.target.closest('.chat-header') && !e.target.closest('button, a, input');
+            const isOuterBorder = e.target === chatSidebarRef.current;
+            if (isHeaderGrab || isOuterBorder) {
+              dragControls.start(e);
+            }
+          }}
+          className={`ai-chat-sidebar ${isDragging ? 'drag-active' : ''}`}
+          style={{ 
+            position: 'absolute', 
+            right: isMobile ? 0 : '1.5rem', 
+            top: isMobile ? 0 : '1.5rem',
+            bottom: isMobile ? 0 : 'auto',
+            zIndex: 1001
+          }}
+        >
+          {!isMobile && <div className="resize-handle" onMouseDown={handleResize} />}
+          
+          <div className="chat-header">
+            <div className="chat-title">
+              <div className="chat-title-cal-avatar">
+                <CalCharacter
+                  emotion={isLoading || isImageProcessing ? 'processing' : calEmotion}
+                  isTalking={isSpeaking}
+                  size="mini"
+                  isFocus={false}
+                />
+              </div>
+              <h3 style={{ margin: 0 }}>Cal</h3>
+              <span className={`status-dot ${isConnected ? 'online' : 'offline'}`} />
+            </div>
+            
+            <div style={{ display: 'flex', gap: '6px', marginLeft: 'auto', alignItems: 'center' }}>
+              <button 
+                onClick={() => { setMessages([{ id: 1, type: 'ai', content: "Fresh start. What can I help with?" }]); setChatHistory([]); }} 
+                className="header-action-btn"
+                title="Clear Chat"
+              ><RotateCcw size={14} /></button>
+              <button onClick={() => setSpeakResponse(!speakResponse)} className={`header-action-btn ${speakResponse ? 'active' : ''}`} title="Toggle Voice Output"><Volume2 size={14} /></button>
+              <button
+                onClick={() => {
+                  const newMode = !listenMode;
+                  setListenMode(newMode);
+                  if (newMode) voiceAIService.startListening();
+                  else voiceAIService.stopListening();
+                }}
+                className={`header-action-btn ${listenMode ? 'active' : ''}`}
+                title="Toggle Listen Mode"
+              >
+                {listenMode ? <Mic size={14} /> : <MicOff size={14} />}
+              </button>
+              <button onClick={onClose} className="close-btn" title="Close"><X size={16} /></button>
+            </div>
+          </div>
+
+          {statusMessage && (
+            <div className={`chat-status ${statusMessage.type}`}>
+              <AlertTriangle size={14} /> {statusMessage.message}
+            </div>
+          )}
+
+          <div className="chat-messages">
+
+            {messages.map((message) => (
+              <motion.div key={message.id} initial={{ opacity: 0, y: 8, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ duration: 0.25, ease: 'easeOut' }} className={`message ${message.type === 'user-image' ? 'user' : message.type}`}>
+                <div className="message-content">
+                  {message.type === 'user-image' ? <img src={message.content} className="chat-uploaded-image" alt="upload" /> : <p>{message.content}</p>}
+                </div>
+              </motion.div>
+            ))}
+
+            {imageDrafts.map((draft, index) => (
+              <motion.div
+                key={index}
+                initial={{ opacity: 0, y: 10, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                transition={{ duration: 0.28, ease: 'easeOut', delay: index * 0.05 }}
+                className="event-confirmation-card glass-card"
+              >
+                <div className="event-card-accent" />
+                <div className="event-card-header" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+                  <Sparkles size={12} className="text-accent" />
+                  <span style={{ fontSize: '0.7rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', opacity: 0.6 }}>Extracted Event</span>
+                </div>
+                <h4 style={{ margin: '0 0 6px', fontSize: '0.95rem', fontWeight: 700 }}>{draft.title}</h4>
+                <div style={{ fontSize: '0.82rem', opacity: 0.7, display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <Clock size={11} />{new Date(draft.start).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+                </div>
+                <div className="event-card-actions" style={{ marginTop: '10px', gap: '8px', display: 'flex' }}>
+                  <button onClick={() => handleConfirmImageEvent(index)} className="btn-primary w-full" style={{ flex: 1 }}><Check size={14} /> Add</button>
+                   <button onClick={() => handleEditImageEvent(index)} className="btn-icon"><SquarePen size={14} /></button>
+                  <button onClick={() => handleDiscardImageEvent(index)} className="btn-icon danger"><Trash2 size={14} /></button>
+                </div>
+              </motion.div>
+            ))}
+
+            {(isLoading || isImageProcessing) && (
+              <div className="loading-dots">
+                <span>.</span><span>.</span><span>.</span>
+              </div>
+            )}
+
+            <AnimatePresence>
+              {fullSpeechText && (
+                <motion.div initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="integrated-subtitles">
+                  <span className="spoken-text">{fullSpeechText.substring(0, currentSpeechIndex)}</span>
+                  <span className="unspoken-text">{fullSpeechText.substring(currentSpeechIndex)}</span>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <div ref={messagesEndRef} />
+          </div>
+
+          {pendingEvent && (
+            <motion.div
+              initial={{ opacity: 0, y: 12, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.97 }}
+              transition={{ duration: 0.3, ease: [0.25, 0.46, 0.45, 0.94] }}
+              className="event-confirmation-panel"
+            >
+              <div className="event-confirmation-card">
+                <div className="event-card-accent" />
+                <div className="event-card-header">
+                  <Calendar size={14} className="text-accent" />
+                  <span>Review event</span>
+                </div>
+                <h4 className="event-card-title">{pendingEvent.title || 'New Event'}</h4>
+                <div className="event-details-block">
+                  <div className="event-detail-row">
+                    <Clock size={13} />
+                    <span>{formatEventWhen(pendingEvent.start, pendingEvent.end)}</span>
+                  </div>
+                  {pendingEvent.location && (
+                    <div className="event-detail-row">
+                      <ExternalLink size={13} />
+                      <span>{pendingEvent.location}</span>
+                    </div>
+                  )}
+                  {pendingEvent.description && (
+                    <p className="event-card-description">{pendingEvent.description}</p>
+                  )}
+                </div>
+                <p className="event-card-hint">Say &quot;yes&quot; to add, &quot;edit&quot; to change, or &quot;cancel&quot; to discard.</p>
+                <div className="event-card-actions event-card-actions-labeled">
+                  <button type="button" onClick={handleDiscardEvent} className="event-action-btn event-action-cancel">
+                    <Trash2 size={14} /> Cancel
+                  </button>
+                  <button type="button" onClick={handleEditDraft} className="event-action-btn event-action-edit">
+                    <SquarePen size={14} /> Edit
+                  </button>
+                  <button type="button" onClick={handleConfirmEvent} className="event-action-btn event-action-accept">
+                    <Check size={14} /> Add to Calendar
+                  </button>
+                </div>
+                {pendingEvent.graphData && (
+                  <div className="event-proof-section">
+                    <button type="button" onClick={() => setShowProof(!showProof)} className="proof-toggle-btn w-full">
+                      <Sparkles size={12} style={{ marginRight: 6 }} />
+                      {showProof ? 'Hide' : 'View'} Reasoning
+                    </button>
+                    {showProof && <SentenceGraph data={pendingEvent.graphData} />}
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          )}
+
+          <form onSubmit={handleSubmit} className="chat-input-wrapper">
+            <input ref={imageInputRef} type="file" multiple accept="image/*" onChange={handleFileUpload} style={{ display: 'none' }} />
+            <button
+              type="button"
+              onClick={() => {
+                if (!imageUploadSupported) {
+                  addMessage('ai', getImageUploadBlockedMessage(aiProvider));
+                  return;
+                }
+                imageInputRef.current?.click();
+              }}
+              className={`chat-upload-btn${imageUploadSupported ? '' : ' disabled'}`}
+              disabled={isImageProcessing}
+              title={imageUploadSupported ? 'Upload image' : getImageUploadBlockedMessage(aiProvider)}
+              aria-label={imageUploadSupported ? 'Upload image' : getImageUploadBlockedMessage(aiProvider)}
+            >
+              <ImagePlus size={16} />
+            </button>
+            <textarea
+              ref={inputRef}
+              value={inputValue}
+              onChange={(e) => setInputValue(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSubmit(); } }}
+              placeholder="Chat with Cal..."
+              className="chat-input-field"
+              rows={1}
+            />
+            <button type="submit" disabled={!inputValue.trim() || isLoading} className="chat-send-btn"><Send size={16} /></button>
+            {!imageUploadSupported && (
+              <span className="chat-upload-hint" title={getImageUploadBlockedMessage(aiProvider)}>
+                Images unavailable for this engine
+              </span>
+            )}
+            {isDragging && imageUploadSupported && <div className="drag-overlay"><div className="drag-content"><ImagePlus size={32} /><h3>Drop to Analyze</h3></div></div>}
+          </form>
+        </motion.div>
+      </motion.div>
+    </AnimatePresence>
+  );
+};
+
+export default AIChat;

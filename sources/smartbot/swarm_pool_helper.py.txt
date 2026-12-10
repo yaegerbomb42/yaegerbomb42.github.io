@@ -1,0 +1,50 @@
+async def generate_swarmconnect_all_keys_pool(
+    prompt: str,
+    system_prompt: str = "",
+    timeout: float = 3.5,
+) -> str:
+    """
+    Query SwarmConnect all-keys-pool via LiteLLM for Smart Bot voice requests.
+    Fastest available inference across Cerebras (~2,000 tps) and Groq (~300 tps).
+    """
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+
+    payload = {
+        "model": "all-keys-pool",
+        "messages": messages,
+        "max_tokens": 300,
+        "temperature": 0.7,
+    }
+
+    url = "https://swarmconnect.site/api/v1/chat/completions"
+    headers = {
+        "Authorization": "Bearer yaeger",
+        "Content-Type": "application/json",
+    }
+
+    try:
+        resp = await _get_client().post(url, json=payload, headers=headers, timeout=timeout)
+        if resp.status_code == 200:
+            body = resp.json()
+            choices = body.get("choices", [])
+            if choices:
+                msg = choices[0].get("message", {})
+                text = msg.get("content", "")
+                if not text:
+                    text = msg.get("reasoning", "")
+                text = re.sub(r"\*+", "", text).strip()
+                if text:
+                    print(f"[SwarmConnect:all-keys-pool] ✓ Generated {len(text)} chars.")
+                    return text
+            print(f"[SwarmConnect:all-keys-pool] Empty response body: {body}")
+        else:
+            print(f"[SwarmConnect:all-keys-pool] API error {resp.status_code}: {resp.text[:300]}")
+    except httpx.TimeoutException:
+        print("[SwarmConnect:all-keys-pool] Request timed out.")
+    except Exception as e:
+        print(f"[SwarmConnect:all-keys-pool] Unexpected error: {e}")
+
+    return ""

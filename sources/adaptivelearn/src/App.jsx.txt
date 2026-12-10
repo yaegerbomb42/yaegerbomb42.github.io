@@ -1,0 +1,42 @@
+import React from "react";
+import Routes from "./Routes";
+import { UserProvider } from "./contexts/UserContext";
+import { ProgressProvider } from "./contexts/ProgressContext";
+import { DataProvider } from "./contexts/DataContext";
+import { ThemeProvider } from "./contexts/ThemeContext";
+import { AIProvider } from "./contexts/AIContext";
+import { PreferencesProvider } from "./contexts/PreferencesContext";
+import { NotificationsProvider } from "./contexts/NotificationsContext";
+import { FlashcardProvider } from "./contexts/FlashcardContext";
+import { GoalsProvider } from "./contexts/GoalsContext";
+import { I18nProvider } from "./i18n/I18nContext";
+import RealtimeSync from "./components/RealtimeSync";
+
+function App() {
+  return (
+    <ThemeProvider>
+      <I18nProvider>
+      <UserProvider>
+        <PreferencesProvider>
+          <NotificationsProvider>
+            <AIProvider>
+              <DataProvider>
+                <ProgressProvider>
+                  <FlashcardProvider>
+                    <GoalsProvider>
+                      <RealtimeSync />
+                      <Routes />
+                    </GoalsProvider>
+                  </FlashcardProvider>
+                </ProgressProvider>
+              </DataProvider>
+            </AIProvider>
+          </NotificationsProvider>
+        </PreferencesProvider>
+      </UserProvider>
+      </I18nProvider>
+    </ThemeProvider>
+  );
+}
+
+export default App;

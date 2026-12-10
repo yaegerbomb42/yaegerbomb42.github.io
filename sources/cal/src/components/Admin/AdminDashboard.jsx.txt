@@ -1,0 +1,223 @@
+import React, { useState, useEffect } from 'react';
+// eslint-disable-next-line no-unused-vars -- motion.* used in JSX, ESLint false positive
+import { motion, AnimatePresence } from 'framer-motion';
+import { firebaseService } from '../../services/firebaseService';
+import { collection, getDocs, query, where, Timestamp, onSnapshot, doc } from 'firebase/firestore';
+import { logger } from '../../utils/logger';
+
+const AdminDashboard = () => {
+  const [password, setPassword] = useState('');
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [stats, setStats] = useState({
+    totalUsers: 0,
+    pageViews: 0,
+    activeUsers: 0,
+  });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const handleLogin = (e) => {
+    e.preventDefault();
+    if (password === 'Zawe1234!') {
+      setIsAuthenticated(true);
+      setError('');
+    } else {
+      setError('Invalid Access Key');
+      setPassword('');
+    }
+  };
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    setLoading(true);
+    
+    // 1. Total Users
+    const fetchTotalUsers = async () => {
+      try {
+        const usersSnap = await getDocs(collection(firebaseService.db, 'users'));
+        setStats(prev => ({ ...prev, totalUsers: usersSnap.size }));
+      } catch (err) {
+        logger.error('Admin: Failed to fetch total users', err);
+      }
+    };
+
+    // 2. Global Page Views (Real-time listener)
+    const unsubViews = onSnapshot(doc(firebaseService.db, 'telemetry', 'global'), (docSnap) => {
+      if (docSnap.exists()) {
+        setStats(prev => ({ ...prev, pageViews: docSnap.data().page_views || 0 }));
+      }
+    });
+
+    // 3. Active Users (Heartbeat count - last 2 mins)
+    const fetchActiveUsers = () => {
+      const twoMinsAgo = new Date(Date.now() - 2 * 60 * 1000);
+      const q = query(
+        collection(firebaseService.db, 'presence'),
+        where('last_seen', '>=', Timestamp.fromDate(twoMinsAgo))
+      );
+
+      return onSnapshot(q, (snap) => {
+        setStats(prev => ({ ...prev, activeUsers: snap.size }));
+        setLoading(false);
+      });
+    };
+
+    fetchTotalUsers();
+    const unsubActive = fetchActiveUsers();
+
+    return () => {
+      unsubViews();
+      unsubActive();
+    };
+  }, [isAuthenticated]);
+
+  if (!isAuthenticated) {
+    return (
+      <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-[#F0F4F8]/80 backdrop-blur-xl">
+        <motion.div 
+          initial={{ opacity: 0, scale: 0.9 }}
+          animate={{ opacity: 1, scale: 1 }}
+          className="w-full max-w-md p-8 bg-white rounded-3xl shadow-2xl border border-white/20"
+        >
+          <div className="text-center mb-8">
+            <h1 className="text-3xl font-bold text-[#1D1D1F] mb-2">Admin Terminal</h1>
+            <p className="text-[#86868B]">Enter authorization key to proceed</p>
+          </div>
+          
+          <form onSubmit={handleLogin} className="space-y-6">
+            <div className="relative">
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoFocus
+                className="w-full px-6 py-4 bg-[#F5F5F7] rounded-2xl border-none focus:ring-2 focus:ring-[#FF3B30] transition-all text-lg"
+                placeholder="Access Key"
+              />
+              <AnimatePresence>
+                {error && (
+                  <motion.p 
+                    initial={{ opacity: 0, y: -10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    className="absolute -top-6 left-0 text-xs font-medium text-[#FF3B30]"
+                  >
+                    {error}
+                  </motion.p>
+                )}
+              </AnimatePresence>
+            </div>
+            
+            <button
+              type="submit"
+              className="w-full py-4 bg-[#1D1D1F] text-white rounded-2xl font-semibold hover:bg-black transition-all active:scale-95 shadow-lg"
+            >
+              Authorize
+            </button>
+          </form>
+        </motion.div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F5F5F7] p-8">
+      <div className="max-w-6xl mx-auto">
+        <header className="flex items-center justify-between mb-12">
+          <div>
+            <h1 className="text-4xl font-bold text-[#1D1D1F] tracking-tight">System Metrics</h1>
+            <p className="text-[#86868B] mt-2 font-medium">Real-time telemetry for CalAI</p>
+          </div>
+          <button 
+            onClick={() => setIsAuthenticated(false)}
+            className="px-6 py-2 bg-white rounded-xl text-sm font-semibold text-[#86868B] hover:text-[#1D1D1F] shadow-sm transition-all border border-gray-100"
+          >
+            Logout
+          </button>
+        </header>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+          <StatCard 
+            title="Total Users" 
+            value={stats.totalUsers} 
+            icon="👥"
+            color="bg-blue-50 text-blue-600"
+            loading={loading}
+          />
+          <StatCard 
+            title="Page Views" 
+            value={stats.pageViews} 
+            icon="👁️"
+            color="bg-purple-50 text-purple-600"
+            loading={loading}
+          />
+          <StatCard 
+            title="Active Now" 
+            value={stats.activeUsers} 
+            icon="⚡"
+            color="bg-green-50 text-green-600"
+            isPulse
+            loading={loading}
+          />
+        </div>
+
+        <div className="mt-12 grid grid-cols-1 lg:grid-cols-2 gap-8">
+          <div className="bg-white p-8 rounded-3xl shadow-sm border border-gray-100">
+            <h3 className="text-xl font-bold mb-6">Traffic Distribution</h3>
+            <div className="h-64 flex items-center justify-center text-gray-300 font-medium">
+              Real-time graph coming soon
+            </div>
+          </div>
+          <div className="bg-white p-8 rounded-3xl shadow-sm border border-gray-100">
+            <h3 className="text-xl font-bold mb-6">System Status</h3>
+            <div className="space-y-4">
+              <StatusItem label="Database" status="Healthy" />
+              <StatusItem label="Notification Engine" status="Healthy" />
+              <StatusItem label="AI Services" status="Active" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const StatCard = ({ title, value, icon, color, isPulse, loading }) => (
+  <motion.div 
+    whileHover={{ y: -5 }}
+    className="bg-white p-8 rounded-[2rem] shadow-sm border border-gray-100 relative overflow-hidden"
+  >
+    <div className={`w-12 h-12 ${color} rounded-2xl flex items-center justify-center text-2xl mb-6`}>
+      {icon}
+    </div>
+    <div className="space-y-1">
+      <p className="text-[#86868B] font-medium text-sm uppercase tracking-wider">{title}</p>
+      <div className="flex items-center gap-3">
+        {loading ? (
+          <div className="h-10 w-24 bg-gray-100 animate-pulse rounded-lg" />
+        ) : (
+          <h2 className="text-4xl font-bold text-[#1D1D1F]">{value.toLocaleString()}</h2>
+        )}
+        {isPulse && !loading && (
+          <span className="flex h-3 w-3 relative">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
+            <span className="relative inline-flex rounded-full h-3 w-3 bg-green-500"></span>
+          </span>
+        )}
+      </div>
+    </div>
+  </motion.div>
+);
+
+const StatusItem = ({ label, status }) => (
+  <div className="flex items-center justify-between p-4 bg-[#F5F5F7] rounded-2xl">
+    <span className="font-medium text-[#1D1D1F]">{label}</span>
+    <div className="flex items-center gap-2">
+      <div className="w-2 h-2 rounded-full bg-green-500" />
+      <span className="text-sm font-bold text-green-600 uppercase tracking-tighter">{status}</span>
+    </div>
+  </div>
+);
+
+export default AdminDashboard;

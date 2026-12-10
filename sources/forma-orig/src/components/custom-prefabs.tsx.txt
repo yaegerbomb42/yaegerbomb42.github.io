@@ -1,0 +1,45 @@
+'use client';
+
+import { useState } from 'react';
+import { Box, Check, Layers3, LoaderCircle, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { PrefabThumbnail } from './prefab-thumbnail';
+import type { AssetPreset, Vec3, WorldObject } from '@/lib/world';
+
+export function CustomAssetCard({ preset, selected, onPlace, onRemove }: { preset: AssetPreset; selected: boolean; onPlace: () => void; onRemove: () => void }) {
+  const first = preset.objects[0];
+  return <div className={`asset-card ${selected ? 'selected' : ''}`} draggable onDragStart={e => { e.dataTransfer.setData('text/forma-prefab', preset.id); e.dataTransfer.effectAllowed = 'copy'; onPlace(); }}><button className="asset-place" aria-label={`Place custom prefab ${preset.name}`} onClick={onPlace}><div className="asset-art art-custom"><PrefabThumbnail kind={first.prefab} color={first.color} /><span className="custom-part-count"><Layers3 size={9} />{preset.objects.length}</span></div><div className="asset-label"><span>{preset.name}</span><Plus size={12} /></div></button><button className="asset-favorite" aria-label={`Delete custom prefab ${preset.name}`} onClick={onRemove}><Trash2 size={12} /></button></div>;
+}
+export function PrefabCreator({ selected, objects, onSaved }: { selected?: WorldObject; objects: WorldObject[]; onSaved: (prefab: AssetPreset) => void }) {
+  const [scope, setScope] = useState<'object' | 'scene'>(selected ? 'object' : 'scene');
+  const [name, setName] = useState(selected ? `${selected.name} remix` : 'My little creation');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const source = scope === 'object' && selected ? [selected] : objects.filter(o => o.visible);
+  const save = async () => {
+    if (!name.trim() || !source.length || source.length > 500) return;
+    setSaving(true); setError('');
+    const center: Vec3 = source.length === 1 ? [...source[0].position] : [
+      (Math.min(...source.map(o => o.position[0])) + Math.max(...source.map(o => o.position[0]))) / 2,
+      Math.min(...source.map(o => o.position[1])),
+      (Math.min(...source.map(o => o.position[2])) + Math.max(...source.map(o => o.position[2]))) / 2,
+    ];
+    const normalized = source.map(o => ({ ...o, id: crypto.randomUUID(), locked: false, visible: true, position: o.position.map((n, i) => n - center[i]) as Vec3 }));
+    try {
+      const newPrefab: AssetPreset = {
+        id: crypto.randomUUID(),
+        name: name.trim(),
+        objects: normalized,
+      };
+      let list: AssetPreset[] = [];
+      try {
+        const stored = localStorage.getItem('forma-custom-prefabs');
+        if (stored) list = JSON.parse(stored);
+      } catch {}
+      list = [newPrefab, ...list];
+      localStorage.setItem('forma-custom-prefabs', JSON.stringify(list));
+      onSaved(newPrefab);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save this prefab.'); }
+    finally { setSaving(false); }
+  };
+  return <div className="prefab-creator"><div className="prefab-scope"><button className={scope === 'object' ? 'selected' : ''} disabled={!selected} aria-pressed={scope === 'object'} onClick={() => setScope('object')}><Box size={21} /><strong>This object</strong><span>Keep your custom details</span>{scope === 'object' && <Check size={12} />}</button><button className={scope === 'scene' ? 'selected' : ''} aria-pressed={scope === 'scene'} onClick={() => setScope('scene')}><Layers3 size={21} /><strong>Whole arrangement</strong><span>{objects.filter(o => o.visible).length} objects, one building block</span>{scope === 'scene' && <Check size={12} />}</button></div><label className="prefab-name-label" htmlFor="prefab-name">Give your creation a name</label><input className="prefab-name-input" id="prefab-name" value={name} maxLength={80} onChange={e => setName(e.target.value)} placeholder="Something only you could make…" /><div className="prefab-save-note"><Sparkles size={16} /><p>Colors, proportions, rotations, and variations stay just as you made them. Place your prefab in any world, as many times as you like.</p></div>{(!source.length || source.length > 500) && <p className="form-error">Choose between 1 and 500 visible objects to create a prefab.</p>}{error && <p className="form-error" role="alert">{error}</p>}<button className="button primary modal-full-button" disabled={saving || !name.trim() || !source.length || source.length > 500} onClick={() => void save()}>{saving ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />}{saving ? 'Saving your idea…' : 'Add to My prefabs'}</button></div>;
+}

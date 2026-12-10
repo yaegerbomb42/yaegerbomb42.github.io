@@ -1,0 +1,86 @@
+import dotenv from 'dotenv';
+dotenv.config();
+
+import { DatabaseManager } from './database';
+import { AzureDeepSeekClient } from './azure';
+import { GenerateRequest } from './types';
+
+async function seedInitialData() {
+  const dbManager = new DatabaseManager();
+  const azureClient = new AzureDeepSeekClient();
+  const db = dbManager.getDb();
+
+  console.log('🌱 Seeding WhatIsBest with initial comparisons...');
+
+  // Check if we already have data
+  const existingCount = db.prepare('SELECT COUNT(*) as count FROM comparisons').get() as { count: number };
+  if (existingCount.count > 0) {
+    console.log(`📊 Database already has ${existingCount.count} comparisons. Skipping seed.`);
+    console.log('   Use "pnpm dev" and POST /api/generate to add more.');
+    return;
+  }
+
+  // Initial categories to seed
+  const categories = [
+    'Food',
+    'Movies', 
+    'Sports',
+    'Tech',
+    'Travel',
+    'Music',
+    'Animals',
+    'Games',
+    'Drinks',
+    'Nature',
+  ];
+
+  let totalGenerated = 0;
+  const dailyLimit = parseInt(process.env.DAILY_AI_REQUEST_LIMIT || '300');
+  const maxToGenerate = dailyLimit - 10; // Leave buffer for manual requests
+
+  for (const category of categories) {
+    if (!dbManager.isUnderLimit()) {
+      console.log('⚠️ Daily limit reached, stopping seed.');
+      break;
+    }
+
+    const request: GenerateRequest = {
+      classification: category,
+      count: 5,
+    };
+
+    try {
+      console.log(`🤖 Generating comparisons for "${category}"...`);
+      const comparisons = await azureClient.generateComparisons(request);
+      
+      const insertStmt = db.prepare(`
+        INSERT OR IGNORE INTO comparisons (id, left_text, right_text, left_image, right_image, left_votes, right_votes, total_votes, category, created_at, updated_at, is_active)
+        VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, 1)
+      `);
+
+      const now = new Date().toISOString();
+      for (const comp of comparisons) {
+        insertStmt.run(
+          comp.id, comp.left_text, comp.right_text,
+          comp.left_image, comp.right_image,
+          comp.category, now, now
+        );
+        totalGenerated++;
+      }
+
+      dbManager.incrementUsage();
+      console.log(`✅ Generated ${comparisons.length} comparisons for "${category}"`);
+
+      // Small delay between API calls
+      await new Promise(r => setTimeout(r, 1000));
+    } catch (e: any) {
+      console.error(`❌ Failed to generate for "${category}":`, e.message);
+    }
+  }
+
+  const total = db.prepare('SELECT COUNT(*) as count FROM comparisons').get() as { count: number };
+  console.log(`\n📊 Seed complete! Total comparisons: ${total.count}`);
+  console.log(`🔢 API calls used: ${dbManager.getCurrentUsage()}`);
+}
+
+seedInitialData().catch(console.error);

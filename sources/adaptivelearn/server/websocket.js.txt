@@ -1,0 +1,81 @@
+const { WebSocketServer } = require('ws');
+const jwt = require('jsonwebtoken');
+
+const userSockets = new Map();
+
+function initWebSocket(server, jwtSecret) {
+  const wss = new WebSocketServer({ server, path: '/ws' });
+
+  wss.on('connection', (ws, req) => {
+    const url = new URL(req.url, 'http://localhost');
+    const token = url.searchParams.get('token');
+    if (!token) {
+      ws.close(4001, 'Token required');
+      return;
+    }
+
+    let userId;
+    try {
+      const decoded = jwt.verify(token, jwtSecret);
+      userId = decoded.id;
+    } catch {
+      ws.close(4002, 'Invalid token');
+      return;
+    }
+
+    if (!userSockets.has(userId)) userSockets.set(userId, new Set());
+    userSockets.get(userId).add(ws);
+
+    ws.send(JSON.stringify({ type: 'connected', userId, at: new Date().toISOString() }));
+
+    ws.on('close', () => {
+      const set = userSockets.get(userId);
+      if (set) {
+        set.delete(ws);
+        if (!set.size) userSockets.delete(userId);
+      }
+    });
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'ping') {
+          ws.send(JSON.stringify({ type: 'pong', at: new Date().toISOString() }));
+        }
+      } catch {
+        /* ignore malformed */
+      }
+    });
+  });
+
+  return wss;
+}
+
+function broadcastToUser(userId, payload) {
+  const set = userSockets.get(userId);
+  if (!set) return;
+  const data = JSON.stringify(payload);
+  for (const ws of set) {
+    if (ws.readyState === 1) ws.send(data);
+  }
+}
+
+function broadcastProgress(userId, data) {
+  broadcastToUser(userId, { type: 'progress:update', data, at: new Date().toISOString() });
+}
+
+function broadcastNotification(userId, notification) {
+  broadcastToUser(userId, { type: 'notification:new', data: notification, at: new Date().toISOString() });
+}
+
+function broadcastStats(userId, stats) {
+  broadcastToUser(userId, { type: 'stats:update', data: stats, at: new Date().toISOString() });
+}
+
+module.exports = {
+  initWebSocket,
+  broadcastToUser,
+  broadcastProgress,
+  broadcastNotification,
+  broadcastStats,
+};

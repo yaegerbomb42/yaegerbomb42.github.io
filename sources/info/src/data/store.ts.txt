@@ -1,0 +1,222 @@
+import minis from './minis.json'
+import packs from './packs.json'
+import { profile } from './profile'
+
+export type Category = 'dnd' | 'cad' | 'packs' | 'software'
+
+export const categories: { id: Category | 'all'; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'dnd', label: 'D&D Tabletop' },
+  { id: 'cad', label: 'Mechanical CAD' },
+  { id: 'packs', label: 'Prompt & Agent Packs' },
+  { id: 'software', label: 'Software Tools' },
+]
+
+export type Spec = { k: string; v: string }
+
+export type Asset = {
+  id: string
+  category: Category
+  name: string
+  subtitle: string
+  description: string
+  image?: string
+  glb?: string
+  badge?: string
+  priceCents: number | null // null = quote / free
+  priceLabel: string
+  formats: string[]
+  specs: Spec[]
+  // How the asset is acquired. 'cart' items check out together through the bundle pricing.
+  action:
+    | { kind: 'cart' }
+    | { kind: 'link'; href: string; label: string }
+    | { kind: 'quote'; label: string; email?: string }
+}
+
+type Mini = (typeof minis)[number]
+type Pack = (typeof packs)[number]
+
+// Live Stripe Payment Links, one per bundle size (1..24 minis). Mirrors /DandD.
+export const MINI_PAYMENT_LINKS: Record<number, string> = {
+  1: 'https://buy.stripe.com/14AdR18bz0h4gIZ3ydaIM10',
+  2: 'https://buy.stripe.com/5kQ3cn4Zn0h41O52u9aIM11',
+  3: 'https://buy.stripe.com/dRm6ozcrPe7U0K1gkZaIM12',
+  4: 'https://buy.stripe.com/14A9ALajH4xk3Wd2u9aIM13',
+  5: 'https://buy.stripe.com/dRm8wH1Nb5BocsJgkZaIM14',
+  6: 'https://buy.stripe.com/aFa3cnezX0h4fEVc4JaIM15',
+  7: 'https://buy.stripe.com/28EdR177ve7U0K10m1aIM16',
+  8: 'https://buy.stripe.com/aFa00bajH5Bo2S92u9aIM18',
+  9: 'https://buy.stripe.com/3cIeV54Zn9REeAR4ChaIM17',
+  10: 'https://buy.stripe.com/8x2aEP1Nb7Jw50hc4JaIM19',
+  11: 'https://buy.stripe.com/00w8wHbnLfbYakB0m1aIM1a',
+  12: 'https://buy.stripe.com/7sY5kvfE16Fs78pecRaIM1b',
+  13: 'https://buy.stripe.com/28E14f63r2pcboFd8NaIM1c',
+  14: 'https://buy.stripe.com/eVq7sDdvT6Fs2S9ecRaIM1f',
+  15: 'https://buy.stripe.com/7sY28jfE15Bo50hecRaIM1d',
+  16: 'https://buy.stripe.com/8x2fZ99fD3tg8ct1q5aIM1e',
+  17: 'https://buy.stripe.com/6oUaEPezXgg2gIZ7OtaIM1g',
+  18: 'https://buy.stripe.com/3cI7sD0J77Jw2S9ecRaIM1h',
+  19: 'https://buy.stripe.com/9B63cn8bz3tggIZd8NaIM1i',
+  20: 'https://buy.stripe.com/28E00b1Nb4xkgIZb0FaIM1j',
+  21: 'https://buy.stripe.com/6oU3cnfE15Bo50h3ydaIM1k',
+  22: 'https://buy.stripe.com/6oU28jajHd3Q9gx7OtaIM1l',
+  23: 'https://buy.stripe.com/aFaeV50J7aVIgIZ9WBaIM1m',
+  24: 'https://buy.stripe.com/aFa00bbnL6FsdwN6KpaIM1n',
+}
+
+// Bundle price in cents by count, matching the Stripe links above.
+const BUNDLE_CENTS = [0, 100, 190, 270, 340, 400, 450, 500, 550, 600, 650, 700, 750, 800]
+export function bundlePriceCents(count: number): number {
+  if (count <= 0) return 0
+  if (count < BUNDLE_CENTS.length) return BUNDLE_CENTS[count]
+  return Math.round(count * 60) // floor of $0.60/ea for large bundles
+}
+
+const miniAssets: Asset[] = (minis as Mini[]).map((m) => ({
+  id: m.id,
+  category: 'dnd',
+  name: m.name,
+  subtitle: m.role,
+  description: m.desc,
+  image: m.img,
+  glb: m.glb,
+  badge: m.badge ?? m.tag,
+  priceCents: 100,
+  priceLabel: '$1.00',
+  formats: ['.stl', '.glb'],
+  specs: [
+    { k: 'Scale', v: m.scale },
+    { k: 'Triangles', v: m.triangles },
+    { k: 'Vertices', v: m.vertices },
+    { k: 'Geometry', v: 'Watertight, print-ready' },
+    { k: 'Infill', v: '15% gyroid (FDM) · hollow 2mm (resin)' },
+    { k: 'Print time', v: '≈ 1.5–3h @ 0.05mm resin' },
+  ],
+  action: { kind: 'cart' },
+}))
+
+const packAssets: Asset[] = (packs as Pack[]).map((p) => ({
+  id: p.id,
+  category: 'packs',
+  name: p.title,
+  subtitle: p.size,
+  description: p.description,
+  image: p.imageUrl,
+  badge: p.badge,
+  priceCents: p.priceCents,
+  priceLabel: p.price,
+  formats: ['.jsonl', p.format.includes('LoRA') ? 'LoRA' : '.tar.gz'],
+  specs: [
+    { k: 'Format', v: p.format },
+    { k: 'Size', v: p.size },
+    ...p.specs.slice(0, 3).map((s, i) => ({ k: `Spec ${i + 1}`, v: s })),
+  ],
+  action: { kind: 'link', href: p.buyUrl, label: 'Buy via Stripe' },
+}))
+
+const mail = (subject: string, to = profile.email) =>
+  `mailto:${to}?subject=${encodeURIComponent(subject)}`
+
+const cadAssets: Asset[] = [
+  {
+    id: 'cad-commission',
+    category: 'cad',
+    name: 'Custom Mechanical CAD Commission',
+    subtitle: 'Designed to tolerance, test-printed',
+    description:
+      'Brackets, enclosures, jigs, replacement parts, and functional mechanisms. You get parametric source, print-tested STLs, and a tuned slicer profile.',
+    image: '/DandD/assets/previews/medieval_arch.png',
+    badge: 'Commission',
+    priceCents: null,
+    priceLabel: 'Quote',
+    formats: ['.step', '.stl', '.3mf'],
+    specs: [
+      { k: 'Tolerance', v: '±0.15mm FDM · ±0.05mm resin' },
+      { k: 'Turnaround', v: '3–10 days typical' },
+      { k: 'Deliverables', v: 'STEP + STL + slicer profile' },
+      { k: 'Track record', v: '3,946+ downloads published' },
+    ],
+    action: { kind: 'quote', label: 'Request a quote' },
+  },
+  {
+    id: 'cad-dice-tower',
+    category: 'cad',
+    name: 'Modular Dice Tower',
+    subtitle: 'Print-in-place baffles, no supports',
+    description:
+      'Tabletop dice tower engineered for supportless FDM printing with snap-fit modular tiers. Available as a commission variant sized to your table.',
+    image: '/DandD/assets/previews/dice_tower.png',
+    badge: 'Mechanical',
+    priceCents: null,
+    priceLabel: 'Quote',
+    formats: ['.step', '.stl'],
+    specs: [
+      { k: 'Dimensions', v: '≈ 80 × 80 × 190 mm' },
+      { k: 'Supports', v: 'None required' },
+      { k: 'Infill', v: '15% gyroid' },
+      { k: 'Print time', v: '≈ 9h @ 0.2mm' },
+    ],
+    action: { kind: 'quote', label: 'Request this build' },
+  },
+  {
+    id: 'cad-slicer',
+    category: 'cad',
+    name: 'Slicer Profile Optimization',
+    subtitle: 'Strength · speed · surface finish',
+    description:
+      'Send your part and printer; get back a tuned profile with documented trade-offs between print time, layer adhesion, and finish.',
+    badge: 'Service',
+    priceCents: null,
+    priceLabel: 'Quote',
+    formats: ['.3mf', '.ini', '.json'],
+    specs: [
+      { k: 'Slicers', v: 'PrusaSlicer · Orca · Cura · Chitubox' },
+      { k: 'Output', v: 'Profile + test report' },
+    ],
+    action: { kind: 'quote', label: 'Request tuning' },
+  },
+]
+
+const softwareAssets: Asset[] = [
+  {
+    id: 'sw-swarmagents',
+    category: 'software',
+    name: 'SwarmAgents',
+    subtitle: 'Multi-agent cognitive engine',
+    description: 'Run energy-balanced agent swarms with live inspection of every agent’s loop.',
+    badge: 'Live',
+    priceCents: null,
+    priceLabel: 'Platform',
+    formats: ['Web', 'API'],
+    specs: [
+      { k: 'Stack', v: 'FastAPI · ChromaDB · WebSockets' },
+      { k: 'Gateway', v: 'Multi-provider failover' },
+    ],
+    action: { kind: 'link', href: 'https://swarmagents.codes', label: 'Open platform' },
+  },
+  {
+    id: 'sw-custom',
+    category: 'software',
+    name: 'Custom AI System Build',
+    subtitle: 'RAG · agents · LLM gateways',
+    description:
+      'Scoped engagements to design and ship a production AI backend: retrieval, agent loops, provider failover, deployed and monitored.',
+    badge: 'Engagement',
+    priceCents: null,
+    priceLabel: 'Quote',
+    formats: ['Docker', 'FastAPI', 'React'],
+    specs: [
+      { k: 'Delivery', v: 'Containerized, documented' },
+      { k: 'Hosting', v: 'Your cloud or self-hosted VPS' },
+    ],
+    action: { kind: 'quote', label: 'Start a conversation', email: 'james@swarmagents.codes' },
+  },
+]
+
+export const assets: Asset[] = [...miniAssets, ...cadAssets, ...packAssets, ...softwareAssets]
+
+export const quoteHref = (a: Asset) =>
+  mail(`Asset Vault: ${a.name}`, a.action.kind === 'quote' ? a.action.email : undefined)
+
+export const formatCents = (c: number) => `$${(c / 100).toFixed(2)}`

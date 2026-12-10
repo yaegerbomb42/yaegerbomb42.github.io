@@ -1,0 +1,36 @@
+import { useState } from 'react';
+import { Button } from '@director/ui';
+
+/**
+ * Long text shown truncated with a "Show more" toggle. The toggle is a
+ * real button with aria-expanded — the full text is never hidden from
+ * assistive tech behind a hover-only tooltip.
+ */
+export function ExpandableText({
+  text,
+  limit = 160,
+  label,
+}: {
+  text: string;
+  limit?: number;
+  label: string;
+}): React.ReactNode {
+  const [expanded, setExpanded] = useState(false);
+  if (text.length <= limit) {
+    return <span>{text}</span>;
+  }
+  return (
+    <span>
+      {expanded ? text : `${text.slice(0, limit)}…`}{' '}
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-expanded={expanded}
+        aria-label={`${expanded ? 'Show less of' : 'Show more of'} ${label}`}
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        {expanded ? 'Show less' : 'Show more'}
+      </Button>
+    </span>
+  );
+}

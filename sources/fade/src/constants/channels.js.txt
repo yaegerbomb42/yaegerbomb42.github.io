@@ -1,0 +1,19 @@
+export const CHANNELS = [
+  { id: 'vibes', name: 'Just Vibes' },
+  { id: 'gaming', name: 'Gaming' },
+  { id: 'movies', name: 'Movies' },
+  { id: 'sports', name: 'Sports' },
+  { id: 'family-friendly', name: 'Family Friendly' },
+  { id: 'random-chat', name: 'Random Chat' },
+  { id: 'just-chatting', name: 'Just Chatting' },
+  { id: 'music', name: 'Music' },
+  { id: 'late-night', name: 'Late Night' },
+  { id: 'deep-thoughts', name: 'Deep Thoughts' },
+  { id: 'creative-zone', name: 'Creative Zone' },
+  { id: 'study-break', name: 'Study Break' }
+];
+
+export const CHANNEL_MAP = CHANNELS.reduce((acc, channel) => {
+  acc[channel.id] = channel;
+  return acc;
+}, {});

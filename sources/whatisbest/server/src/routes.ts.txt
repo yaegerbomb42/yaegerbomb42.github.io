@@ -1,0 +1,488 @@
+import { Request, Response, Router } from 'express';
+import { DatabaseManager } from './database';
+import { AzureDeepSeekClient } from './azure';
+import { buildLocalComparisons } from './localGen';
+import { Comparison, VoteRequest, GenerateRequest } from './types';
+import { v4 as uuidv4 } from 'uuid';
+
+export function createRoutes(dbManager: DatabaseManager, azureClient: AzureDeepSeekClient): Router {
+  const router = Router();
+  const db = dbManager.getDb();
+
+  router.get(['/health', '/api/health'], (_req: Request, res: Response) => {
+    res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  });
+
+  router.get(['/api/comparison/random', '/comparison/random'], (_req: Request, res: Response) => {
+    try {
+      let row = db.prepare(`
+        SELECT * FROM comparisons 
+        WHERE is_active = 1 
+        ORDER BY RANDOM() 
+        LIMIT 1
+      `).get() as Comparison | undefined;
+
+      if (!row) {
+        dbManager.seedIfEmpty(true);
+        row = db.prepare(`
+          SELECT * FROM comparisons 
+          WHERE is_active = 1 
+          ORDER BY RANDOM() 
+          LIMIT 1
+        `).get() as Comparison | undefined;
+      }
+
+      if (!row) {
+        return res.status(404).json({ error: 'No active comparisons available' });
+      }
+
+      const total = Math.max(row.total_votes, 1);
+      res.json({
+        ...row,
+        left_pct: Math.round((row.left_votes / total) * 100),
+        right_pct: Math.round((row.right_votes / total) * 100),
+      });
+    } catch (e) {
+      console.error('Error fetching random comparison:', e);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  router.get(['/api/comparison/:id', '/comparison/:id'], (req: Request, res: Response) => {
+    try {
+      const row = db.prepare('SELECT * FROM comparisons WHERE id = ?').get(req.params.id) as Comparison | undefined;
+      
+      if (!row) {
+        return res.status(404).json({ error: 'Comparison not found' });
+      }
+
+      const total = Math.max(row.total_votes, 1);
+      res.json({
+        ...row,
+        left_pct: Math.round((row.left_votes / total) * 100),
+        right_pct: Math.round((row.right_votes / total) * 100),
+      });
+    } catch (e) {
+      console.error('Error fetching comparison:', e);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  router.post(['/api/vote', '/vote'], (req: Request, res: Response) => {
+    try {
+      const { comparison_id, side, session_id } = req.body as VoteRequest;
+      
+      if (!comparison_id || !side || !session_id) {
+        return res.status(400).json({ error: 'Missing required fields' });
+      }
+      if (side !== 'left' && side !== 'right') {
+        return res.status(400).json({ error: 'Invalid side' });
+      }
+
+      const existingVote = db.prepare(
+        'SELECT id FROM votes WHERE comparison_id = ? AND session_id = ?'
+      ).get(comparison_id, session_id);
+
+      if (existingVote) {
+        return res.status(409).json({ error: 'Already voted on this comparison' });
+      }
+
+      const voteId = uuidv4();
+      const now = new Date().toISOString();
+      
+      db.prepare(`
+        INSERT INTO votes (id, comparison_id, side, session_id, created_at)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(voteId, comparison_id, side, session_id, now);
+
+      const column = side === 'left' ? 'left_votes' : 'right_votes';
+      db.prepare(`
+        UPDATE comparisons 
+        SET ${column} = ${column} + 1,
+            total_votes = total_votes + 1,
+            updated_at = ?
+        WHERE id = ?
+      `).run(now, comparison_id);
+
+      const updated = db.prepare('SELECT * FROM comparisons WHERE id = ?').get(comparison_id) as Comparison;
+      const total = Math.max(updated.total_votes, 1);
+
+      // --- Gamification: XP + streak for this session ---
+      const today = now.split('T')[0];
+      let stats = db.prepare('SELECT * FROM player_stats WHERE session_id = ?').get(session_id) as any;
+      if (!stats) {
+        db.prepare(`INSERT INTO player_stats (session_id, xp, level, streak, best_streak, total_votes, last_vote_date, updated_at)
+          VALUES (?, 10, 1, 1, 1, 1, ?, ?)`).run(session_id, today, now);
+        stats = { session_id, xp: 10, level: 1, streak: 1, best_streak: 1, total_votes: 1, last_vote_date: today };
+      } else {
+        const last = stats.last_vote_date || '';
+        const d1 = new Date(last + 'T00:00:00Z').getTime();
+        const d2 = new Date(today + 'T00:00:00Z').getTime();
+        const diffDays = isNaN(d1) ? 99 : Math.round((d2 - d1) / 86400000);
+        const streak = diffDays === 0 ? stats.streak : diffDays === 1 ? stats.streak + 1 : 1;
+        const streakBonus = Math.min(streak, 7) * 2;
+        const xp = stats.xp + 10 + streakBonus;
+        const level = Math.floor(xp / 100) + 1;
+        db.prepare(`UPDATE player_stats SET xp=?, level=?, streak=?, best_streak=MAX(best_streak, ?),
+          total_votes=total_votes+1, last_vote_date=?, updated_at=? WHERE session_id=?`)
+          .run(xp, level, streak, streak, today, now, session_id);
+        stats = { ...stats, xp, level, streak, total_votes: stats.total_votes + 1, last_vote_date: today };
+      }
+
+      res.json({
+        success: true,
+        comparison: {
+          ...updated,
+          left_pct: Math.round((updated.left_votes / total) * 100),
+          right_pct: Math.round((updated.right_votes / total) * 100),
+        },
+        player: stats,
+      });
+    } catch (e) {
+      console.error('Error recording vote:', e);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  router.get(['/api/leaderboard', '/leaderboard'], (req: Request, res: Response) => {
+    try {
+      const limit = Math.min(Number(req.query.limit) || 100, 500);
+      const offset = Number(req.query.offset) || 0;
+      const category = req.query.category as string | undefined;
+      const minVotes = Number(req.query.minVotes) || 0;
+
+      let whereClause = 'WHERE is_active = 1 AND total_votes >= ?';
+      const params: any[] = [minVotes];
+
+      if (category) {
+        whereClause += ' AND category = ?';
+        params.push(category);
+      }
+
+      params.push(limit, offset);
+
+      const rows = db.prepare(`
+        SELECT * FROM comparisons 
+        ${whereClause}
+        ORDER BY total_votes DESC, created_at ASC
+        LIMIT ? OFFSET ?
+      `).all(...params) as Comparison[];
+
+      const leaderboard = rows.map(row => {
+        const total = Math.max(row.total_votes, 1);
+        return {
+          ...row,
+          left_pct: Math.round((row.left_votes / total) * 100),
+          right_pct: Math.round((row.right_votes / total) * 100),
+          winner: row.left_votes > row.right_votes ? 'left' : 
+                  row.right_votes > row.left_votes ? 'right' : 'tie',
+        };
+      });
+
+      const countParams: any[] = [minVotes];
+      if (category) countParams.push(category);
+      const totalRow = db.prepare(`
+        SELECT COUNT(*) as count FROM comparisons ${whereClause}
+      `).get(...countParams) as { count: number };
+
+      res.json({
+        leaderboard,
+        pagination: {
+          total: totalRow.count,
+          limit,
+          offset,
+          hasMore: offset + limit < totalRow.count,
+        },
+      });
+    } catch (e) {
+      console.error('Error fetching leaderboard:', e);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  router.get(['/api/categories', '/categories'], (_req: Request, res: Response) => {
+    try {
+      const rows = db.prepare(`
+        SELECT category, COUNT(*) as count, SUM(total_votes) as total_votes
+        FROM comparisons 
+        WHERE is_active = 1 
+        GROUP BY category 
+        ORDER BY total_votes DESC
+      `).all();
+
+      res.json(rows);
+    } catch (e) {
+      console.error('Error fetching categories:', e);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  router.post(['/api/request', '/request'], async (req: Request, res: Response) => {
+    try {
+      const { classification, description } = req.body as { classification: string; description?: string };
+      
+      if (!classification || classification.trim().length < 2) {
+        return res.status(400).json({ error: 'Classification must be at least 2 characters' });
+      }
+      if (classification.length > 100) {
+        return res.status(400).json({ error: 'Classification too long (max 100 chars)' });
+      }
+
+      const requestId = uuidv4();
+      const now = new Date().toISOString();
+      const category = classification.trim();
+
+      db.prepare(`
+        INSERT INTO user_requests (id, classification, description, status, created_at)
+        VALUES (?, ?, ?, 'pending', ?)
+      `).run(requestId, category, description?.trim() || null, now);
+
+      // Generate comparison instantly — local pack first (zero quota), AI top-up if budget remains
+      let generated = buildLocalComparisons({ classification: category, count: 3 });
+      if (dbManager.isUnderLimit()) {
+        try {
+          const ai = await azureClient.generateComparisons({ classification: category, count: 1 });
+          if (ai.length && !generated.some((g) => g.left_text === ai[0].left_text)) generated = [...generated, ...ai];
+          dbManager.incrementUsage();
+        } catch { /* local is fine */ }
+      }
+      const insertStmt = db.prepare(`
+        INSERT INTO comparisons (id, left_text, right_text, left_image, right_image, left_votes, right_votes, total_votes, category, created_at, updated_at, is_active)
+        VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, 1)
+      `);
+
+      for (const comp of generated) {
+        insertStmt.run(
+          comp.id, comp.left_text, comp.right_text,
+          comp.left_image, comp.right_image,
+          category, now, now
+        );
+      }
+
+      db.prepare("UPDATE user_requests SET status = 'generated', processed_at = ?, comparison_id = ? WHERE id = ?")
+        .run(now, generated[0]?.id || null, requestId);
+
+      res.json({ 
+        success: true, 
+        request: { id: requestId, classification: category, description, status: 'generated', created_at: now },
+        addedComparisons: generated.length,
+        comparisons: generated
+      });
+    } catch (e) {
+      console.error('Error submitting request:', e);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  router.get(['/api/requests', '/requests'], (req: Request, res: Response) => {
+    try {
+      const status = req.query.status as string | undefined;
+
+      if (status) {
+        const rows = db.prepare(`
+          SELECT * FROM user_requests 
+          WHERE status = ?
+          ORDER BY created_at DESC
+          LIMIT 100
+        `).all(status);
+        return res.json(rows);
+      }
+
+      const rows = db.prepare(`
+        SELECT * FROM user_requests 
+        ORDER BY created_at DESC
+        LIMIT 100
+      `).all();
+
+      res.json(rows);
+    } catch (e) {
+      console.error('Error fetching requests:', e);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  router.post(['/api/generate', '/generate'], async (req: Request, res: Response) => {
+    try {
+      if (!dbManager.isUnderLimit()) {
+        return res.status(429).json({ 
+          error: 'Daily AI request limit reached',
+          limit: Number(process.env.DAILY_AI_REQUEST_LIMIT) || 300,
+          used: dbManager.getCurrentUsage(),
+        });
+      }
+
+      const { classification, count } = req.body as GenerateRequest;
+      
+      if (!classification) {
+        return res.status(400).json({ error: 'Classification required' });
+      }
+
+      const pendingRequests = db.prepare(
+        'SELECT id FROM user_requests WHERE classification = ? AND status = "pending" LIMIT ?'
+      ).all(classification, count || 5) as { id: string }[];
+
+      const comparisons = await azureClient.generateComparisons({ classification, count: count || 5 });
+
+      const insertStmt = db.prepare(`
+        INSERT INTO comparisons (id, left_text, right_text, left_image, right_image, left_votes, right_votes, total_votes, category, created_at, updated_at, is_active)
+        VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, 1)
+      `);
+
+      const now = new Date().toISOString();
+      for (const comp of comparisons) {
+        insertStmt.run(
+          comp.id, comp.left_text, comp.right_text,
+          comp.left_image, comp.right_image,
+          comp.category, now, now
+        );
+      }
+
+      const now2 = new Date().toISOString();
+      const updateStmt = db.prepare('UPDATE user_requests SET status = "generated", processed_at = ?, comparison_id = ? WHERE id = ?');
+      for (const pending of pendingRequests) {
+        updateStmt.run(now2, comparisons[0]?.id || null, pending.id);
+      }
+
+      dbManager.incrementUsage();
+
+      res.json({ 
+        success: true, 
+        generated: comparisons.length,
+        comparisons,
+        usage: dbManager.getCurrentUsage(),
+      });
+    } catch (e: any) {
+      console.error('Error generating comparisons:', e);
+      res.status(500).json({ error: e.message || 'Generation failed' });
+    }
+  });
+
+  router.get(['/api/usage', '/usage'], (_req: Request, res: Response) => {
+    const limit = Number(process.env.DAILY_AI_REQUEST_LIMIT) || 300;
+    res.json({
+      limit,
+      used: dbManager.getCurrentUsage(),
+      remaining: Math.max(0, limit - dbManager.getCurrentUsage()),
+    });
+  });
+
+  router.get(['/api/round-robin/:id', '/round-robin/:id'], (req: Request, res: Response) => {
+    try {
+      const comparisonId = req.params.id;
+      
+      const others = db.prepare(`
+        SELECT * FROM comparisons 
+        WHERE is_active = 1 AND id != ?
+        ORDER BY total_votes DESC
+      `).all(comparisonId) as Comparison[];
+
+      const current = db.prepare('SELECT * FROM comparisons WHERE id = ?').get(comparisonId) as Comparison | undefined;
+      
+      if (!current) {
+        return res.status(404).json({ error: 'Comparison not found' });
+      }
+
+      const currentWinRate = current.total_votes > 0 
+        ? Math.max(current.left_votes, current.right_votes) / current.total_votes 
+        : 0.5;
+
+      const matchups = others.map(other => {
+        const otherWinRate = other.total_votes > 0
+          ? Math.max(other.left_votes, other.right_votes) / other.total_votes
+          : 0.5;
+        
+        return {
+          id: other.id,
+          left_text: other.left_text,
+          right_text: other.right_text,
+          left_image: other.left_image,
+          right_image: other.right_image,
+          category: other.category,
+          total_votes: other.total_votes,
+          win_rate: otherWinRate,
+          vs_current: currentWinRate > otherWinRate ? 'leading' : 'trailing',
+        };
+      });
+
+      res.json({
+        current: {
+          ...current,
+          win_rate: currentWinRate,
+        },
+        matchups,
+      });
+    } catch (e) {
+      console.error('Error fetching round-robin:', e);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  router.get(['/api/player/:sessionId', '/player/:sessionId'], (req: Request, res: Response) => {
+    try {
+      const row = db.prepare('SELECT * FROM player_stats WHERE session_id = ?').get(req.params.sessionId) as any;
+      res.json(row || { session_id: req.params.sessionId, xp: 0, level: 1, streak: 0, best_streak: 0, total_votes: 0, submissions: 0 });
+    } catch (e) { res.status(500).json({ error: 'Internal server error' }); }
+  });
+
+  router.post(['/api/submit', '/submit'], (req: Request, res: Response) => {
+    try {
+      const { left_text, right_text, category, session_id } = req.body as any;
+      if (!left_text?.trim() || !right_text?.trim() || !session_id) {
+        return res.status(400).json({ error: 'Need two options + session' });
+      }
+      if (left_text.length > 80 || right_text.length > 80) {
+        return res.status(400).json({ error: 'Keep each side under 80 chars' });
+      }
+      const banned = ['nazi', 'hitler', 'kill ', 'rape', 'porn', 'xxx'];
+      const blob = `${left_text} ${right_text}`.toLowerCase();
+      if (banned.some(w => blob.includes(w))) return res.status(400).json({ error: 'Not allowed' });
+      const now = new Date().toISOString();
+      const slug = `${left_text}-${right_text}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+      const compId = `${slug || 'user'}-${Date.now()}`;
+      const cat = (category || 'Community').trim().slice(0, 40);
+      const imgFor = (t: string, i: number) => {
+        const pool = [
+          'https://images.unsplash.com/photo-1513104890138-7c749659a591?w=800&auto=format&fit=crop&q=80',
+          'https://images.unsplash.com/photo-1565299585323-38d6b0865b47?w=800&auto=format&fit=crop&q=80',
+          'https://images.unsplash.com/photo-1542751371-adc38448a05e?w=800&auto=format&fit=crop&q=80',
+          'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=800&auto=format&fit=crop&q=80',
+        ];
+        let h = i * 13; for (const c of t) h += c.charCodeAt(0); return pool[Math.abs(h) % pool.length];
+      };
+      db.prepare(`INSERT INTO comparisons (id, left_text, right_text, left_image, right_image, left_votes, right_votes, total_votes, category, created_at, updated_at, is_active)
+        VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?, 1)`)
+        .run(compId, left_text.trim(), right_text.trim(), imgFor(left_text, 0), imgFor(right_text, 1), cat, now, now);
+      const subId = uuidv4();
+      db.prepare(`INSERT INTO submissions (id, left_text, right_text, category, session_id, status, comparison_id, created_at)
+        VALUES (?, ?, ?, ?, ?, 'live', ?, ?)`).run(subId, left_text.trim(), right_text.trim(), cat, session_id, compId, now);
+      // XP reward for submitting
+      const s = db.prepare('SELECT * FROM player_stats WHERE session_id = ?').get(session_id) as any;
+      if (s) {
+        const xp = s.xp + 25; const level = Math.floor(xp / 100) + 1;
+        db.prepare('UPDATE player_stats SET xp=?, level=?, submissions=submissions+1, updated_at=? WHERE session_id=?').run(xp, level, now, session_id);
+      } else {
+        db.prepare(`INSERT INTO player_stats (session_id, xp, level, streak, best_streak, total_votes, submissions, updated_at)
+          VALUES (?, 25, 1, 0, 0, 0, 1, ?)`).run(session_id, now);
+      }
+      res.json({ success: true, comparison_id: compId, submission_id: subId });
+    } catch (e) { console.error(e); res.status(500).json({ error: 'Internal server error' }); }
+  });
+
+  router.get(['/api/players/top', '/players/top'], (_req: Request, res: Response) => {
+    try {
+      const rows = db.prepare('SELECT * FROM player_stats ORDER BY xp DESC LIMIT 25').all();
+      res.json(rows);
+    } catch (e) { res.status(500).json({ error: 'Internal server error' }); }
+  });
+
+  router.get(['/api/submissions/recent', '/submissions/recent'], (_req: Request, res: Response) => {
+    try {
+      const rows = db.prepare(`SELECT s.*, c.total_votes FROM submissions s
+        LEFT JOIN comparisons c ON c.id = s.comparison_id
+        ORDER BY s.created_at DESC LIMIT 30`).all();
+      res.json(rows);
+    } catch (e) { res.status(500).json({ error: 'Internal server error' }); }
+  });
+
+  return router;
+}

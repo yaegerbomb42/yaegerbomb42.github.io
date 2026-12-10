@@ -167,9 +167,45 @@
   var origFetch = window.fetch;
   if (typeof origFetch === "function") {
     window.fetch = function(input, init) {
+      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
+      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
+      rewriteUrl = function(u) {
+        if (!u || typeof u !== "string") return u;
+        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
+        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
+        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
+        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
+        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
+          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
+        }
+        return _origRewrite(u);
+      };
+      try {
+        if (window.EventSource && !window.__yaegerEsWrapped) {
+          var OrigES = window.EventSource;
+          window.EventSource = function(u, cfg) {
+            return new OrigES(rewriteUrl(String(u)), cfg);
+          };
+          window.EventSource.prototype = OrigES.prototype;
+          window.__yaegerEsWrapped = true;
+        }
+        if (window.WebSocket && !window.__yaegerWsWrapped) {
+          var OrigWS = window.WebSocket;
+          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
+          window.WebSocket = function(u, protos) {
+            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
+            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
+            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.__yaegerWsWrapped = true;
+        }
+      } catch (_e) {}
       var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
-      if (rawCheck.indexOf("socket.io") !== -1) {
-        return Promise.resolve(new Response('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}', { status: 200, headers: { "Content-Type": "text/plain" } }));
+      if (rawCheck) {
+        var nextUrl = rewriteUrl(rawCheck);
+        if (typeof input === "string") input = nextUrl;
+        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
       }
       var targetUrl = "";
       try {
@@ -214,16 +250,11 @@
       var args = Array.prototype.slice.call(arguments);
       try {
         var uStr = String(url);
-        if (uStr.indexOf("socket.io") !== -1) {
-          args[1] = "data:text/plain," + encodeURIComponent('0{"sid":"yaeger-local","upgrades":[],"pingInterval":25000,"pingTimeout":20000}');
-          args[0] = "GET";
-        } else {
-          args[1] = rewriteUrl(uStr);
-        }
+        args[1] = rewriteUrl(uStr);
       } catch (e) {}
       return origOpen.apply(this, args);
     };
   }
 })();
 </script>
-<!-- /YAEGER_API_BRIDGE --><meta charset="utf-8"/><link rel="icon" href="/apps/puckoff/favicon.ico"/><meta name="viewport" content="width=device-width,initial-scale=1"/><meta name="theme-color" content="#0a0a1a" media="(prefers-color-scheme: dark)"/><meta name="theme-color" content="#1a1a2e" media="(prefers-color-scheme: light)"/><meta name="description" content="puckOFF — The ultimate arena combat game. Smash, stomp, and knockout opponents in fast-paced 3D battles. Collect rare icons, climb the ranks, and dominate the arena."/><meta name="keywords" content="puckOFF, arena combat, multiplayer, 3D game, browser game, knockout, competitive gaming"/><meta name="robots" content="index, follow"/><meta property="og:title" content="puckOFF - Ultimate Arena Combat"/><meta property="og:description" content="Smash, stomp, and knockout opponents in fast-paced 3D arena combat. Free to play in your browser."/><meta property="og:type" content="website"/><meta property="og:image" content="/apps/puckoff/logo512.png"/><link rel="apple-touch-icon" href="/apps/puckoff/logo192.png"/><link rel="manifest" href="/apps/puckoff/manifest.json"/><title>puckOFF - Ultimate Arena Combat</title><script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1001608230189465" crossorigin="anonymous"></script><meta name="google-adsense-account" content="ca-pub-1001608230189465"><script defer="defer" src="/apps/puckoff/static/js/main.e556a36c.js"></script><link href="/apps/puckoff/static/css/main.f0f670cd.css" rel="stylesheet"></head><body><noscript>You need to enable JavaScript to run this app.</noscript><div id="root"></div></body></html>
+<!-- /YAEGER_API_BRIDGE --><meta charset="utf-8"/><link rel="icon" href="./favicon.ico"/><meta name="viewport" content="width=device-width,initial-scale=1"/><meta name="theme-color" content="#0a0a1a" media="(prefers-color-scheme: dark)"/><meta name="theme-color" content="#1a1a2e" media="(prefers-color-scheme: light)"/><meta name="description" content="puckOFF — The ultimate arena combat game. Smash, stomp, and knockout opponents in fast-paced 3D battles. Collect rare icons, climb the ranks, and dominate the arena."/><meta name="keywords" content="puckOFF, arena combat, multiplayer, 3D game, browser game, knockout, competitive gaming"/><meta name="robots" content="index, follow"/><meta property="og:title" content="puckOFF - Ultimate Arena Combat"/><meta property="og:description" content="Smash, stomp, and knockout opponents in fast-paced 3D arena combat. Free to play in your browser."/><meta property="og:type" content="website"/><meta property="og:image" content="./logo512.png"/><link rel="apple-touch-icon" href="./logo192.png"/><link rel="manifest" href="./manifest.json"/><title>puckOFF - Ultimate Arena Combat</title><script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1001608230189465" crossorigin="anonymous"></script><meta name="google-adsense-account" content="ca-pub-1001608230189465"><script defer="defer" src="./static/js/main.34875941.js"></script><link href="./static/css/main.f0f670cd.css" rel="stylesheet"></head><body><noscript>You need to enable JavaScript to run this app.</noscript><div id="root"></div></body></html>

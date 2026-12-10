@@ -1,0 +1,940 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Pigs.Yaeger.Info — Live Piggy Cam & Light Control</title>
+  
+  <!-- PWA & Mobile Web App Meta -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Piggy Cam">
+  <meta name="theme-color" content="#090b10">
+  
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="mascot.jpg">
+
+  <!-- Typography & Tailwind CSS -->
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Outfit', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            cyber: {
+              bg: '#080a0f',
+              card: 'rgba(16, 20, 30, 0.78)',
+              border: 'rgba(255, 255, 255, 0.08)',
+              amber: '#f59e0b',
+              emerald: '#10b981',
+              rose: '#f43f5e',
+              sky: '#38bdf8',
+            }
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    body {
+      background-color: #080a0f;
+      color: #f1f5f9;
+      font-family: 'Outfit', sans-serif;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+      background: linear-gradient(180deg, rgba(8, 10, 15, 0.45) 0%, rgba(8, 10, 15, 0.75) 100%), url('mascot.jpg') center/cover no-repeat fixed;
+    }
+
+    #cam-feed {
+      image-rendering: auto;
+      will-change: contents;
+    }
+    #cam-viewport:fullscreen,
+    #cam-viewport:-webkit-full-screen {
+      width: 100vw;
+      height: 100vh;
+      max-height: none;
+      aspect-ratio: auto;
+      border-radius: 0;
+      background: #000;
+    }
+    #cam-viewport:fullscreen img,
+    #cam-viewport:-webkit-full-screen img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+
+    .glass-panel {
+      background: linear-gradient(180deg, rgba(18, 23, 36, 0.85) 0%, rgba(10, 13, 20, 0.94) 100%);
+      backdrop-filter: blur(24px);
+      -webkit-backdrop-filter: blur(24px);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      box-shadow: 0 16px 36px -12px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    }
+
+    .glass-panel-light-on {
+      border-color: rgba(245, 158, 11, 0.45);
+      box-shadow: 0 16px 40px -10px rgba(245, 158, 11, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    }
+
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+    .animate-pulse-dot {
+      animation: pulse-dot 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+
+    .pig-light-toggle {
+      --c: #fbbf24;
+      --p: #fb7185;
+      --l: #fdba74;
+      --v: #f59e0b;
+      --track-w: 108px;
+      --track-h: 44px;
+      --thumb-size: 34px;
+      --radius: 999px;
+      font-family: 'Outfit', ui-sans-serif, sans-serif;
+      flex-shrink: 0;
+    }
+    .pig-light-toggle-input {
+      position: absolute;
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    .pig-light-toggle-label {
+      display: block;
+      position: relative;
+      width: var(--track-w);
+      height: var(--track-h);
+      cursor: pointer;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .pig-light-toggle-track {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(145deg, #1a140e, #0f0c0a);
+      border-radius: var(--radius);
+      border: 1px solid rgba(255,255,255,0.08);
+      box-shadow: inset 0 2px 4px rgba(0,0,0,0.8), 0 0 16px rgba(245,158,11,0.06);
+      transition: all 0.5s cubic-bezier(0.23, 1, 0.32, 1);
+      overflow: hidden;
+    }
+    .pig-light-toggle-thumb {
+      position: absolute;
+      top: 5px;
+      left: 5px;
+      width: var(--thumb-size);
+      height: var(--thumb-size);
+      background: radial-gradient(circle at 35% 35%, #3a3228, #16120e);
+      border-radius: 50%;
+      border: 1px solid rgba(255,255,255,0.1);
+      box-shadow: 0 4px 12px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.12);
+      transition: all 0.5s cubic-bezier(0.23, 1, 0.32, 1);
+      z-index: 3;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .pig-light-toggle-core {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: conic-gradient(from 0deg, #fbbf24, #fb7185, #fdba74, #f59e0b, #fbbf24);
+      box-shadow: 0 0 12px rgba(251,191,36,0.28);
+      transition: all 0.6s ease;
+      animation: pig-light-coreSpin 8s linear infinite;
+    }
+    @keyframes pig-light-coreSpin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+    .pig-light-toggle-equalizer {
+      position: absolute;
+      bottom: 4px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 2px;
+      align-items: flex-end;
+      height: 8px;
+      opacity: 0;
+      transition: opacity 0.5s ease;
+    }
+    .pig-light-toggle-equalizer span {
+      width: 2px;
+      background: var(--c);
+      border-radius: 2px;
+      box-shadow: 0 0 6px var(--c);
+      animation: pig-light-eqPulse 0.8s ease-in-out infinite alternate;
+    }
+    .pig-light-toggle-equalizer span:nth-child(1) { height: 3px; animation-delay: 0s; }
+    .pig-light-toggle-equalizer span:nth-child(2) { height: 6px; animation-delay: 0.1s; }
+    .pig-light-toggle-equalizer span:nth-child(3) { height: 5px; animation-delay: 0.2s; }
+    .pig-light-toggle-equalizer span:nth-child(4) { height: 8px; animation-delay: 0.3s; }
+    .pig-light-toggle-equalizer span:nth-child(5) { height: 4px; animation-delay: 0.15s; }
+    @keyframes pig-light-eqPulse {
+      0% { transform: scaleY(0.5); opacity: 0.6; }
+      100% { transform: scaleY(1); opacity: 1; }
+    }
+    .pig-light-toggle-flux {
+      position: absolute;
+      inset: -2px;
+      border-radius: calc(var(--radius) + 2px);
+      background: conic-gradient(from 0deg, transparent, var(--c), transparent, var(--p), transparent, var(--l), transparent, var(--v), transparent);
+      opacity: 0;
+      transition: opacity 0.6s ease;
+      z-index: 0;
+      animation: pig-light-fluxRotate 4s linear infinite;
+      -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+      mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+      -webkit-mask-composite: xor;
+      mask-composite: exclude;
+      padding: 2px;
+    }
+    @keyframes pig-light-fluxRotate {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+    .pig-light-toggle-laser {
+      position: absolute;
+      top: 0;
+      left: -100%;
+      width: 60%;
+      height: 100%;
+      background: linear-gradient(90deg, transparent, rgba(251,191,36,0.18), transparent);
+      transition: left 0.8s cubic-bezier(0.23, 1, 0.32, 1);
+      z-index: 1;
+      pointer-events: none;
+    }
+    .pig-light-toggle-rings {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 0;
+      pointer-events: none;
+    }
+    .pig-light-toggle-rings span {
+      position: absolute;
+      border: 1px solid rgba(251,191,36,0.08);
+      border-radius: 50%;
+      animation: pig-light-ringOrbit 8s linear infinite;
+    }
+    .pig-light-toggle-rings span:nth-child(1) { width: 56px; height: 56px; animation-duration: 8s; border-color: rgba(251,191,36,0.12); }
+    .pig-light-toggle-rings span:nth-child(2) { width: 72px; height: 72px; animation-duration: 10s; animation-direction: reverse; border-color: rgba(251,113,133,0.1); }
+    .pig-light-toggle-rings span:nth-child(3) { width: 42px; height: 42px; animation-duration: 6s; border-color: rgba(253,186,116,0.08); }
+    @keyframes pig-light-ringOrbit {
+      0% { transform: rotate(0deg) scale(1); opacity: 0.3; }
+      50% { transform: rotate(180deg) scale(1.08); opacity: 0.55; }
+      100% { transform: rotate(360deg) scale(1); opacity: 0.3; }
+    }
+    .pig-light-toggle-glow {
+      position: absolute;
+      inset: -8px;
+      border-radius: calc(var(--radius) + 8px);
+      background: radial-gradient(circle at 50% 50%, rgba(251,191,36,0.22), transparent 70%);
+      opacity: 0;
+      transition: opacity 0.6s ease;
+      pointer-events: none;
+      z-index: -1;
+    }
+    .pig-light-toggle-sheen {
+      position: absolute;
+      inset: 0;
+      border-radius: var(--radius);
+      background: linear-gradient(135deg, transparent 40%, rgba(255,255,255,0.08) 50%, transparent 60%);
+      background-size: 200% 200%;
+      background-position: 100% 100%;
+      transition: background-position 0.6s ease;
+      z-index: 2;
+      pointer-events: none;
+    }
+    .pig-light-toggle-label:hover .pig-light-toggle-sheen { background-position: 0% 0%; }
+    .pig-light-toggle-text {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 11px;
+      z-index: 1;
+      pointer-events: none;
+    }
+    .pig-light-toggle-text span {
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 1.2px;
+      text-transform: uppercase;
+      transition: all 0.4s ease;
+    }
+    .pig-light-toggle-off-text { color: rgba(255,255,255,0.28); }
+    .pig-light-toggle-on-text { color: rgba(255,255,255,0.14); }
+    .pig-light-toggle-starfield {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      z-index: 0;
+      pointer-events: none;
+      border-radius: var(--radius);
+    }
+    .pig-light-toggle-starfield span {
+      position: absolute;
+      width: 2px;
+      height: 2px;
+      background: #fde68a;
+      border-radius: 50%;
+      animation: pig-light-starDrift 12s linear infinite;
+      opacity: 0;
+    }
+    .pig-light-toggle-starfield span:nth-child(1) { top: 10%; left: 20%; animation-delay: 0s; animation-duration: 10s; }
+    .pig-light-toggle-starfield span:nth-child(2) { top: 30%; left: 70%; animation-delay: 1s; animation-duration: 14s; }
+    .pig-light-toggle-starfield span:nth-child(3) { top: 60%; left: 40%; animation-delay: 2s; animation-duration: 8s; }
+    .pig-light-toggle-starfield span:nth-child(4) { top: 80%; left: 10%; animation-delay: 3s; animation-duration: 11s; }
+    .pig-light-toggle-starfield span:nth-child(5) { top: 20%; left: 90%; animation-delay: 0.5s; animation-duration: 13s; }
+    .pig-light-toggle-starfield span:nth-child(6) { top: 50%; left: 50%; animation-delay: 1.5s; animation-duration: 9s; }
+    .pig-light-toggle-starfield span:nth-child(7) { top: 70%; left: 80%; animation-delay: 2.5s; animation-duration: 12s; }
+    .pig-light-toggle-starfield span:nth-child(8) { top: 40%; left: 30%; animation-delay: 3.5s; animation-duration: 7s; }
+    .pig-light-toggle-starfield span:nth-child(9) { top: 15%; left: 60%; animation-delay: 0.8s; animation-duration: 15s; }
+    .pig-light-toggle-starfield span:nth-child(10) { top: 90%; left: 50%; animation-delay: 1.2s; animation-duration: 10s; }
+    @keyframes pig-light-starDrift {
+      0% { transform: translateY(0) scale(0); opacity: 0; }
+      20% { opacity: 0.85; transform: translateY(-12px) scale(1); }
+      80% { opacity: 0.5; }
+      100% { transform: translateY(-40px) scale(0); opacity: 0; }
+    }
+    .pig-light-toggle-input:checked + .pig-light-toggle-label .pig-light-toggle-track {
+      border-color: rgba(251,191,36,0.4);
+      box-shadow: inset 0 2px 4px rgba(0,0,0,0.75), 0 0 28px rgba(251,191,36,0.22);
+    }
+    .pig-light-toggle-input:checked + .pig-light-toggle-label .pig-light-toggle-thumb {
+      left: calc(var(--track-w) - var(--thumb-size) - 5px);
+      background: radial-gradient(circle at 35% 35%, #4a3818, #1a1208);
+      box-shadow: 0 4px 12px rgba(0,0,0,0.55), 0 0 20px rgba(251,191,36,0.28), inset 0 1px 0 rgba(255,255,255,0.08);
+    }
+    .pig-light-toggle-input:checked + .pig-light-toggle-label .pig-light-toggle-core {
+      box-shadow: 0 0 22px rgba(251,191,36,0.7), 0 0 42px rgba(251,191,36,0.25);
+    }
+    .pig-light-toggle-input:checked + .pig-light-toggle-label .pig-light-toggle-equalizer { opacity: 1; }
+    .pig-light-toggle-input:checked + .pig-light-toggle-label .pig-light-toggle-flux { opacity: 0.55; }
+    .pig-light-toggle-input:checked + .pig-light-toggle-label .pig-light-toggle-laser { left: 100%; }
+    .pig-light-toggle-input:checked + .pig-light-toggle-label .pig-light-toggle-glow { opacity: 1; }
+    .pig-light-toggle-input:checked + .pig-light-toggle-label .pig-light-toggle-off-text { color: rgba(255,255,255,0.14); }
+    .pig-light-toggle-input:checked + .pig-light-toggle-label .pig-light-toggle-on-text {
+      color: var(--c);
+      text-shadow: 0 0 12px rgba(251,191,36,0.45);
+    }
+    .pig-light-toggle-input:checked + .pig-light-toggle-label .pig-light-toggle-rings span:nth-child(1) { border-color: rgba(251,191,36,0.28); }
+    .pig-light-toggle-input:checked + .pig-light-toggle-label .pig-light-toggle-rings span:nth-child(2) { border-color: rgba(251,113,133,0.2); }
+    .pig-light-toggle-input:checked + .pig-light-toggle-label .pig-light-toggle-rings span:nth-child(3) { border-color: rgba(253,186,116,0.16); }
+    .pig-light-toggle-input:active + .pig-light-toggle-label .pig-light-toggle-thumb { transform: scale(0.95); }
+
+    @keyframes scanline {
+      0% { transform: translateY(-100%); }
+      100% { transform: translateY(1000%); }
+    }
+    .scanline {
+      position: absolute;
+      top: 0; left: 0; right: 0; height: 2px;
+      background: linear-gradient(90deg, transparent, rgba(56, 189, 248, 0.4), transparent);
+      animation: scanline 8s linear infinite;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between p-3 sm:p-5 max-w-5xl mx-auto relative overflow-x-hidden">
+
+  <!-- Header Bar -->
+  <header class="pt-2 pb-3 flex flex-col sm:flex-row items-center justify-between gap-3 border-b border-white/10 mb-4">
+    <div class="flex items-center gap-3">
+      <div class="w-10 h-10 rounded-2xl bg-gradient-to-tr from-amber-500/30 to-orange-500/20 border border-amber-500/40 flex items-center justify-center text-xl shadow-lg">
+        🐹
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="text-xl sm:text-2xl font-black tracking-tight text-white uppercase">Pigs.Yaeger.Info</h1>
+          <span class="text-[10px] font-mono font-extrabold uppercase px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/30 text-amber-300">Live Station</span>
+        </div>
+        <p class="text-xs text-slate-400 font-mono">Bits &amp; Bytes Guinea Pig Enclosure</p>
+      </div>
+    </div>
+
+    <!-- Birthday / Age Badge & Broadcaster Link -->
+    <div class="flex items-center gap-2 flex-wrap justify-center">
+      <div class="inline-flex items-center gap-2 text-xs font-mono bg-slate-900/80 border border-white/10 px-3 py-1.5 rounded-xl shadow-sm">
+        <span class="text-amber-300 font-semibold">🎂 May 24th, 2026</span>
+        <span class="text-white/20">|</span>
+        <span id="piggy-age-badge" class="text-amber-400 font-extrabold font-mono">-- Days Old</span>
+      </div>
+      <a href="/stream" target="_blank" class="text-[11px] font-mono font-bold text-slate-400 hover:text-amber-300 px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 transition-all flex items-center gap-1.5" title="Camera Broadcaster Node">
+        <span>📱 Broadcaster</span>
+      </a>
+    </div>
+  </header>
+
+  <!-- Login Shield (Default when unauthenticated) -->
+  <div id="login-section" class="glass-panel p-8 rounded-3xl my-auto text-center space-y-4 shadow-2xl relative overflow-hidden max-w-md mx-auto w-full border border-amber-500/30">
+    <div class="w-16 h-16 bg-amber-500/20 rounded-2xl border border-amber-500/40 flex items-center justify-center text-3xl mx-auto shadow-lg">
+      🔒
+    </div>
+    <div>
+      <h2 class="text-xl font-extrabold text-white uppercase tracking-tight">Piggy Station Access</h2>
+      <p class="text-xs text-slate-400 mt-1">Enter password to unlock the camera feed &amp; lighting controls.</p>
+    </div>
+    
+    <div class="space-y-3 pt-2">
+      <input type="password" id="access-code" placeholder="Enter Station Password…" onkeydown="if(event.key==='Enter') unlockAccess()" class="w-full bg-slate-950/90 border border-white/20 rounded-xl px-4 py-3 text-sm text-white focus:border-amber-400 outline-none text-center font-mono placeholder:text-slate-600">
+      <button onclick="unlockAccess()" class="w-full py-3 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black rounded-xl text-xs uppercase tracking-wider transition-all shadow-xl active:scale-[0.98]">
+        Unlock Piggy Cam
+      </button>
+    </div>
+    <p id="error-msg" class="text-xs text-rose-400 font-mono hidden">⚠️ Incorrect Password.</p>
+  </div>
+
+  <!-- Authenticated Main Studio -->
+  <main id="protected-content" class="hidden space-y-4 flex-1 w-full">
+
+    <!-- 1. HERO CAMERA STREAM VIEWPORT -->
+    <div class="glass-panel rounded-3xl p-3 sm:p-4 space-y-3 relative overflow-hidden">
+      
+      <div class="flex items-center justify-between gap-2 flex-wrap px-1">
+        <div class="flex items-center gap-2 min-w-0">
+          <div id="stream-status-pill" class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-mono font-bold tracking-wide bg-slate-900 border border-slate-700 text-slate-400 transition-all">
+            <span id="status-pulse-dot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+            <span id="status-text">CONNECTING…</span>
+          </div>
+          <span id="live-for" class="text-[10px] font-mono text-slate-400 truncate"></span>
+        </div>
+        <button type="button" id="fs-btn" onclick="toggleFullscreen()" class="px-3 py-1.5 bg-white/10 hover:bg-white/15 text-slate-200 hover:text-white rounded-xl border border-white/15 text-xs font-mono font-bold tracking-wide transition-all">
+          ⛶ Full screen
+        </button>
+      </div>
+
+      <div id="cam-viewport" class="relative w-full aspect-video min-h-[260px] sm:min-h-[460px] max-h-[80vh] rounded-2xl overflow-hidden bg-black border border-white/10 flex items-center justify-center group shadow-2xl">
+        <div class="scanline"></div>
+        <img id="cam-feed" src="/api/stream/feed" class="w-full h-full object-contain bg-black rounded-2xl transition-opacity duration-300" alt="Live Piggy Stream">
+
+        <!-- STALE / OFFLINE BROADCASTER OVERLAY BANNER -->
+        <div id="stale-warning-overlay" class="absolute inset-0 bg-slate-950/85 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center space-y-3 z-10 transition-opacity hidden">
+          <div class="w-16 h-16 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-3xl shadow-xl animate-bounce">
+            ⚠️
+          </div>
+          <div class="space-y-1 max-w-md">
+            <h3 class="text-lg font-black text-amber-300 uppercase tracking-tight">Camera Stream Offline / Frozen Frame</h3>
+            <p id="stale-explanation" class="text-xs text-slate-300 font-sans">
+              The camera broadcaster phone is currently disconnected. The frame shown above is a cached prior capture.
+            </p>
+            <p id="stale-timestamp" class="text-[11px] font-mono text-amber-400/90 pt-1"></p>
+          </div>
+          <div class="pt-2 flex items-center gap-3">
+            <a href="/stream" target="_blank" class="px-4 py-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black rounded-xl text-xs uppercase tracking-wider transition-all shadow-lg flex items-center gap-2">
+              <span>📱 Open Broadcaster Node</span>
+            </a>
+            <button onclick="forceRefreshFrame()" class="px-3 py-2 bg-white/10 hover:bg-white/15 text-white font-bold rounded-xl text-xs font-mono border border-white/10 transition-all">
+              🔄 Retry Feed
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Clip Recorder Bar -->
+      <div class="flex items-center gap-2 pt-1 px-1">
+        <button id="clip-it-btn" onclick="clipItFromViewer()" class="flex-1 py-3 bg-gradient-to-r from-amber-500/90 to-orange-500/90 hover:from-amber-400 hover:to-orange-400 active:scale-[0.98] text-slate-950 font-black rounded-2xl text-xs uppercase tracking-wider transition-all shadow-lg">
+          🎬 Save last 30s
+        </button>
+        <button id="snap-btn" onclick="savePhoto()" class="flex-1 py-3 bg-white/10 hover:bg-white/15 border border-white/15 active:scale-[0.98] text-white font-black rounded-2xl text-xs uppercase tracking-wider transition-all">
+          📸 Save photo
+        </button>
+        <div id="clip-it-status" class="text-[11px] font-mono text-slate-400 min-w-[90px] text-right hidden sm:block"></div>
+      </div>
+    </div>
+
+    <div id="light-panel" class="glass-panel p-3 rounded-2xl flex items-center justify-between gap-3">
+      <span class="text-sm font-semibold text-slate-200">Piggy lights</span>
+      <div class="pig-light-toggle">
+        <input type="checkbox" id="pig-light-toggle-input" class="pig-light-toggle-input" onchange="toggleLight()" aria-label="Piggy lights">
+        <label for="pig-light-toggle-input" class="pig-light-toggle-label">
+          <div class="pig-light-toggle-track">
+            <div class="pig-light-toggle-thumb">
+              <div class="pig-light-toggle-core"></div>
+              <div class="pig-light-toggle-equalizer">
+                <span></span><span></span><span></span><span></span><span></span>
+              </div>
+            </div>
+            <div class="pig-light-toggle-flux"></div>
+            <div class="pig-light-toggle-laser"></div>
+            <div class="pig-light-toggle-rings">
+              <span></span><span></span><span></span>
+            </div>
+          </div>
+          <div class="pig-light-toggle-glow"></div>
+          <div class="pig-light-toggle-sheen"></div>
+          <div class="pig-light-toggle-text">
+            <span class="pig-light-toggle-off-text">OFF</span>
+            <span class="pig-light-toggle-on-text">ON</span>
+          </div>
+          <div class="pig-light-toggle-starfield">
+            <span></span><span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+        </label>
+      </div>
+    </div>
+
+    <button id="guineapig-squeak-btn" onclick="playGuineaPigSqueak()" class="w-full py-3.5 bg-gradient-to-r from-rose-500/90 to-pink-500/90 hover:from-rose-400 hover:to-pink-400 active:scale-[0.98] text-white font-black rounded-2xl text-sm uppercase tracking-wider transition-all shadow-lg flex items-center justify-center gap-2">
+      <span>🐹</span>
+      <span>Play Guinea Pig Squeak</span>
+      <span id="guineapig-squeak-status" class="text-[10px] font-mono font-bold opacity-80"></span>
+    </button>
+
+    <!-- 3. SAVED CLIPS PLAYER & VAULT -->
+    <div class="glass-panel p-4 sm:p-5 rounded-3xl space-y-3">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <span class="text-base">🎬</span>
+          <h3 class="text-xs font-black text-white uppercase tracking-widest">Saved clips &amp; photos</h3>
+        </div>
+        <button onclick="loadClips()" class="text-[11px] font-mono font-bold text-amber-400 hover:text-amber-300 underline">
+          🔄 Refresh
+        </button>
+      </div>
+
+      <!-- Video Player Stage -->
+      <div id="clip-stage" class="hidden space-y-2 bg-black/60 p-3 rounded-2xl border border-white/10">
+        <div id="clip-player-host" class="w-full bg-black rounded-xl overflow-hidden aspect-video flex items-center justify-center"></div>
+        <div class="flex items-center justify-between gap-2 px-1">
+          <div id="clip-now-name" class="text-xs font-mono text-amber-300 font-bold truncate"></div>
+          <div class="flex items-center gap-3 shrink-0 text-xs font-mono">
+            <span id="clip-now-meta" class="text-slate-400"></span>
+            <a id="clip-now-dl" href="#" download class="text-amber-400 hover:text-amber-300 underline font-bold">Download</a>
+            <button type="button" onclick="deleteClipByName(document.getElementById('clip-now-name').innerText)" class="text-rose-400 hover:text-rose-300 underline">Delete</button>
+            <button onclick="closeClipPlayer()" class="text-slate-400 hover:text-white underline">Close</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Clips Thumbnail List -->
+      <div id="clips-list" class="text-xs text-slate-400">
+        <div class="text-[11px] font-mono text-slate-500 py-3 text-center">Loading clips…</div>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- Footer -->
+  <footer class="py-3 mt-4 border-t border-white/5 flex items-center justify-between text-xs text-slate-500 font-mono">
+    <span>pigs.yaeger.info</span>
+    <span>Bits &amp; Bytes Live Hub</span>
+  </footer>
+
+  <!-- Live Stream Telemetry & Client Controller -->
+  <script>
+    // ── Birthday & Age Calculator (May 24, 2026) ─────────────
+    const BIRTHDAY = new Date('2026-05-24T00:00:00');
+    function updatePiggyAge() {
+      const badge = document.getElementById('piggy-age-badge');
+      if (!badge) return;
+      const now = new Date();
+      const diffMs = now - BIRTHDAY;
+      const days = Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+      badge.innerText = `${days} Days Old`;
+    }
+
+    // ── Authentication Protection ───────────────────────────
+    const AUTH_KEY = 'guinea_cam_pass';
+    function checkAuth() {
+      const saved = localStorage.getItem(AUTH_KEY);
+      if (saved === 'alex' || saved === 'pigs' || saved === 'guinea' || saved === 'yaeger' || saved === 'bits') {
+        document.getElementById('login-section').classList.add('hidden');
+        document.getElementById('protected-content').classList.remove('hidden');
+        startStationServices();
+      } else {
+        document.getElementById('login-section').classList.remove('hidden');
+        document.getElementById('protected-content').classList.add('hidden');
+      }
+    }
+
+    function unlockAccess() {
+      const val = (document.getElementById('access-code').value || '').trim().toLowerCase();
+      if (val === 'alex' || val === 'pigs' || val === 'guinea' || val === 'yaeger' || val === 'bits') {
+        localStorage.setItem(AUTH_KEY, val);
+        document.getElementById('error-msg').classList.add('hidden');
+        checkAuth();
+      } else {
+        document.getElementById('error-msg').classList.remove('hidden');
+      }
+    }
+
+    // ── Real-Time Stream Liveness Verification Engine ───────
+    let liveSinceEpoch = 0;
+    let liveForTimer = null;
+
+    function fmtLiveFor(sec) {
+      sec = Math.max(0, Math.floor(sec));
+      const d = Math.floor(sec / 86400);
+      const h = Math.floor((sec % 86400) / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      return `${d}d ${h}h ${m}m`;
+    }
+
+    function paintLiveFor() {
+      const el = document.getElementById('live-for');
+      if (!el) return;
+      if (!isStreamLive || !liveSinceEpoch) {
+        el.innerText = '';
+        return;
+      }
+      el.innerText = 'live ' + fmtLiveFor((Date.now() / 1000) - liveSinceEpoch);
+    }
+    let isStreamLive = false;
+    let lastFrameEpoch = 0;
+    let streamPollerTimer = null;
+    let statusPollerTimer = null;
+    let consecutiveSameFrames = 0;
+    let lastFrameHash = "";
+
+    async function checkStreamLiveness() {
+      try {
+        const res = await fetch('/api/stream/status?t=' + Date.now());
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        
+        isStreamLive = !!data.is_live;
+        lastFrameEpoch = data.last_frame_epoch || 0;
+        liveSinceEpoch = data.is_live ? (data.live_since_epoch || 0) : 0;
+        updateStreamHUD(data, data.age_seconds);
+        paintLiveFor();
+      } catch (err) {
+        // Fallback calculation if status endpoint is offline
+        updateStreamHUDFallback();
+      }
+    }
+
+    function updateStreamHUD(data, ageSec) {
+      const pill = document.getElementById('stream-status-pill');
+      const dot = document.getElementById('status-pulse-dot');
+      const text = document.getElementById('status-text');
+      const overlay = document.getElementById('stale-warning-overlay');
+      const timeStaleEl = document.getElementById('stale-timestamp');
+
+      if (data.is_live || (ageSec !== null && ageSec <= 12)) {
+        pill.className = 'inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-mono font-bold tracking-wide bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 shadow-lg';
+        dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse-dot';
+        text.innerText = 'LIVE';
+        overlay.classList.add('hidden');
+      } else {
+        pill.className = 'inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-mono font-bold tracking-wide bg-rose-500/20 border border-rose-500/40 text-rose-300';
+        dot.className = 'w-2.5 h-2.5 rounded-full bg-rose-400';
+        text.innerText = 'OFFLINE';
+
+        let ageStr = '';
+        if (ageSec !== null && ageSec > 0) {
+          if (ageSec < 60) ageStr = `${Math.round(ageSec)}s ago`;
+          else if (ageSec < 3600) ageStr = `${Math.round(ageSec / 60)}m ago`;
+          else ageStr = `${(ageSec / 3600).toFixed(1)}h ago`;
+        }
+        if (timeStaleEl) {
+          timeStaleEl.innerText = ageStr ? `Last seen ${ageStr}` : '';
+        }
+        overlay.classList.remove('hidden');
+      }
+    }
+
+    function updateStreamHUDFallback() {
+      const text = document.getElementById('status-text');
+      if (text) text.innerText = 'OFFLINE';
+    }
+
+    // ── Frame Fetch Poller ──────────────────────────────────
+    function forceRefreshFrame() {
+      const img = document.getElementById('cam-feed');
+      if (img) img.src = '/api/stream/feed?t=' + Date.now();
+      checkStreamLiveness();
+    }
+
+    const VIEWER_REFRESH_MS = 83; // 12 FPS — matches broadcaster, easy on server
+
+    function startFramePoller() {
+      if (streamPollerTimer) clearInterval(streamPollerTimer);
+      const img = document.getElementById('cam-feed');
+      let frameFetchBusy = false;
+      streamPollerTimer = setInterval(async () => {
+        if (!img || frameFetchBusy) return;
+        frameFetchBusy = true;
+        try {
+          const res = await fetch('/api/stream/feed?t=' + Date.now(), { cache: 'no-store' });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const prev = img.dataset.blobUrl;
+          img.src = url;
+          img.dataset.blobUrl = url;
+          if (prev) URL.revokeObjectURL(prev);
+        } catch (e) {
+          img.src = '/api/stream/feed?t=' + Date.now();
+        } finally {
+          frameFetchBusy = false;
+        }
+      }, VIEWER_REFRESH_MS);
+
+      // Check stream liveness status every 1.5 seconds
+      if (statusPollerTimer) clearInterval(statusPollerTimer);
+      statusPollerTimer = setInterval(checkStreamLiveness, 1500);
+      checkStreamLiveness();
+      if (liveForTimer) clearInterval(liveForTimer);
+      liveForTimer = setInterval(paintLiveFor, 15000);
+    }
+
+    // ── 2. Light Control Hub ────────────────────────────────
+    let currentLightState = 'off';
+    let lightPollTimer = null;
+
+    async function syncLightState() {
+      try {
+        const res = await fetch('/api/light/state?t=' + Date.now());
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        currentLightState = (data.state || 'off').toLowerCase();
+        renderLightUI(currentLightState);
+      } catch (e) {
+        console.warn('Light state sync failed:', e);
+      }
+    }
+
+    function renderLightUI(state) {
+      const isOn = state === 'on';
+      const input = document.getElementById('pig-light-toggle-input');
+      if (input && input.checked !== isOn) input.checked = isOn;
+      const panel = document.getElementById('light-panel');
+      if (panel) panel.classList.toggle('glass-panel-light-on', isOn);
+    }
+
+    async function playGuineaPigSqueak() {
+      const btn = document.getElementById('guineapig-squeak-btn');
+      const status = document.getElementById('guineapig-squeak-status');
+      if (btn) btn.disabled = true;
+      if (status) status.textContent = 'sending…';
+      try {
+        const res = await fetch('/api/stream/send-audio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cueId: 'guineapig_squeak' })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        if (status) status.textContent = 'queued ✓';
+        setTimeout(() => { if (status) status.textContent = ''; }, 2500);
+      } catch (e) {
+        console.warn('Guinea pig squeak failed:', e);
+        if (status) status.textContent = 'failed';
+        setTimeout(() => { if (status) status.textContent = ''; }, 3000);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function toggleLight() {
+      const newAction = currentLightState === 'on' ? 'off' : 'on';
+      currentLightState = newAction;
+      renderLightUI(newAction);
+      try {
+        const res = await fetch('/api/light', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'toggle' })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        currentLightState = (data.state || newAction).toLowerCase();
+        renderLightUI(currentLightState);
+      } catch (err) {
+        alert('Failed to toggle light: ' + err.message);
+        syncLightState();
+      }
+    }
+
+    // ── 3. Snapshot & Fullscreen Tools ──────────────────────
+    async function savePhoto() {
+      const btn = document.getElementById('snap-btn');
+      const status = document.getElementById('clip-it-status');
+      if (btn) btn.disabled = true;
+      if (status) { status.classList.remove('hidden'); status.innerText = '⏳ Saving photo…'; }
+      try {
+        const res = await fetch('/api/stream/save-photo', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        if (status) status.innerText = '✅ Photo saved';
+        loadClips();
+      } catch (err) {
+        if (status) status.innerText = '⚠️ ' + err.message;
+      } finally {
+        if (btn) btn.disabled = false;
+        setTimeout(() => { const s = document.getElementById('clip-it-status'); if (s) s.innerText = ''; }, 3000);
+      }
+    }
+
+    function fsEl() {
+      return document.fullscreenElement || document.webkitFullscreenElement || null;
+    }
+
+    async function toggleFullscreen() {
+      const box = document.getElementById('cam-viewport');
+      if (!box) return;
+      try {
+        if (fsEl()) {
+          if (document.exitFullscreen) await document.exitFullscreen();
+          else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+        } else if (box.requestFullscreen) {
+          await box.requestFullscreen();
+        } else if (box.webkitRequestFullscreen) {
+          box.webkitRequestFullscreen();
+        }
+      } catch (e) {
+        console.warn('fullscreen', e);
+      }
+    }
+
+    document.addEventListener('fullscreenchange', () => {
+      const btn = document.getElementById('fs-btn');
+      if (btn) btn.innerText = fsEl() ? '✕ Exit full screen' : '⛶ Full screen';
+    });
+    document.addEventListener('webkitfullscreenchange', () => {
+      const btn = document.getElementById('fs-btn');
+      if (btn) btn.innerText = fsEl() ? '✕ Exit full screen' : '⛶ Full screen';
+    });
+
+    // ── 4. Clip It & Vault ──────────────────────────────────
+    let CLIPS = [];
+    async function clipItFromViewer() {
+      const btn = document.getElementById('clip-it-btn');
+      const status = document.getElementById('clip-it-status');
+      if (btn) btn.disabled = true;
+      if (status) status.innerText = '⏳ Clipping last 30s…';
+      try {
+        const res = await fetch('/api/stream/clip-it', { method: 'POST' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || 'clip failed');
+        if (status) status.innerText = '✅ Clip Saved!';
+        setTimeout(() => { if (status) status.innerText = ''; }, 3000);
+        loadClips();
+      } catch (err) {
+        if (status) status.innerText = '⚠️ Clip error: ' + err.message;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function loadClips() {
+      const list = document.getElementById('clips-list');
+      if (!list) return;
+      try {
+        const res = await fetch('/api/stream/list-clips?t=' + Date.now());
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        CLIPS = await res.json();
+        renderClipsList();
+      } catch (e) {
+        list.innerHTML = '<div class="text-[11px] font-mono text-slate-500 py-3 text-center">No clips found or server offline</div>';
+      }
+    }
+
+    function renderClipsList() {
+      const list = document.getElementById('clips-list');
+      if (!list) return;
+      if (!CLIPS || CLIPS.length === 0) {
+        list.innerHTML = '<div class="text-[11px] font-mono text-slate-500 py-4 text-center">Nothing saved yet. Use Save last 30s or Save photo.</div>';
+        return;
+      }
+
+      list.innerHTML = `
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          ${CLIPS.map((c, i) => `
+            <div class="bg-black/50 border border-white/10 hover:border-amber-400 p-2 rounded-2xl flex flex-col gap-1.5 group relative">
+              <div onclick="playClip(${i})" class="aspect-video bg-slate-900 rounded-xl overflow-hidden relative cursor-pointer">
+                ${c.thumb_url ? `<img src="${c.thumb_url}" class="w-full h-full object-cover">` : `<div class="w-full h-full flex items-center justify-center text-xl">${c.kind === 'photo' ? '📸' : '🎬'}</div>`}
+              </div>
+              <div class="flex items-center justify-between gap-1">
+                <div class="text-[10px] font-mono text-slate-300 font-bold truncate">${c.kind === 'photo' ? 'Photo' : '30s clip'} · ${c.time_ago || ''}</div>
+                <button type="button" onclick="event.stopPropagation(); deleteClip(${i})" class="shrink-0 text-[10px] font-bold text-rose-400 hover:text-rose-300 px-1.5 py-0.5 rounded-md border border-rose-500/30 hover:bg-rose-500/10">Delete</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    function playClip(idx) {
+      const c = CLIPS[idx];
+      if (!c) return;
+      const stage = document.getElementById('clip-stage');
+      const host = document.getElementById('clip-player-host');
+      const name = document.getElementById('clip-now-name');
+      const meta = document.getElementById('clip-now-meta');
+      const dl = document.getElementById('clip-now-dl');
+
+      stage.classList.remove('hidden');
+      name.innerText = c.name;
+      meta.innerText = c.time_ago || '';
+      dl.href = c.url;
+      dl.download = c.name;
+
+      const isPhoto = c.kind === 'photo' || (c.mime || '').startsWith('image/');
+      host.innerHTML = isPhoto
+        ? `<img src="${c.url}" alt="" class="w-full h-full object-contain bg-black rounded-xl">`
+        : `<video src="${c.url}" controls autoplay playsinline loop class="w-full h-full object-contain bg-black rounded-xl"></video>`;
+      stage.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    async function deleteClip(idx) {
+      const c = CLIPS[idx];
+      if (!c) return;
+      await deleteClipByName(c.name);
+    }
+
+    async function deleteClipByName(name) {
+      if (!name) return;
+      if (!confirm('Delete this file?')) return;
+      try {
+        const res = await fetch('/api/stream/clip-file/' + encodeURIComponent(name), { method: 'DELETE' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok && !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        closeClipPlayer();
+        loadClips();
+      } catch (e) {
+        alert('Delete failed: ' + e.message);
+      }
+    }
+
+    function closeClipPlayer() {
+      const stage = document.getElementById('clip-stage');
+      const host = document.getElementById('clip-player-host');
+      if (host) host.innerHTML = '';
+      if (stage) stage.classList.add('hidden');
+    }
+
+    // ── Station Lifecycle ───────────────────────────────────
+    function startStationServices() {
+      updatePiggyAge();
+      startFramePoller();
+      syncLightState();
+      loadClips();
+      if (lightPollTimer) clearInterval(lightPollTimer);
+      lightPollTimer = setInterval(syncLightState, 2000);
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      checkAuth();
+      updatePiggyAge();
+    });
+  </script>
+</body>
+</html>

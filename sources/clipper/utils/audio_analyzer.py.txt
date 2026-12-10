@@ -1,0 +1,278 @@
+import numpy as np
+import librosa
+import logging
+import sys
+import time
+
+# Configure logger for this module
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[logging.StreamHandler(sys.stdout)]
+)
+logger = logging.getLogger('youtube_clipper.audio_analyzer')
+
+class AudioAnalyzer:
+    """
+    Analyzes audio signals to find segments likely to be engaging based on
+    energy, spectral characteristics, and onset strength.
+    """
+    def __init__(self, sample_rate=16000):
+        """
+        Initialize the analyzer.
+
+        Args:
+            sample_rate (int): The expected sample rate of the audio.
+                               Librosa will resample if necessary, but providing
+                               the correct one used during loading is best.
+        """
+        self.sample_rate = sample_rate
+        logger.info(f"AudioAnalyzer initialized with sample_rate={sample_rate}")
+
+    def _compute_features(self, audio_array, hop_length=512, n_fft=2048, win_length=None):
+        """
+        Compute various audio features using Librosa.
+
+        Args:
+            audio_array (np.ndarray): The mono audio time series.
+            hop_length (int): Hop length for STFT analysis.
+            n_fft (int): FFT window size.
+            win_length (int, optional): Window length for STFT. Defaults to n_fft.
+
+        Returns:
+            tuple: (rms_energy, spectral_centroid, onset_strength) normalized, hop_length used.
+                   Returns (None, None, None, None) if features cannot be computed.
+        """
+        if win_length is None:
+            win_length = n_fft # Default window length
+
+        logger.debug(f"Computing audio features with hop={hop_length}, n_fft={n_fft}, win_length={win_length}...")
+        start_time = time.time()
+        try:
+            # 1. Root Mean Square (RMS) Energy - Correlates with loudness
+            # Use frame_length = n_fft for consistency with other features
+            rms_energy = librosa.feature.rms(y=audio_array, frame_length=n_fft, hop_length=hop_length)[0]
+
+            # 2. Spectral Centroid - Correlates with "brightness"
+            spectral_centroid = librosa.feature.spectral_centroid(y=audio_array, sr=self.sample_rate, n_fft=n_fft, hop_length=hop_length, win_length=win_length)[0]
+
+            # 3. Onset Strength - Measures local increases in energy/spectral flux (transients)
+            onset_strength = librosa.onset.onset_strength(y=audio_array, sr=self.sample_rate, hop_length=hop_length, n_fft=n_fft, win_length=win_length)
+
+            # Ensure all features have the same length (they should with consistent hop_length)
+            min_len = min(len(rms_energy), len(spectral_centroid), len(onset_strength))
+            rms_energy = rms_energy[:min_len]
+            spectral_centroid = spectral_centroid[:min_len]
+            onset_strength = onset_strength[:min_len]
+
+            # Normalize each feature to the range [0, 1] for combination
+            # Add small epsilon to avoid division by zero if signal is silent
+            eps = 1e-10
+            rms_norm = (rms_energy - np.min(rms_energy)) / (np.max(rms_energy) - np.min(rms_energy) + eps)
+            centroid_norm = (spectral_centroid - np.min(spectral_centroid)) / (np.max(spectral_centroid) - np.min(spectral_centroid) + eps)
+            onset_norm = (onset_strength - np.min(onset_strength)) / (np.max(onset_strength) - np.min(onset_strength) + eps)
+
+            feature_time = time.time() - start_time
+            logger.debug(f"Feature computation took {feature_time:.2f}s")
+            return rms_norm, centroid_norm, onset_norm, hop_length # Return the hop_length used
+
+        except Exception as e:
+            logger.error(f"Error computing audio features: {str(e)}", exc_info=True)
+            return None, None, None, None
+
+
+    def find_engaging_segments(self, audio_array,
+                               energy_weight=0.4, centroid_weight=0.3, onset_weight=0.3,
+                               threshold_percentile=70,
+                               min_segment_length_sec=5.0,
+                               max_segment_length_sec=60.0,
+                               merge_gap_sec=1.5,
+                               hop_length=512, # Add analysis params here
+                               n_fft=2048,
+                               win_length=None):
+        """
+        Identifies potentially engaging segments in an audio signal.
+
+        Combines energy, spectral centroid, and onset strength. Segments above
+        a certain percentile threshold are selected, filtered by duration, and merged if close.
+
+        Args:
+            audio_array (np.ndarray): Mono audio time series.
+            energy_weight (float): Weight for RMS energy feature.
+            centroid_weight (float): Weight for spectral centroid feature.
+            onset_weight (float): Weight for onset strength feature.
+            threshold_percentile (int): Percentile of combined score to use as threshold (0-100).
+            min_segment_length_sec (float): Minimum duration for a segment to be considered.
+            max_segment_length_sec (float): Maximum duration for a segment.
+            merge_gap_sec (float): If the gap between two high-activity segments is less than this, merge them.
+            hop_length (int): Hop length for STFT analysis.
+            n_fft (int): FFT window size.
+            win_length (int, optional): Window length for STFT. Defaults to n_fft.
+
+
+        Returns:
+            list: A list of dictionaries, each representing a segment:
+                  {'start': float (seconds), 'end': float (seconds),
+                   'duration': float (seconds), 'intensity_score': float}
+                  Sorted by intensity_score (descending). Returns empty list on failure.
+        """
+        if audio_array is None or len(audio_array) == 0:
+            logger.warning("Cannot analyze empty audio array.")
+            return []
+
+        logger.info(f"Analyzing audio array (length={len(audio_array)}) for engaging segments...")
+        start_analysis_time = time.time()
+
+        # 1. Compute and Normalize Features (Pass analysis params)
+        rms_norm, centroid_norm, onset_norm, used_hop_length = self._compute_features(
+            audio_array, hop_length=hop_length, n_fft=n_fft, win_length=win_length
+        )
+        if rms_norm is None:
+            return [] # Feature computation failed
+
+        # Use the actual hop_length returned by _compute_features for time conversion
+        hop_length = used_hop_length
+
+        # 2. Combine Features
+        # Ensure weights sum roughly to 1 (or normalize if needed)
+        total_weight = energy_weight + centroid_weight + onset_weight
+        if total_weight == 0: total_weight = 1 # Avoid division by zero
+        combined_score = ( (energy_weight * rms_norm) +
+                           (centroid_weight * centroid_norm) +
+                           (onset_weight * onset_norm) ) / total_weight
+
+        logger.debug(f"Combined score calculated. Length: {len(combined_score)}")
+
+        # 3. Apply Threshold
+        if len(combined_score) == 0:
+             logger.warning("Combined score array is empty, cannot find segments.")
+             return []
+        # Use nanpercentile to handle potential NaNs, though normalization should prevent them
+        threshold = np.nanpercentile(combined_score, threshold_percentile)
+        # Ensure threshold is not NaN or Inf
+        if not np.isfinite(threshold):
+            logger.warning(f"Threshold calculation resulted in non-finite value ({threshold}). Setting threshold manually or checking input.")
+            # Fallback: maybe use the mean if percentile fails?
+            threshold = np.nanmean(combined_score) if np.isfinite(np.nanmean(combined_score)) else 0.5
+            if not np.isfinite(threshold): # If still bad, use a default
+                threshold = 0.5
+        logger.info(f"Using threshold percentile {threshold_percentile} -> threshold score = {threshold:.3f}")
+        # Boolean array indicating frames above threshold
+        high_activity_frames = combined_score > threshold
+
+        # 4. Find Continuous Segments of High Activity
+        if not np.any(high_activity_frames):
+            logger.info("No frames found above the threshold.")
+            return []
+
+        # Pad with False at ends to detect segments starting/ending at boundaries
+        padded_activity = np.concatenate(([False], high_activity_frames, [False]))
+        # Find indices where activity starts (False -> True) and ends (True -> False)
+        diffs = np.diff(padded_activity.astype(int))
+        start_indices = np.where(diffs == 1)[0] # No +1 needed due to padding
+        end_indices = np.where(diffs == -1)[0] # No adjustment needed
+
+        if len(start_indices) == 0:
+             logger.info("No contiguous segments found above threshold after diff.")
+             return []
+
+        # Convert frame indices to time using the correct hop_length
+        # Time = index * hop_length / sample_rate
+        frame_times = librosa.frames_to_time(np.arange(len(combined_score) + 1), # Need one extra time point for end
+                                             sr=self.sample_rate, hop_length=hop_length)
+
+        raw_segments = []
+        for start_idx, end_idx in zip(start_indices, end_indices):
+             # Ensure end_idx doesn't exceed frame_times length due to padding/indexing
+             start_time_sec = frame_times[start_idx]
+             end_time_sec = frame_times[min(end_idx, len(frame_times)-1)]
+             duration_sec = end_time_sec - start_time_sec
+
+             # Calculate average score for the segment
+             segment_score = np.mean(combined_score[start_idx:end_idx]) if start_idx < end_idx else 0
+
+             raw_segments.append({
+                 'start': start_time_sec,
+                 'end': end_time_sec,
+                 'duration': duration_sec,
+                 'intensity_score': segment_score
+             })
+
+        logger.info(f"Found {len(raw_segments)} raw high-activity segments.")
+
+        # 5. Merge Close Segments
+        if not raw_segments: return []
+
+        # Sort by start time first for merging
+        raw_segments.sort(key=lambda x: x['start'])
+        merged_segments = []
+        current_segment = raw_segments[0]
+
+        for next_segment in raw_segments[1:]:
+            gap = next_segment['start'] - current_segment['end']
+            if gap <= merge_gap_sec:
+                # Merge: Extend end time, recalculate duration and weighted average score
+                logger.debug(f"Merging segments: gap={gap:.2f}s <= {merge_gap_sec:.2f}s")
+                new_end = next_segment['end']
+                old_duration = current_segment['duration']
+                next_duration = next_segment['duration']
+                total_duration = new_end - current_segment['start']
+
+                # Weighted average score (more accurate than simple mean)
+                if old_duration + next_duration > 0: # Avoid division by zero
+                    current_segment['intensity_score'] = ( (current_segment['intensity_score'] * old_duration) +
+                                                          (next_segment['intensity_score'] * next_duration) ) / (old_duration + next_duration)
+                else: # Handle zero duration case (shouldn't happen with filtering)
+                     current_segment['intensity_score'] = (current_segment['intensity_score'] + next_segment['intensity_score']) / 2
+
+
+                current_segment['end'] = new_end
+                current_segment['duration'] = total_duration
+
+            else:
+                # No merge, add the completed current segment and start new one
+                merged_segments.append(current_segment)
+                current_segment = next_segment
+
+        merged_segments.append(current_segment) # Add the last segment
+
+        logger.info(f"After merging (gap <= {merge_gap_sec:.1f}s), {len(merged_segments)} segments remain.")
+
+        # 6. Filter by Duration (Min and Max Length)
+        final_segments = [
+            seg for seg in merged_segments
+            if min_segment_length_sec <= seg['duration'] <= max_segment_length_sec
+        ]
+        logger.info(f"After filtering ({min_segment_length_sec:.1f}s <= duration <= {max_segment_length_sec:.1f}s), {len(final_segments)} segments remain.")
+
+
+        # 7. Sort by Intensity Score (Descending)
+        final_segments.sort(key=lambda x: x['intensity_score'], reverse=True)
+
+        analysis_duration = time.time() - start_analysis_time
+        logger.info(f"Audio analysis finished in {analysis_duration:.2f}s. Returning {len(final_segments)} segments.")
+
+        return final_segments
+
+
+# Wrapper function (optional, but can be convenient)
+def analyze_audio(audio_array, sample_rate=16000, **kwargs):
+    """
+    Wrapper function to analyze audio using the AudioAnalyzer class.
+
+    Args:
+        audio_array (np.ndarray): Mono audio time series.
+        sample_rate (int): Sample rate of the audio array.
+        **kwargs: Additional keyword arguments passed to `find_engaging_segments`.
+                  See `AudioAnalyzer.find_engaging_segments` docstring for options.
+
+    Returns:
+        list: List of segment dictionaries, or empty list on failure.
+    """
+    try:
+        analyzer = AudioAnalyzer(sample_rate=sample_rate)
+        segments = analyzer.find_engaging_segments(audio_array, **kwargs)
+        return segments
+    except Exception as e:
+        logger.error(f"Error during audio analysis wrapper: {str(e)}", exc_info=True)
+        return [] # Return empty list on any exception during analysis

@@ -1,0 +1,240 @@
+/* ═══════════════════════════════════════════════════
+   CAL BOT — Simple Nice 3D Character
+   ═══════════════════════════════════════════════════ */
+
+:root {
+  --cal-primary-bg: #0f111a;
+  --cal-bot-bg: linear-gradient(145deg, #ff9a9e 0%, #fecfef 99%, #fecfef 100%);
+  --cal-bot-screen: #0a0e17;
+  --cal-energy-color: #00f2fe;
+  --cal-energy-glow: rgba(0, 242, 254, 0.6);
+  
+  --tilt-x: 0;
+  --tilt-y: 0;
+  --eye-x: 0;
+  --eye-y: 0;
+  --body-scale: 1;
+  --body-z-rot: 0deg;
+}
+
+/* Float Container */
+.cal-bot-float-container {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  animation: cal-float 5s ease-in-out infinite;
+  z-index: 10;
+}
+
+@keyframes cal-float {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-20px); }
+}
+
+/* Speech Bubble */
+.cal-speech-bubble {
+  position: absolute;
+  top: -70px;
+  background: white;
+  color: #1a1a2e;
+  padding: 12px 20px;
+  border-radius: 20px;
+  font-weight: bold;
+  font-size: 14px;
+  opacity: 0;
+  transform: translateY(10px) scale(0.8);
+  transition: all 0.3s cubic-bezier(0.68, -0.55, 0.265, 1.55);
+  pointer-events: none;
+  box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+  z-index: 50;
+  max-width: 200px;
+  text-align: center;
+}
+
+.cal-speech-bubble::after {
+  content: '';
+  position: absolute;
+  bottom: -8px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-width: 8px 8px 0;
+  border-style: solid;
+  border-color: white transparent transparent transparent;
+}
+
+.cal-speech-bubble.show-speech {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+/* 3D Wrapper */
+.cal-bot-3d-wrapper {
+  transform: perspective(800px) 
+             rotateY(calc(var(--tilt-x) * 1deg)) 
+             rotateX(calc(var(--tilt-y) * -1deg)) 
+             rotateZ(var(--body-z-rot))
+             scale(var(--body-scale));
+  transition: transform 0.1s linear;
+  transform-style: preserve-3d;
+  cursor: pointer;
+}
+
+/* Binder Rings */
+.cal-binder-rings {
+  display: flex;
+  justify-content: space-around;
+  width: 80px;
+  margin: 0 auto -15px auto;
+  position: relative;
+  z-index: 2;
+  transform: translateZ(20px);
+}
+
+.cal-ring {
+  width: 14px;
+  height: 34px;
+  background: linear-gradient(to bottom, #f8fafc, #94a3b8);
+  border-radius: 10px;
+  box-shadow: 0 4px 6px rgba(0,0,0,0.4);
+}
+
+/* Main Body */
+.cal-bot-body {
+  width: 150px;
+  height: 150px;
+  background: var(--cal-bot-bg);
+  border-radius: 40px;
+  box-shadow: 
+    0 25px 50px rgba(0,0,0,0.5),
+    inset 0 6px 15px rgba(255,255,255,0.9),
+    inset 0 -6px 15px rgba(0,0,0,0.2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  transform-style: preserve-3d;
+}
+
+/* Screen */
+.cal-bot-screen {
+  width: 120px;
+  height: 95px;
+  background-color: var(--cal-bot-screen);
+  border-radius: 25px;
+  box-shadow: inset 0 6px 12px rgba(0,0,0,0.8), 0 0 0 4px rgba(255,255,255,0.1);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  overflow: hidden;
+  transform: translateZ(30px);
+}
+
+/* Face Container */
+.cal-face-container {
+  transform: translate(calc(var(--eye-x) * 1px), calc(var(--eye-y) * 1px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  transition: transform 0.05s linear;
+}
+
+/* Eyes */
+.cal-eyes {
+  display: flex;
+  gap: 22px;
+  align-items: center;
+}
+
+.cal-eye {
+  width: 22px;
+  height: 34px;
+  background-color: var(--cal-energy-color);
+  border-radius: 50px;
+  box-shadow: 0 0 15px var(--cal-energy-glow), 0 0 35px var(--cal-energy-glow);
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Dynamic Mouth */
+.cal-mouth {
+  width: 12px;
+  height: 4px;
+  background-color: var(--cal-energy-color);
+  border-radius: 10px;
+  box-shadow: 0 0 10px var(--cal-energy-glow);
+  transition: all 0.1s ease;
+  opacity: 0.6;
+}
+
+/* Shadow */
+.cal-bot-shadow {
+  width: 110px;
+  height: 18px;
+  background: rgba(0, 0, 0, 0.6);
+  border-radius: 50%;
+  margin-top: 40px;
+  filter: blur(6px);
+  animation: cal-shadow-pulse 5s ease-in-out infinite;
+}
+
+@keyframes cal-shadow-pulse {
+  0%, 100% { transform: scale(1); opacity: 0.6; }
+  50% { transform: scale(0.8); opacity: 0.3; }
+}
+
+/* --- EXPRESSION STATES --- */
+
+/* Blinking */
+.cal-is-blinking .cal-eye { height: 2px !important; }
+
+/* Talking */
+.cal-is-talking .cal-mouth {
+  width: 24px;
+  height: 14px;
+  border-radius: 12px 12px 20px 20px;
+  opacity: 1;
+  animation: cal-talk-waveform 0.15s infinite alternate;
+}
+
+@keyframes cal-talk-waveform {
+  0% { height: 4px; width: 20px; }
+  100% { height: 16px; width: 24px; }
+}
+
+/* Curious */
+.cal-state-curious {
+  --body-z-rot: 15deg !important;
+}
+.cal-state-curious .cal-eye-left { height: 40px; width: 26px; }
+.cal-state-curious .cal-eye-right { height: 16px; width: 16px; transform: translateY(-5px); }
+.cal-state-curious .cal-mouth { width: 6px; height: 6px; transform: translateX(5px); }
+
+/* Happy */
+.cal-state-happy {
+  --body-scale: 1.1 !important;
+  --body-z-rot: -5deg !important;
+}
+.cal-state-happy .cal-eye {
+  height: 14px;
+  width: 26px;
+  border-radius: 20px 20px 0 0;
+  background-color: transparent;
+  border-top: 6px solid var(--cal-energy-color);
+  box-shadow: none;
+  filter: drop-shadow(0 -2px 8px var(--cal-energy-glow));
+  transform: translateY(-5px);
+}
+.cal-state-happy .cal-mouth {
+  width: 30px;
+  height: 10px;
+  border-radius: 0 0 20px 20px;
+}
+
+/* Thinking */
+.cal-state-thinking .cal-eye { height: 10px; border-radius: 5px; }
+.cal-state-thinking .cal-eye-left { transform: translateY(-6px); }
+.cal-state-thinking .cal-eye-right { transform: translateY(6px); }
+.cal-state-thinking .cal-mouth { width: 16px; transform: translateX(-4px); }

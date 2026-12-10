@@ -1,0 +1,150 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Orbitron", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-void: #07070f;
+  --color-panel: #0e0e1a;
+  --color-panel-2: #141428;
+  --color-cyan: #22d3ee;
+  --color-violet: #a855f7;
+  --color-pink: #ec4899;
+  --color-mint: #34d399;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-body);
+  background: var(--color-void);
+  color: #e8e8f5;
+  overflow: hidden;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--color-violet) 50%, transparent);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+.glow-cyan {
+  text-shadow: 0 0 12px color-mix(in oklab, var(--color-cyan) 70%, transparent);
+}
+
+.glow-pink {
+  text-shadow: 0 0 12px color-mix(in oklab, var(--color-pink) 70%, transparent);
+}
+
+.panel {
+  background: linear-gradient(160deg, color-mix(in oklab, var(--color-panel) 92%, #1a1030), var(--color-panel));
+  border: 1px solid color-mix(in oklab, var(--color-violet) 25%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--color-cyan) 8%, transparent) inset,
+    0 20px 60px rgba(0, 0, 0, 0.45);
+}
+
+.btn-neon {
+  background: linear-gradient(120deg, #7c3aed, #db2777 55%, #0891b2);
+  color: white;
+  font-weight: 600;
+  border: none;
+  cursor: pointer;
+  transition: transform 0.15s ease, filter 0.15s ease, opacity 0.15s ease;
+  box-shadow: 0 0 24px color-mix(in oklab, var(--color-pink) 35%, transparent);
+}
+
+.btn-neon:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+}
+
+.btn-neon:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.btn-ghost {
+  background: color-mix(in oklab, var(--color-panel-2) 80%, transparent);
+  border: 1px solid color-mix(in oklab, var(--color-cyan) 25%, transparent);
+  color: #dbeafe;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-ghost:hover {
+  background: color-mix(in oklab, var(--color-violet) 20%, var(--color-panel-2));
+  border-color: color-mix(in oklab, var(--color-pink) 40%, transparent);
+}
+
+.input-neon {
+  width: 100%;
+  background: #0a0a14;
+  border: 1px solid color-mix(in oklab, var(--color-violet) 30%, transparent);
+  color: #f1f5f9;
+  border-radius: 0.75rem;
+  padding: 0.65rem 0.85rem;
+  outline: none;
+  font-family: var(--font-body);
+}
+
+.input-neon:focus {
+  border-color: var(--color-cyan);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-cyan) 20%, transparent);
+}
+
+.scrollbar-thin::-webkit-scrollbar {
+  width: 6px;
+}
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--color-violet) 45%, transparent);
+  border-radius: 99px;
+}
+
+@keyframes float-particle {
+  0% { transform: translateY(0) translateX(0); opacity: 0.2; }
+  50% { opacity: 0.7; }
+  100% { transform: translateY(-100vh) translateX(20px); opacity: 0; }
+}
+
+@keyframes pulse-ring {
+  0% { transform: scale(0.9); opacity: 0.7; }
+  100% { transform: scale(1.35); opacity: 0; }
+}
+
+@keyframes shimmer {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+.stability-bar {
+  background: linear-gradient(90deg, #22d3ee, #a855f7, #ec4899, #22d3ee);
+  background-size: 200% 100%;
+  animation: shimmer 3s linear infinite;
+}
+
+.particle {
+  position: absolute;
+  width: 2px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-cyan);
+  animation: float-particle linear infinite;
+  pointer-events: none;
+}

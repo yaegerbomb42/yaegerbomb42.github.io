@@ -1,0 +1,516 @@
+/** Hand-crafted rich lesson overrides for flagship geography modules. */
+
+function getGeographyOverrides() {
+  return {
+    'geography-physical': {
+      sections: [
+        {
+          id: 'geo-phys-1',
+          title: "Earth's Structure & Plate Tectonics",
+          order: 1,
+          duration: '20 min',
+          type: 'concept',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Earth is a dynamic planet. Internal heat drives plate movement, building mountains, triggering earthquakes, and shaping oceans over geologic time.',
+            mainContent: `**Layers of Earth:**
+- **Crust** — thin, solid rock (continental: granite, thicker; oceanic: basalt, thinner)
+- **Mantle** — mostly solid but flows slowly (convection)
+- **Outer core** — liquid iron/nickel (generates magnetic field)
+- **Inner core** — solid due to extreme pressure
+
+**Plate tectonics theory** (1960s synthesis): Lithosphere divided into plates floating on asthenosphere. Boundaries:
+- **Divergent** — plates separate (mid-ocean ridges, rift valleys)
+- **Convergent** — plates collide (subduction zones, mountain building)
+- **Transform** — plates slide past (San Andreas Fault)
+
+**Evidence:** Continental fit (Wegener), matching fossils across oceans, seafloor spreading, earthquake/volcano patterns, paleomagnetism.
+
+Processes at boundaries explain Ring of Fire volcanism, Himalayan uplift (India into Asia), and Atlantic widening.`,
+            keyTakeaways: [
+              'Plates move centimeters per year driven by mantle convection',
+              'Boundary type determines earthquakes, volcanoes, and landforms',
+              'Continental drift is explained by plate tectonics',
+              'Earth\'s surface is constantly being recycled',
+            ],
+            practiceProblems: [
+              {
+                question: 'Which boundary type is associated with mid-ocean ridges?',
+                options: ['Convergent', 'Divergent', 'Transform', 'Subduction'],
+                correct: 1,
+                explanation: 'At divergent boundaries, plates move apart and new crust forms at ridges.',
+              },
+              {
+                question: 'The Himalayas formed primarily from:',
+                options: [
+                  'A divergent boundary in the ocean',
+                  'Collision of the Indian and Eurasian plates',
+                  'Transform fault sliding',
+                  'Glacial deposition',
+                ],
+                correct: 1,
+                explanation: 'Continental-continental convergence uplifted the Himalayan range.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'geo-phys-2',
+          title: 'Weathering, Erosion & Landforms',
+          order: 2,
+          duration: '25 min',
+          type: 'concept',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Rocks break down and sediments move — sculpting valleys, coastlines, and plains through processes operating over millions of years.',
+            mainContent: `**Weathering** breaks rock in place:
+- **Mechanical** — frost wedging, root growth, exfoliation (no chemical change)
+- **Chemical** — oxidation, hydrolysis, carbonation (minerals transform)
+
+**Erosion** transports weathered material via agents: water, wind, ice (glaciers), gravity (mass wasting).
+
+**Deposition** drops sediments when energy decreases — deltas, alluvial fans, sand dunes, moraines.
+
+**Landform examples:**
+- **Fluvial** — V-shaped valleys, meanders, oxbow lakes, grand canyons
+- **Glacial** — U-shaped valleys, fjords, drumlins, eskers
+- **Coastal** — sea stacks, beaches, barrier islands
+- **Karst** — caves and sinkholes in soluble limestone
+
+**Soil formation** depends on climate, parent rock, topography, organisms, and time (CLORPT factors). Topsoil loss from deforestation and intensive agriculture is a major environmental concern.`,
+            keyTakeaways: [
+              'Weathering precedes erosion and deposition',
+              'Each erosional agent creates distinctive landforms',
+              'Rates depend on climate, rock type, and vegetation',
+              'Human activity can accelerate erosion dramatically',
+            ],
+            practiceProblems: [
+              {
+                question: 'Frost wedging is an example of:',
+                options: ['Chemical weathering', 'Mechanical weathering', 'Deposition', 'Metamorphism'],
+                correct: 1,
+                explanation: 'Water freezes and expands in cracks, breaking rock without altering chemistry.',
+              },
+              {
+                question: 'A U-shaped valley is most likely carved by:',
+                options: ['River erosion', 'Glacial erosion', 'Wind erosion', 'Wave action'],
+                correct: 1,
+                explanation: 'Glaciers scrape and pluck rock, creating characteristic U-shaped valleys.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'geo-phys-3',
+          title: 'Climate Systems & Classification',
+          order: 3,
+          duration: '25 min',
+          type: 'walkthrough',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Climate is long-term weather patterns driven by solar energy, atmospheric circulation, ocean currents, and topography — not the same as day-to-day weather.',
+            mainContent: `**Energy balance:** Equator receives more direct solar radiation than poles. Heat redistribution via atmospheric and oceanic circulation prevents extreme polar heating and equatorial overheating.
+
+**Global circulation cells:** Hadley (0–30°), Ferrel (30–60°), Polar (60–90°). Intertropical Convergence Zone (ITCZ) brings heavy rain near equator. Subtropical highs (~30°) create deserts.
+
+**Ocean currents:** Gulf Stream warms Western Europe; cold California current keeps coast cooler and drier. El Niño-Southern Oscillation (ENSO) disrupts normal Pacific patterns globally.
+
+**Köppen classification** uses temperature and precipitation:
+- **Tropical (A)** — rainforests, savannas
+- **Dry (B)** — deserts and steppes
+- **Temperate (C)** — mild winters
+- **Continental (D)** — cold winters
+- **Polar (E)** — tundra, ice caps
+
+**Altitude and coastality** modify climate: orographic lift creates rain shadows; maritime climates have smaller temperature ranges.`,
+            keyTakeaways: [
+              'Climate reflects long-term patterns, not daily weather',
+              'Latitude and circulation cells drive global patterns',
+              'Oceans store and transport heat globally',
+              'Local factors (elevation, coasts) modify regional climate',
+            ],
+            practiceProblems: [
+              {
+                question: 'Deserts often form near 30° latitude because of:',
+                options: [
+                  'Polar cold air sinking',
+                  'Subtropical high-pressure zones with sinking dry air',
+                  'Constant rainfall',
+                  'Ocean currents only',
+                ],
+                correct: 1,
+                explanation: 'Hadley cell descent at ~30° inhibits cloud formation and precipitation.',
+              },
+              {
+                question: 'El Niño events are characterized by:',
+                options: [
+                  'Cooler-than-normal eastern Pacific waters',
+                  'Warmer-than-normal eastern Pacific waters and disrupted weather patterns',
+                  'Permanent ice age conditions',
+                  'No effect on weather',
+                ],
+                correct: 1,
+                explanation: 'El Niño warms the eastern tropical Pacific, shifting jet streams and rainfall.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'geo-phys-4',
+          title: 'Biomes & the Water Cycle',
+          order: 4,
+          duration: '30 min',
+          type: 'exercise',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Biomes are large-scale ecological regions defined by climate, vegetation, and wildlife. The water cycle connects atmosphere, land, and oceans in a continuous loop.',
+            mainContent: `**Major terrestrial biomes:**
+- **Tropical rainforest** — high biodiversity, constant warmth and rain
+- **Savanna** — grassland with scattered trees; wet/dry seasons
+- **Desert** — extreme aridity; adapted plants and nocturnal animals
+- **Temperate forest** — deciduous or evergreen; four seasons
+- **Taiga (boreal forest)** — conifers; long cold winters
+- **Tundra** — permafrost; low vegetation; vulnerable to warming
+- **Grassland** — prairies/steppes; fertile soils, agriculture
+
+**Water cycle processes:** evaporation, transpiration (evapotranspiration), condensation, precipitation, infiltration, runoff, groundwater flow. Human dams, irrigation, and deforestation alter natural flows.
+
+**Aquatic biomes:** freshwater (lakes, rivers, wetlands) and marine (coral reefs, open ocean, estuaries). Wetlands act as natural filters and flood buffers.`,
+            keyTakeaways: [
+              'Biomes map closely to climate zones',
+              'Biodiversity tends to peak in tropical rainforests',
+              'Water cycle connects all Earth systems',
+              'Human activity disrupts natural hydrological balance',
+            ],
+            practiceProblems: [
+              {
+                question: 'Which biome is characterized by permafrost and low-growing vegetation?',
+                options: ['Savanna', 'Tundra', 'Tropical rainforest', 'Desert'],
+                correct: 1,
+                explanation: 'Tundra exists at high latitudes/elevations with permanently frozen subsoil.',
+              },
+              {
+                question: 'Transpiration is:',
+                options: [
+                  'Water vapor released by plants',
+                  'Water flowing in rivers',
+                  'Rain falling from clouds',
+                  'Groundwater in aquifers',
+                ],
+                correct: 0,
+                explanation: 'Plants release water vapor through stomata — a key part of evapotranspiration.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'geo-phys-5',
+          title: 'Physical Geography Assessment',
+          order: 5,
+          duration: '20 min',
+          type: 'quiz',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Connect Earth\'s internal processes, surface sculpting, climate patterns, and biomes to explain the physical geography of any region.',
+            mainContent: `Synthesis approach: pick any location and explain:
+1. Tectonic setting (earthquakes, volcanoes, mountains?)
+2. Dominant erosion/deposition processes
+3. Climate classification and why
+4. Resulting biome and human implications
+
+Physical geography underpins resource distribution, hazard risk, and agricultural potential.`,
+            keyTakeaways: [
+              'Processes interact across scales from global to local',
+              'Climate and landforms constrain human settlement',
+              'Systems thinking links geology, climate, water, and life',
+            ],
+            practiceProblems: [
+              {
+                question: 'A rain shadow desert forms when:',
+                options: [
+                  'Cold ocean currents cool the coast',
+                  'Moist air rises over mountains and descends dry on the leeward side',
+                  'Plates diverge at mid-ocean ridges',
+                  'Glaciers deposit sediment',
+                ],
+                correct: 1,
+                explanation: 'Orographic lift precipitates moisture windward; leeward air is dry.',
+              },
+              {
+                question: 'Which pair correctly links process and landform?',
+                options: [
+                  'Glacier — V-shaped valley',
+                  'River — delta deposition',
+                  'Wind — mid-ocean ridge',
+                  'Subduction — rift valley',
+                ],
+                correct: 1,
+                explanation: 'Rivers deposit sediments at mouths where velocity drops, forming deltas.',
+              },
+            ],
+          },
+        },
+      ],
+    },
+    'geography-human': {
+      sections: [
+        {
+          id: 'geo-hum-1',
+          title: 'Population Geography & Demographics',
+          order: 1,
+          duration: '20 min',
+          type: 'concept',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Where people live, how populations grow, and how age structures shift — demographics reveal a society\'s past constraints and future challenges.',
+            mainContent: `**Population distribution** is uneven: dense along coasts, river valleys, and temperate zones; sparse in deserts, high mountains, and extreme latitudes. Physical geography and economic opportunity both explain patterns.
+
+**Demographic transition model (DTM):**
+1. High birth and death rates (pre-industrial)
+2. Death rates fall (health improvements)
+3. Birth rates fall (urbanization, education)
+4. Low birth and death rates (stable or declining)
+
+**Population pyramids** visualize age-sex structure:
+- **Expansive** — wide base (high fertility, developing nations)
+- **Stationary** — uniform (stable population)
+- **Constrictive** — narrow base (aging, low fertility — Japan, Germany)
+
+**Key metrics:** crude birth/death rate, natural increase rate, doubling time (Rule of 70), dependency ratio, Total Fertility Rate (replacement ≈ 2.1).
+
+**Malthus vs. Boserup:** Can food supply keep pace with population? Technology and distribution matter as much as absolute numbers.`,
+            keyTakeaways: [
+              'Population distribution reflects physical and economic geography',
+              'DTM links development to birth/death rate changes',
+              'Pyramids reveal aging vs. youth bulge challenges',
+              'Replacement-level fertility varies with mortality conditions',
+            ],
+            practiceProblems: [
+              {
+                question: 'A constrictive population pyramid indicates:',
+                options: [
+                  'High birth rates and young population',
+                  'Aging population with below-replacement fertility',
+                  'Equal numbers in every age group',
+                  'No migration ever occurs',
+                ],
+                correct: 1,
+                explanation: 'A narrow base means fewer children than older cohorts — typical of aging societies.',
+              },
+              {
+                question: 'Stage 2 of the demographic transition is characterized by:',
+                options: [
+                  'High birth and high death rates',
+                  'Falling death rates with high birth rates (rapid growth)',
+                  'Low birth and low death rates',
+                  'Zero population growth only',
+                ],
+                correct: 1,
+                explanation: 'Death rates drop first due to medical advances while birth rates remain high.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'geo-hum-2',
+          title: 'Migration & Cultural Diffusion',
+          order: 2,
+          duration: '25 min',
+          type: 'concept',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Human movement reshapes populations and spreads ideas, languages, and technologies — voluntary and forced migrations leave lasting geographic imprints.',
+            mainContent: `**Push factors** drive people away: war, persecution, poverty, environmental disaster, lack of opportunity.
+
+**Pull factors** attract: jobs, education, political freedom, family reunification, safer environment.
+
+**Ravenstein's laws of migration:** Most migrants move short distances; each migration stream produces a counterstream; long-distance migrants prefer major economic centers; urban areas attract more than rural; young adults migrate most.
+
+**Types:** internal (rural-to-urban) vs. international; voluntary vs. forced (refugees, internally displaced persons); seasonal and guest worker migration.
+
+**Cultural diffusion:** relocation (people carry culture) and expansion (ideas spread while origin remains — contagious or hierarchical). Examples: language spread of English, diffusion of agricultural techniques, globalization of cuisine and media.
+
+**Barriers:** borders, quotas, xenophobia, distance decay. Remittances (money sent home) significantly affect developing economies.`,
+            keyTakeaways: [
+              'Migration results from push-pull interactions',
+              'Forced migration creates humanitarian and political crises',
+              'Diffusion spreads cultural traits through contact',
+              'Migration patterns leave demographic and economic legacies',
+            ],
+            practiceProblems: [
+              {
+                question: 'A Syrian family fleeing civil war to Turkey is best classified as:',
+                options: ['Voluntary economic migrant', 'Refugee (forced migrant)', 'Guest worker', 'Internal migrant only'],
+                correct: 1,
+                explanation: 'Refugees flee persecution or violence and cannot safely return home.',
+              },
+              {
+                question: 'When McDonald\'s spreads to new countries while remaining headquartered in the U.S., this is:',
+                options: [
+                  'Relocation diffusion only',
+                  'Expansion diffusion',
+                  'No diffusion occurring',
+                  'Environmental determinism',
+                ],
+                correct: 1,
+                explanation: 'Expansion diffusion spreads from a hearth without the origin losing the trait.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'geo-hum-3',
+          title: 'Urbanization & City Structure',
+          order: 3,
+          duration: '30 min',
+          type: 'walkthrough',
+          status: 'not-started',
+          content: {
+            introduction:
+              'More than half of humanity now lives in cities. Urbanization transforms economies, environments, and social structures at unprecedented scale.',
+            mainContent: `**Urbanization drivers:** industrialization, agricultural mechanization (rural surplus labor), centralized services, perceived opportunity.
+
+**Models of city structure:**
+- **Burgess concentric zone** — CBD center, transition zone, working-class, middle-class, commuter zone
+- **Hoyt sector model** — wedges along transportation routes
+- **Multiple nuclei** — several centers (CBD, industrial parks, edge cities)
+
+**Global variations:** primate cities dominate some countries (Paris, Bangkok); megacities (10M+) concentrate in Asia, Africa, Latin America; informal settlements (favelas, slums) house billions with inadequate infrastructure.
+
+**Urban challenges:** sprawl, traffic congestion, air pollution, heat islands, affordable housing shortages, segregation, gentrification.
+
+**Smart growth & sustainable cities:** transit-oriented development, green space, mixed-use zoning, waste management, climate resilience planning.`,
+            keyTakeaways: [
+              'Urbanization is accelerating in developing world',
+              'City models help explain spatial patterns within metros',
+              'Informal settlements reflect rapid urban growth without planning',
+              'Sustainable design addresses environmental and equity issues',
+            ],
+            practiceProblems: [
+              {
+                question: 'In Burgess\'s concentric zone model, the Central Business District (CBD) is located:',
+                options: ['At the urban fringe', 'At the center of the city', 'In a sector along a highway', 'Outside the city entirely'],
+                correct: 1,
+                explanation: 'Burgess placed the CBD at the core with rings radiating outward.',
+              },
+              {
+                question: 'A "primate city" is one that:',
+                options: [
+                  'Is the smallest in a country',
+                  'Is dramatically larger than the next largest city in its country',
+                  'Has no suburbs',
+                  'Exists only in Europe',
+                ],
+                correct: 1,
+                explanation: 'Primate cities dominate national urban systems (e.g., London, Mexico City).',
+              },
+            ],
+          },
+        },
+        {
+          id: 'geo-hum-4',
+          title: 'Development, Resources & Globalization',
+          order: 4,
+          duration: '30 min',
+          type: 'exercise',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Human geography examines how nations develop unevenly, how resources create wealth and conflict, and how globalization connects economies and cultures.',
+            mainContent: `**Development indicators:** GDP per capita alone is insufficient. HDI combines life expectancy, education, and income. GII measures gender inequality. Multiple indices reveal complexity.
+
+**Core-periphery model:** Core countries (North America, Western Europe, East Asia hubs) control capital and technology; periphery provides raw materials and labor; semi-periphery bridges both (Brazil, India).
+
+**Resource geography:** fossil fuels, minerals, freshwater, arable land. Resource curse — abundant resources may fuel corruption and conflict rather than broad development.
+
+**Globalization:** increased trade, communication, and cultural exchange. Supply chains span continents (semiconductor fabrication, garment manufacturing). Benefits and costs distribute unevenly.
+
+**Sustainability:** SDGs (Sustainable Development Goals) address poverty, climate, inequality. Local actions — fair trade, renewable energy transitions — interact with global policy.`,
+            keyTakeaways: [
+              'Development is multidimensional, not just economic output',
+              'Global inequality has historical and geographic roots',
+              'Resource distribution shapes geopolitics',
+              'Globalization connects but does not equalize',
+            ],
+            practiceProblems: [
+              {
+                question: 'The Human Development Index (HDI) includes all EXCEPT:',
+                options: ['Life expectancy', 'Years of schooling', 'GDP per capita', 'Military spending'],
+                correct: 3,
+                explanation: 'HDI combines health, education, and standard of living — not military expenditure.',
+              },
+              {
+                question: 'The "resource curse" suggests that countries rich in natural resources may:',
+                options: [
+                  'Always become democratic',
+                  'Experience corruption and slower development despite wealth',
+                  'Have no need for trade',
+                  'Avoid all conflict',
+                ],
+                correct: 1,
+                explanation: 'Resource wealth can enable autocracy, Dutch disease, and conflict over rents.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'geo-hum-5',
+          title: 'Human Geography Assessment',
+          order: 5,
+          duration: '20 min',
+          type: 'quiz',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Apply population analysis, migration theory, urban models, and development frameworks to interpret real-world geographic patterns.',
+            mainContent: `Case study method: select a country or city and analyze:
+- Demographic stage and pyramid shape
+- Major migration flows (in/out)
+- Urban structure and challenges
+- Development indicators and global connections
+
+Human geography links people, place, and power — essential for policy on climate migration, housing, and equitable development.`,
+            keyTakeaways: [
+              'Human and physical geography interact constantly',
+              'Models simplify reality but guide analysis',
+              'Geographic literacy supports informed citizenship',
+            ],
+            practiceProblems: [
+              {
+                question: 'Japan\'s primary demographic challenge today is:',
+                options: [
+                  'Youth bulge and overpopulation',
+                  'Aging population and workforce shrinkage',
+                  'Mass emigration of all citizens',
+                  'Zero urbanization',
+                ],
+                correct: 1,
+                explanation: 'Low fertility and long life expectancy create an aging, shrinking population.',
+              },
+              {
+                question: 'Which best describes globalization\'s geographic impact?',
+                options: [
+                  'All regions benefit equally',
+                  'Increased interconnectedness with uneven benefits and costs',
+                  'Complete isolation of nations',
+                  'End of all cultural differences',
+                ],
+                correct: 1,
+                explanation: 'Globalization connects economies but advantages and disruptions distribute unevenly.',
+              },
+            ],
+          },
+        },
+      ],
+    },
+  };
+}
+
+module.exports = { getGeographyOverrides };

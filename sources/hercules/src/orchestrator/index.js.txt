@@ -1,0 +1,7 @@
+/**
+ * HERCULES - Orchestrator Module Index
+ */
+
+export { Orchestrator, getOrchestrator } from './orchestrator.js';
+export { HierarchyManager } from './hierarchy-manager.js';
+export { GitCoordinator } from './git-coordinator.js';

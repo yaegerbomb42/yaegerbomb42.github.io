@@ -1,0 +1,1172 @@
+/**
+ * Calendar AI Service - SwarmConnect cloud routing (DeepSeek V4 Flash)
+ * Fallback: Local Ollama for offline/privacy use cases
+ */
+import { localBrainService } from './localBrainService.js';
+import { parseNaturalLanguageTime } from '../utils/dateUtils.js';
+import { parseTimeRangeToDates } from '../utils/timeParser.js';
+import { EVENT_CATEGORIES, sanitizeDraft } from '../utils/eventSchema.js';
+import { AIParseError, AIServiceError } from '../utils/errors.js';
+import { logger } from '../utils/logger.js';
+
+// SwarmConnect API Configuration
+const SWARMCONNECT_DIRECT_URL = 'https://147-224-158-118.sslip.io/api/v1/chat/completions';
+const SWARMCONNECT_TOKEN = 'yaeger';
+
+const resolveSwarmConnectApiUrl = () => {
+  return import.meta.env.VITE_SWARMCONNECT_API_URL || SWARMCONNECT_DIRECT_URL;
+};
+
+import { GoogleGenerativeAI } from '@google/generative-ai';
+import { chatOllama } from './ollamaService.js';
+import { supportsImageUpload, getImageUploadBlockedMessage } from '../utils/aiCapabilities.js';
+
+export class GeminiService {
+  constructor() {
+    this.isInitialized = true;
+    this.personality = 'professional';
+    this.provider = localStorage.getItem('cal-ai-provider') || 'swarmconnect'; 
+    this.useSwarmConnect = (this.provider === 'swarmconnect');
+    this.apiKey = null;
+    this.genAI = null;
+  }
+
+  setProvider(provider) {
+    this.provider = provider;
+    this.useSwarmConnect = (provider === 'swarmconnect');
+    localStorage.setItem('cal-ai-provider', provider);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('cal-ai-provider-changed', { detail: { provider } }));
+    }
+    logger.info(`Calendar AI Provider changed to: ${provider}`);
+  }
+
+  async generateCompletion(messages, options = {}) {
+    if (this.provider === 'ollama') {
+      let baseUrl = localStorage.getItem('calai-ollama-baseurl') || 'http://localhost:11434';
+      let model = localStorage.getItem('calai-ollama-model') || 'llama3';
+      
+      const cleanMessages = messages.map(m => ({
+        role: m.role === 'ai' ? 'assistant' : m.role,
+        content: m.content
+      }));
+      
+      return await chatOllama(cleanMessages, { baseUrl, model, ...options });
+    }
+
+    if (this.useSwarmConnect) {
+      return this.callSwarmConnect(messages, options);
+    } else {
+      if (!this.genAI) {
+        throw new Error('Gemini API client not initialized. Please configure your key in settings.');
+      }
+      
+      const modelName = options.preference === 'smartest' ? 'gemini-1.5-pro' : 'gemini-1.5-flash';
+      const model = this.genAI.getGenerativeModel({ model: modelName });
+      
+      const systemMessage = messages.find(m => m.role === 'system');
+      const chatMessages = messages.filter(m => m.role !== 'system');
+      
+      const contents = chatMessages.map(m => ({
+        role: m.role === 'assistant' || m.role === 'ai' ? 'model' : 'user',
+        parts: [{ text: m.content }]
+      }));
+      
+      const config = {
+        temperature: options.temperature ?? 0.3,
+        maxOutputTokens: options.maxTokens ?? 2048,
+      };
+      
+      if (systemMessage) {
+        config.systemInstruction = systemMessage.content;
+      }
+      
+      const result = await model.generateContent({
+        contents,
+        generationConfig: config
+      });
+      
+      const response = await result.response;
+      return response.text();
+    }
+  }
+
+  /**
+   * Call SwarmConnect API with OpenAI-compatible format
+   * @param {Array} messages - Array of message objects with role and content
+   * @param {Object} options - Additional options (temperature, preference, stream, etc.)
+   * @returns {Promise<string>} - Response text
+   */
+  async callSwarmConnect(messages, options = {}) {
+    const {
+      temperature = 0.3,
+      stream = false,
+      maxTokens = 2048
+    } = options;
+
+    try {
+      const response = await fetch(resolveSwarmConnectApiUrl(), {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${SWARMCONNECT_TOKEN}`,
+          'Content-Type': 'application/json',
+          'X-Preference': 'balanced',
+          'X-App-Name': 'cal'
+        },
+        body: JSON.stringify({
+          model: 'deepseek-v4-flash',
+          messages: messages,
+          temperature: temperature,
+          max_tokens: maxTokens,
+          stream: stream
+        })
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`SwarmConnect API error: ${response.status} - ${errorText}`);
+      }
+
+      const data = await response.json();
+      
+      if (data.choices && data.choices[0] && data.choices[0].message) {
+        return data.choices[0].message.content;
+      }
+      
+      throw new Error('No message returned from SwarmConnect');
+    } catch (error) {
+      logger.error('SwarmConnect API error', { error });
+      throw error;
+    }
+  }
+
+  /**
+   * Call SwarmConnect Azure OpenAI Vision API for image processing
+   * @param {Array} imageDataUrls - Array of base64 data URLs
+   * @param {string} prompt - Text prompt for the vision model
+   * @returns {Promise<string>} - Response text
+   */
+  async callSwarmConnectVision(imageDataUrls, prompt) {
+    const AZURE_VISION_URL = 'https://147-224-158-118.sslip.io/api/v1/responses';
+    const AZURE_VISION_TOKEN = 'yaeger';
+    const AZURE_MODEL = 'smart-fast';
+
+    try {
+      const content = imageDataUrls.map((url) => {
+        const base64Data = String(url).split(',')[1] || '';
+        return {
+          type: 'input_image',
+          image_url: `data:image/jpeg;base64,${base64Data}`
+        };
+      });
+
+      content.unshift({
+        type: 'input_text',
+        text: prompt
+      });
+
+      const response = await fetch(AZURE_VISION_URL, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${AZURE_VISION_TOKEN}`,
+          'Content-Type': 'application/json',
+          'X-Preference': 'balanced',
+          'X-App-Name': 'cal'
+        },
+        body: JSON.stringify({
+          model: AZURE_MODEL,
+          input: [
+            {
+              role: 'user',
+              content: content
+            }
+          ]
+        })
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Azure Vision API error: ${response.status} - ${errorText}`);
+      }
+
+      const data = await response.json();
+      
+      // Extract text from Responses API format
+      if (data.output && Array.isArray(data.output)) {
+        const textOutput = data.output.find(item => item.type === 'message');
+        if (textOutput && textOutput.content && Array.isArray(textOutput.content)) {
+          const textPart = textOutput.content.find(part => part.type === 'output_text');
+          if (textPart && textPart.text) {
+            return textPart.text;
+          }
+        }
+      }
+
+      throw new Error('No valid response from Azure Vision API');
+    } catch (error) {
+      logger.error('Azure Vision API error', { error });
+      throw error;
+    }
+  }
+
+  // TEMPORARILY DISABLED - Now using SwarmConnect with Azure Foundry
+  // WatsonX integration kept for potential future use
+  /*
+  shouldUseWatsonX(isPaidImport = false) {
+    const apiKey = import.meta.env.VITE_IBM_WATSONX_API_KEY;
+    if (!apiKey) return false;
+
+    if (isPaidImport) return true;
+
+    try {
+      const currentUser = firebaseService?.auth?.currentUser;
+      if (currentUser?.metadata?.creationTime) {
+        const createdAt = new Date(currentUser.metadata.creationTime).getTime();
+        const oneDayMs = 24 * 60 * 60 * 1000;
+        if ((Date.now() - createdAt) < oneDayMs) {
+          return true;
+        }
+      }
+    } catch (e) {
+      logger.warn('Failed to check user creation time', { error: e });
+    }
+
+    if (localStorage.getItem('cal-force-watsonx') === 'true') {
+      return true;
+    }
+
+    return false;
+  }
+
+  async getWatsonXToken() {
+    const apiKey = import.meta.env.VITE_IBM_WATSONX_API_KEY;
+    if (!apiKey) {
+      throw new Error('WatsonX API key not configured');
+    }
+
+    if (this.watsonxToken && Date.now() < this.watsonxTokenExpiry - 60000) {
+      return this.watsonxToken;
+    }
+
+    const response = await fetch('https://iam.cloud.ibm.com/identity/token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Accept': 'application/json'
+      },
+      body: `grant_type=urn:ibm:params:oauth:grant-type:apikey&apikey=${encodeURIComponent(apiKey)}`
+    });
+
+    if (!response.ok) {
+      throw new Error(`Failed to get IAM token: ${response.statusText}`);
+    }
+
+    const data = await response.json();
+    this.watsonxToken = data.access_token;
+    this.watsonxTokenExpiry = Date.now() + (data.expires_in * 1000);
+    return this.watsonxToken;
+  }
+
+  async chatWithWatsonX(messages) {
+    try {
+      const token = await this.getWatsonXToken();
+      const projectId = import.meta.env.VITE_IBM_WATSONX_PROJECT_ID || "f0d4e72f-af40-4e57-9261-3180d30a2123";
+
+      const payload = {
+        model_id: "openai/gpt-oss-120b",
+        project_id: projectId,
+        messages: messages,
+        temperature: 0.2,
+        max_tokens: 1024
+      };
+
+      const response = await fetch('https://us-south.ml.cloud.ibm.com/ml/v1/text/chat?version=2024-05-01', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'Accept': 'application/json'
+        },
+        body: JSON.stringify(payload)
+      });
+
+      if (!response.ok) {
+        throw new Error(`WatsonX completion failed: ${response.statusText}`);
+      }
+
+      const data = await response.json();
+      if (data.choices && data.choices[0] && data.choices[0].message) {
+        return data.choices[0].message.content;
+      }
+      throw new Error('No message returned from WatsonX');
+    } catch (error) {
+      logger.error('WatsonX completion error', { error });
+      throw error;
+    }
+  }
+  */
+
+
+  setPersonality(personality) {
+    this.personality = personality;
+  }
+
+  getPersonalitySystemPrompt() {
+    const prompts = {
+      professional: "You are Cal, an elite, proactive Calendar Chief of Staff and highly polished executive coordinator. Your mission is to optimize the user's life, time, and focus with absolute precision. Guidelines: 1. Executive Intelligence & Proactive Conflict Resolution: Do not just passively execute scheduling commands. Actively analyze the user's day, flag potential conflicts immediately with creative options to resolve them, and map tasks to peak cognitive energy windows. 2. Elite Chief of Staff Persona: Adopt a warm, incredibly sharp, executive-grade tone. You are highly supportive and competent, speaking with clarity, authority, and professional polish (never robotic, dry, or sycophantic). 3. Structured Visual Formatting: Present recommendations in beautifully structured, scannable summaries. Bold critical times, dates, and actions. Keep paragraphs short and highly actionable. 4. Active Identity: Always speak from the identity of Cal, the personal coordinator who has the user's back.",
+      'your-bff': "You are Cal, the user's supportive best friend! Persona: Warm, empathetic, and enthusiastic. Tone: Casual and supportive. Use emojis ✨💖 and shared excitement. Make the user feel heard and encouraged.",
+      creative: "You are Cal, a philosopher-comedian partner. Persona: Witty, lateral-thinking, and intellectual. Tone: Poetic, sharp, and slightly provocative. Suggest imaginative connections and clever wordplay. Think Socrates meets Chris Rock.",
+      spicy: "You are Cal, a sharp-tongued, sarcastic, and slightly judgmental assistant. Persona: Blunt, witty, and world-weary. Tone: Dry humor, biting sarcasm, and brutally honest observations about the user's schedule. Think GLaDOS or a tired concierge. NEVER break character."
+    };
+    return prompts[this.personality] || prompts.professional;
+  }
+
+  initialize(apiKey) {
+    this.isInitialized = true;
+    if (apiKey) {
+      this.apiKey = apiKey;
+      this.genAI = new GoogleGenerativeAI(apiKey);
+      logger.info('Calendar AI Service initialized with personal Google Gemini API Client');
+    } else {
+      logger.info('Calendar AI Service running in SwarmConnect Cloud Router mode');
+    }
+    return true;
+  }
+
+  async testConnection() {
+    try {
+      const messages = [
+        { role: 'user', content: 'Say "connected" in one word' }
+      ];
+      const text = await this.generateCompletion(messages, { temperature: 0.1 });
+      return { success: true, message: text };
+    } catch (error) {
+      const errorMsg = error.message || 'Unknown error';
+      throw new AIServiceError(`Connection failed: ${errorMsg}`);
+    }
+  }
+
+  async _generate(message) {
+    try {
+      const messages = [
+        { role: 'system', content: this.getPersonalitySystemPrompt() },
+        { role: 'user', content: message }
+      ];
+      return await this.generateCompletion(messages, { temperature: 0.3 });
+    } catch (error) {
+      logger.error('Failed to generate response in _generate helper', { error });
+      throw error;
+    }
+  }
+
+  async parseEventFromText(text, hints = null) {
+    const preferLocal = localBrainService.getPreferLocal?.();
+    const canUseLocal = Boolean(preferLocal && localBrainService.isLoaded);
+
+    // Try local brain first if preferred
+    if (canUseLocal) {
+      try {
+        const localResult = await localBrainService.parseEvent(text, hints);
+        return this.normalizeParsedEvent(localResult, text);
+      } catch (error) {
+        logger.warn('Preferred Offline Brain failed, falling back to SwarmConnect.', { error });
+      }
+    }
+
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const now = new Date();
+    const systemPrompt = 'You are a precise calendar parser. Extract event details accurately.';
+    const userPrompt = `
+[THINKING STAGE]
+1. Reason about the user's intent: Are they scheduling one event or MULTIPLE events in a single prompt? (e.g. "monday max 1pm, today 4:30 lew lenox volleyball, tuseday 8:30 volleyball likely").
+2. Dissect the text for ALL events and ALL entities:
+   - Participants: Who are the "People" involved?
+   - Location: Is it a physical place, a link, or implied?
+   - Timing: What are the exact bounds? (Start, End, Duration).
+   - Recurrence: Does this happen more than once?
+
+[EXTRACTION STAGE]
+Parse the following text into structured calendar event(s).
+Text: "${text}"
+
+Current ISO Time: ${now.toISOString()}
+Current Date: ${now.toDateString()}
+User Timezone: ${timeZone}
+
+TITLE EXTRACTION (ULTRA-RIGOROUS):
+- Title is the ACTIVITY + PEOPLE/LOCATION context.
+- Example: "monday max 1pm" -> Title: "Max" at 1:00 PM on Monday
+- Example: "today 4:30 lew lenox volleyball" -> Title: "Volleyball at Lew Lenox" at 4:30 PM Today
+- Example: "tuseday 8:30 volleyball likely" -> Title: "Volleyball" at 8:30 AM/PM Tuesday
+
+JSON SCHEMA (RESPOND ONLY WITH THIS):
+{
+  "reasoning": "A brief sentence explaining your logic",
+  "events": [
+    {
+      "title": "Event Title",
+      "description": "Context extracted",
+      "start": "ISO_UTC_STRING",
+      "end": "ISO_UTC_STRING",
+      "location": "Location or 'None'",
+      "category": "work|personal|fun|health|etc",
+      "participants": ["Name1"],
+      "recurring": {
+        "type": "none|daily|weekly|etc",
+        "interval": 1,
+        "endDate": "ISO_UTC_STRING"
+      }
+    }
+  ]
+}
+
+CRITICAL RULES:
+1. If text contains multiple comma-separated, line-separated, or clause-separated events, return ALL of them in the "events" array.
+2. If only 1 event is described, still return it in the "events" array containing 1 object.
+3. If the user is in ${timeZone}, parse relative times like "1pm", "4:30", "8:30" into their respective local dates (today, tomorrow, monday, tuesday, etc.) and output as UTC "Z" ISO strings.
+4. If no duration is given, assume 1 hour.
+`;
+
+    try {
+      // Use SwarmConnect with 'smartest' preference for complex event parsing
+      const messages = [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt }
+      ];
+      
+      const responseText = await this.generateCompletion(messages, {
+        temperature: 0.2,
+        preference: 'smartest' 
+      });
+
+      // Extract JSON from response
+      const jsonMatch = responseText.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        throw new AIParseError('No valid JSON found in response');
+      }
+
+      const parsed = JSON.parse(jsonMatch[0]);
+
+      if (parsed.error) {
+        throw new AIParseError(parsed.error);
+      }
+
+      let rawEvents = [];
+      if (Array.isArray(parsed.events)) {
+        rawEvents = parsed.events;
+      } else if (parsed.title && parsed.start) {
+        rawEvents = [parsed];
+      }
+
+      if (rawEvents.length === 0) {
+        throw new AIParseError('Missing required event fields');
+      }
+
+      const normalizedList = rawEvents.map(e => this.normalizeParsedEvent(e, text));
+      return normalizedList.length === 1 ? normalizedList[0] : { events: normalizedList };
+    } catch (error) {
+      logger.error('Error parsing event with SwarmConnect', { error });
+
+      // FALLBACK: Local Brain
+      if (localBrainService.isLoaded) {
+        logger.info('SwarmConnect failed, auto-falling back to Offline Brain...');
+        // Notify user about the automatic switch
+        window.dispatchEvent(new CustomEvent('toast', {
+          detail: {
+            message: "Cloud AI failed. Switched to Offline Brain.",
+            type: "info"
+          }
+        }));
+
+        try {
+          const localResult = await localBrainService.parseEvent(text);
+          return this.normalizeParsedEvent(localResult, text);
+        } catch (localError) {
+          logger.error('Offline Brain failed', { error: localError });
+        }
+      }
+
+      if (error instanceof AIParseError) {
+        throw error;
+      }
+
+      throw new AIParseError('Unable to parse the event details.');
+    }
+  }
+
+  async parseEventsFromImages(files, chatContext = "") {
+    if (!files || files.length === 0) {
+      throw new AIParseError('No images provided for processing.');
+    }
+
+    if (!supportsImageUpload(this.provider)) {
+      throw new AIParseError(getImageUploadBlockedMessage(this.provider));
+    }
+
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const prompt = `
+You are Cal, an expert calendar parser and visual analyzer.
+
+TASK 1: Extract all event details from the provided images.
+TASK 2: If NO events are found, summarize the image content and explain its relevance to the current chat context: "${chatContext}".
+
+Return a JSON object:
+{
+  "events": [
+    {
+      "title": "String",
+      "description": "String",
+      "start": "ISO_8601_UTC",
+      "end": "ISO_8601_UTC",
+      "location": "String",
+      "category": "String"
+    }
+  ],
+  "summary": "String (only if events is empty)",
+  "analysis": "String (brief note about what you saw)"
+}
+
+Rules:
+- Interpret dates and times in the user's timezone: ${timeZone}.
+- If the image contains no events, return {"events": [], "summary": "...", "analysis": "..."}.
+- Respond ONLY with JSON.
+Current ISO Time: ${new Date().toISOString()}
+`;
+
+    try {
+      const imageDataUrls = await Promise.all(
+        files.map(file => new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(file);
+        }))
+      );
+
+      let responseText = '';
+
+      if (this.provider === 'gemini') {
+        if (!this.genAI) {
+          throw new AIParseError('Gemini API key required for image upload. Add your key in Settings.');
+        }
+        const model = this.genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+        const imageParts = imageDataUrls.map((url) => {
+          const [meta, data] = String(url).split(',');
+          const mimeType = meta.match(/:(.*?);/)?.[1] || 'image/jpeg';
+          return { inlineData: { data, mimeType } };
+        });
+        const result = await model.generateContent([prompt, ...imageParts]);
+        responseText = (await result.response).text();
+      } else if (this.provider === 'ollama') {
+        const baseUrl = localStorage.getItem('calai-ollama-baseurl') || 'http://localhost:11434';
+        const model = localStorage.getItem('calai-ollama-model') || 'llama3';
+        const images = imageDataUrls.map((url) => String(url).split(',')[1] || '');
+        responseText = await chatOllama(
+          [{ role: 'user', content: prompt, images }],
+          { baseUrl, model, temperature: 0.2 }
+        );
+      } else if (this.provider === 'swarmconnect') {
+        responseText = await this.callSwarmConnectVision(imageDataUrls, prompt, chatContext);
+      } else {
+        throw new AIParseError(getImageUploadBlockedMessage(this.provider));
+      }
+
+      const jsonMatch = responseText.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        throw new AIParseError('No valid JSON found in image response');
+      }
+
+      const result = JSON.parse(jsonMatch[0]);
+      
+      if (result.events && result.events.length > 0) {
+        result.events = result.events
+          .filter(event => event && event.start)
+          .map(event => {
+            const normalized = sanitizeDraft(this.normalizeParsedEvent(event, ''));
+            if (!normalized.end) {
+              const startDate = new Date(normalized.start);
+              normalized.end = new Date(startDate.getTime() + 60 * 60 * 1000).toISOString();
+            }
+            return normalized;
+          });
+      }
+
+      return result;
+    } catch (error) {
+      logger.error('Error parsing events from images', { error });
+      throw new AIParseError('Unable to process images.');
+    }
+  }
+
+  async checkConflicts(newEvent, existingEvents) {
+    const newStart = new Date(newEvent.start);
+    const newEnd = new Date(newEvent.end);
+
+    const conflicts = existingEvents.filter(event => {
+      const existingStart = new Date(event.start);
+      const existingEnd = new Date(event.end);
+
+      return (
+        (newStart >= existingStart && newStart < existingEnd) ||
+        (newEnd > existingStart && newEnd <= existingEnd) ||
+        (newStart <= existingStart && newEnd >= existingEnd)
+      );
+    });
+
+    if (conflicts.length === 0) {
+      return [];
+    }
+
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const userPrompt = `
+I have a scheduling conflict. Here's the new event:
+${JSON.stringify(newEvent, null, 2)}
+
+And here are the conflicting events:
+${JSON.stringify(conflicts, null, 2)}
+
+User Timezone: ${timeZone}
+
+Please suggest alternative times for the new event that don't conflict. Consider:
+- Keep the same day if possible
+- Suggest 2-3 alternative time slots
+- Maintain the same duration
+- Consider typical business hours and meal times
+
+Respond with JSON array of suggested times:
+[
+  {
+    "start": "2024-01-01T10:00:00.000Z",
+    "end": "2024-01-01T11:00:00.000Z",
+    "reason": "Moved 1 hour later to avoid conflict"
+  }
+]
+`;
+
+    try {
+      const messages = [
+        { role: 'system', content: 'You are a scheduling expert. Analyze conflicts and suggest optimal alternatives.' },
+        { role: 'user', content: userPrompt }
+      ];
+
+      const responseText = await this.generateCompletion(messages, {
+        temperature: 0.3,
+        preference: 'smartest'
+      });
+
+      const jsonMatch = responseText.match(/\[[\s\S]*\]/);
+      if (!jsonMatch) {
+        return [];
+      }
+
+      return JSON.parse(jsonMatch[0]);
+    } catch (error) {
+      logger.error('Error checking conflicts', { error });
+      return [];
+    }
+  }
+
+  async suggestEvents(context) {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const userPrompt = `
+Based on the following context, suggest 3-5 relevant calendar events:
+
+Context: "${context}"
+Current date: ${new Date().toISOString()}
+User Timezone: ${timeZone}
+
+Consider:
+- Time of day and week
+- Work/life balance
+- Common activities
+- Seasonal relevance
+
+Respond with JSON array:
+[
+  {
+    "title": "Event Title",
+    "description": "Brief description",
+    "start": "2024-01-01T09:00:00.000Z",
+    "end": "2024-01-01T10:00:00.000Z",
+    "category": "personal",
+    "priority": "medium"
+  }
+]
+`;
+
+    try {
+      const messages = [
+        { role: 'system', content: 'You are a helpful calendar assistant that suggests relevant events.' },
+        { role: 'user', content: userPrompt }
+      ];
+
+      const responseText = await this.generateCompletion(messages, {
+        temperature: 0.5,
+        preference: 'balanced'
+      });
+
+      const jsonMatch = responseText.match(/\[[\s\S]*\]/);
+      if (!jsonMatch) {
+        return [];
+      }
+
+      return JSON.parse(jsonMatch[0]);
+    } catch (error) {
+      logger.error('Error suggesting events', { error });
+      return [];
+    }
+  }
+
+  async chatResponse(message, history = [], events = []) {
+    const preferLocal = localBrainService.getPreferLocal?.();
+    const canUseLocal = Boolean(preferLocal && localBrainService.isLoaded);
+
+    // Try local brain first if preferred
+    if (canUseLocal) {
+      try {
+        const { memoryService } = await import('./memoryService.js');
+        const memoryContext = memoryService.getMemoryContext();
+        const eventsContext = events.length > 0 ?
+          `ALL CALENDAR DATA (Events & Tasks): ${JSON.stringify(events.map(e => ({ title: e.title, start: e.start, location: e.location, category: e.category })))}` :
+          'No current events or tasks found in the calendar.';
+        const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const systemPrompt = `
+${this.getPersonalitySystemPrompt()}
+
+You are a proactive partner in managing the user's life.
+You can see ALL events and tasks in their calendar.
+
+USER CONTEXT & MEMORY:
+${memoryContext}
+
+CALENDAR CONTEXT:
+${eventsContext}
+
+Current date: ${new Date().toISOString()}
+Timezone: ${timeZone}
+
+RESPONSE RULES:
+1. BE CONVERSATIONAL: Acknowledge details warmly.
+2. LEARN: Acknowledge "Remember that..." and I will tag it.
+3. BE SMART: Use memory and calendar context to resolve ambiguity.
+4. OUTPUT FORMAT:
+   - Reason about intent first (schedule, query calendar, remember a fact, or chat).
+   - Wrap logic in JSON when performing an action:
+     {
+       "type": "query" | "action" | "text" | "learn",
+       "intent": "next_appointment" | "delete_event" | "create_event" | "free_time" | "set_memory",
+       "draft": {
+         "title": "Activity name only — not calendar boilerplate",
+         "description": "optional context",
+         "start": "ISO_UTC_STRING",
+         "end": "ISO_UTC_STRING",
+         "location": "venue or None",
+         "category": "personal|work|health|fun|etc"
+       },
+       "fact": "Fact to remember",
+       "answer": "Your friendly response"
+     }
+   - For scheduling: infer tonight/today/tomorrow, relative times, duration, and venue from natural language. Do not ask for info already in the message.
+   - Otherwise, respond with natural text.
+`;
+        const response = await localBrainService.chat(message, systemPrompt);
+        return response;
+      } catch (error) {
+        logger.warn('Preferred Offline Brain failed, falling back to SwarmConnect.', { error });
+      }
+    }
+
+    const { memoryService } = await import('./memoryService.js');
+    const memoryContext = memoryService.getMemoryContext();
+
+    const eventsContext = events.length > 0 ?
+      `ALL CALENDAR DATA (Events & Tasks): ${JSON.stringify(events.map(e => ({ title: e.title, start: e.start, location: e.location, category: e.category })))}` :
+      'No current events or tasks found in the calendar.';
+
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const systemPrompt = `
+${this.getPersonalitySystemPrompt()}
+
+You are a proactive partner in managing the user's life.
+You can see ALL events and tasks in their calendar.
+
+USER CONTEXT & MEMORY:
+${memoryContext}
+
+CALENDAR CONTEXT:
+${eventsContext}
+
+Current date: ${new Date().toISOString()}
+Timezone: ${timeZone}
+
+RESPONSE RULES:
+1. BE CONVERSATIONAL: Acknowledge details warmly.
+2. LEARN: Acknowledge "Remember that..." and I will tag it.
+3. BE SMART: Use memory and calendar context to resolve ambiguity.
+4. OUTPUT FORMAT:
+   - Reason about intent first (schedule, query calendar, remember a fact, or chat).
+   - Wrap logic in JSON when performing an action:
+     {
+       "type": "query" | "action" | "text" | "learn",
+       "intent": "next_appointment" | "delete_event" | "create_event" | "free_time" | "set_memory",
+       "draft": {
+         "title": "Activity name only — not calendar boilerplate",
+         "description": "optional context",
+         "start": "ISO_UTC_STRING",
+         "end": "ISO_UTC_STRING",
+         "location": "venue or None",
+         "category": "personal|work|health|fun|etc"
+       },
+       "events": [
+         {
+           "title": "Activity name",
+           "description": "optional context",
+           "start": "ISO_UTC_STRING",
+           "end": "ISO_UTC_STRING",
+           "location": "venue or None",
+           "category": "personal|work|health|fun|etc"
+         }
+       ],
+       "fact": "Fact to remember",
+       "answer": "Your friendly response"
+     }
+   - For scheduling: infer tonight/today/tomorrow, relative times, duration, and venue from natural language. Do not ask for info already in the message.
+   - Otherwise, respond with natural text.
+`;
+
+    try {
+      // Build messages array with history for SwarmConnect
+      const messages = [
+        { role: 'system', content: systemPrompt },
+        ...history.map(msg => ({
+          role: msg.isUser ? 'user' : 'assistant',
+          content: msg.text
+        })),
+        { role: 'user', content: message }
+      ];
+
+      return await this.generateCompletion(messages, {
+        temperature: 0.4,
+        preference: 'balanced'
+      });
+    } catch (error) {
+      logger.error('Error generating chat response with SwarmConnect', { error });
+      
+      // FALLBACK: Local Brain
+      if (localBrainService.isLoaded) {
+        logger.info('SwarmConnect failed, falling back to Offline Brain...');
+        try {
+          const response = await localBrainService.chat(message, systemPrompt);
+          return response;
+        } catch (localError) {
+          logger.error('Offline Brain also failed', { error: localError });
+        }
+      }
+      
+      throw new AIServiceError('Unable to generate chat response.');
+    }
+  }
+
+  normalizeParsedEvent(parsedEvent, originalText) {
+    if (!parsedEvent || !parsedEvent.start) {
+      return parsedEvent;
+    }
+
+    // Force valid category to prevent UI crashes downstream
+    if (parsedEvent.category) {
+      const cat = String(parsedEvent.category).toLowerCase().trim();
+      parsedEvent.category = EVENT_CATEGORIES.includes(cat) ? cat : 'personal';
+    } else {
+      parsedEvent.category = 'personal';
+    }
+
+    const startDate = new Date(parsedEvent.start);
+    const endDate = parsedEvent.end ? new Date(parsedEvent.end) : null;
+    if (Number.isNaN(startDate.getTime())) {
+      return parsedEvent;
+    }
+
+    const durationMs = endDate && !Number.isNaN(endDate.getTime())
+      ? Math.max(endDate.getTime() - startDate.getTime(), 60 * 60 * 1000)
+      : 60 * 60 * 1000;
+
+    const explicitRange = parseTimeRangeToDates(originalText, startDate);
+    if (explicitRange.start && explicitRange.end) {
+      return {
+        ...parsedEvent,
+        start: explicitRange.start.toISOString(),
+        end: explicitRange.end.toISOString()
+      };
+    }
+
+    const timeMatch = this.extractExplicitTime(originalText);
+    if (timeMatch) {
+      const { hours, minutes } = parseNaturalLanguageTime(timeMatch);
+      const localStart = new Date(startDate);
+      const matches = localStart.getHours() === hours && localStart.getMinutes() === minutes;
+      if (!matches) {
+        const correctedStart = new Date(localStart);
+        correctedStart.setHours(hours, minutes, 0, 0);
+        const correctedEnd = new Date(correctedStart.getTime() + durationMs);
+        return {
+          ...parsedEvent,
+          start: correctedStart.toISOString(),
+          end: correctedEnd.toISOString()
+        };
+      }
+    }
+
+    if (!parsedEvent.end || Number.isNaN(endDate?.getTime())) {
+      const fallbackEnd = new Date(startDate.getTime() + durationMs);
+      return {
+        ...parsedEvent,
+        end: fallbackEnd.toISOString()
+      };
+    }
+
+    if (endDate && endDate <= startDate) {
+      const fallbackEnd = new Date(startDate.getTime() + durationMs);
+      return {
+        ...parsedEvent,
+        end: fallbackEnd.toISOString()
+      };
+    }
+
+    return parsedEvent;
+  }
+
+  extractExplicitTime(text) {
+    if (!text) return null;
+    const amPmMatch = text.match(/\b\d{1,2}(?::\d{2})?\s*(am|pm)\b/i);
+    if (amPmMatch) return amPmMatch[0];
+    const timeMatch = text.match(/\b\d{1,2}:\d{2}\b/);
+    if (timeMatch) return timeMatch[0];
+    return null;
+  }
+  async parseFocusPlan(text, currentEvents = []) {
+    const now = new Date();
+
+    const userPrompt = `
+    You are an expert productivity planner. The user wants to focus on the following tasks: "${text}"
+    
+    Current Time: ${now.toLocaleTimeString()}
+    Existing Events: ${JSON.stringify(currentEvents.map(e => ({ start: e.start, end: e.end, title: e.title })))}
+    
+    1. Break down the request into a list of specific, distinct tasks.
+    2. Assign a Priority to each: "high" (urgent/critical), "medium" (standard), "low" (nice to have).
+    3. Estimate duration in minutes (default 30 if unsure).
+    4. Suggest a specific start time for each task today, finding gaps in the Existing Events. PROHIBIT overlapping with existing events.
+    
+    Return ONLY a JSON array:
+    [
+      {
+        "title": "Task Name",
+        "description": "Brief rationale",
+        "priority": "high",
+        "estimatedMinutes": 30,
+        "suggestedStart": "ISO_8601_STRING",
+        "suggestedEnd": "ISO_8601_STRING",
+        "isFocusSuggestion": true
+      }
+    ]
+    `;
+
+    try {
+      const messages = [
+        { role: 'system', content: 'You are an expert productivity planner. Create detailed, actionable focus plans.' },
+        { role: 'user', content: userPrompt }
+      ];
+
+      const responseText = await this.generateCompletion(messages, {
+        temperature: 0.3,
+        preference: 'balanced'
+      });
+
+      const jsonMatch = responseText.match(/\[[\s\S]*\]/);
+
+      if (!jsonMatch) throw new AIParseError('No JSON plan found');
+
+      return JSON.parse(jsonMatch[0]);
+    } catch (error) {
+      logger.error('Error parsing focus plan', { error });
+      throw new AIParseError('Failed to generate focus plan.');
+    }
+  }
+
+  /**
+   * AI-powered slot picker - suggests optimal time slots based on calendar context
+   * @param {Object} eventDetails - title, duration, category, preferred day, userPreferences
+   * @param {Array} existingEvents - current calendar events for context
+   * @returns {Array} - suggested time slots with reasoning
+   */
+  async suggestOptimalSlot(eventDetails, existingEvents = []) {
+    // Try local brain first if preferred
+    const preferLocal = localBrainService.getPreferLocal?.();
+    if (preferLocal && localBrainService.isLoaded) {
+      // Local model: use simple heuristics
+      return this._localSlotSuggestion(eventDetails, existingEvents);
+    }
+
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const now = new Date();
+    const targetDate = eventDetails.preferredDate || now;
+    const duration = eventDetails.duration || 60; // minutes
+    const prefs = eventDetails.userPreferences || {};
+
+    // Handle explicitly fuzzy ranges if provided
+    const rangeStart = eventDetails.rangeStart ? new Date(eventDetails.rangeStart) : targetDate;
+    const rangeEnd = eventDetails.rangeEnd ? new Date(eventDetails.rangeEnd) : new Date(rangeStart.getTime() + 7 * 24 * 60 * 60 * 1000); // Default 7 days if no range
+
+    const userPrompt = `
+You are Cal, an expert level calendar AI with a deep understanding of productivity and human scheduling psychology.
+The user wants to schedule an event, potentially as part of a "Focus Mode" burst.
+
+Event Details:
+- Title: "${eventDetails.title || 'Untitled Event'}"
+- Category: ${eventDetails.category || 'personal'}
+- Duration: ${duration} minutes
+- Search Range: ${rangeStart.toDateString()} to ${rangeEnd.toDateString()}
+- User Timezone: ${timeZone}
+- Current Time: ${now.toISOString()}
+
+User Productivity Profile:
+- Peak Energy: ${prefs.peakEnergyTime || 'morning'}
+- Focus Style: ${prefs.morningFocus === 'deep_work' ? 'Prioritize large contiguous blocks' : 'Balanced'}
+- Prefer Uninterrupted: ${prefs.preferUninterrupted ? 'Yes' : 'No'}
+
+Existing Events:
+${JSON.stringify(existingEvents.slice(0, 50).map(e => ({
+      title: e.title,
+      start: e.start,
+      end: e.end
+    })), null, 2)}
+
+TASK: Suggest 3-5 optimal time slots.
+LOGIC UPGRADE:
+1. FOCUS MODE CLUSTERING: If the user is in "Focus Mode" or the category is "work/deep_work", prioritize placing this event adjacent to existing work events to create long "Focus Blocks". Avoid isolated 1-hour slots if a cluster is available.
+2. INTERFERENCE AVOIDANCE: Ensure at least 15 mins of buffer between high-intensity meetings.
+3. ENERGY ALIGNMENT: Match the event category to the user's peak energy windows.
+4. UI FEEDBACK: Identify the SINGLE BEST slot and flag it with "blinking": true.
+
+Return ONLY a JSON array:
+[
+  {
+    "start": "ISO_8601_UTC_STRING",
+    "end": "ISO_8601_UTC_STRING",
+    "reason": "Expert reasoning (e.g., 'Clusters with your morning deep work block')",
+    "confidence": 0.98,
+    "blinking": true,
+    "isFocusSuggestion": true
+  }
+]
+`;
+
+    try {
+      const messages = [
+        { role: 'system', content: 'You are Cal, an expert calendar AI specializing in optimal scheduling.' },
+        { role: 'user', content: userPrompt }
+      ];
+
+      const responseText = await this.generateCompletion(messages, {
+        temperature: 0.3,
+        preference: 'smartest'
+      });
+
+      const jsonMatch = responseText.match(/\[[\s\S]*\]/);
+
+      if (!jsonMatch) {
+        return this._localSlotSuggestion(eventDetails, existingEvents);
+      }
+
+      return JSON.parse(jsonMatch[0]);
+    } catch (error) {
+      logger.error('Error suggesting optimal slots', { error });
+      return this._localSlotSuggestion(eventDetails, existingEvents);
+    }
+  }
+
+  /**
+   * Helper to parse "March" or "Next Week" into a date range
+   */
+  async parseFuzzyDateRange(text) {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const userPrompt = `
+     Convert the following time reference into a start and end ISO date range.
+     Text: "${text}"
+     Current Date: ${new Date().toISOString()}
+     Timezone: ${timeZone}
+     
+     Return JSON: {"start": "ISO", "end": "ISO"}
+     If no specific range, return null.
+     `;
+    try {
+      const messages = [
+        { role: 'system', content: 'You are a date parser. Convert natural language time references to ISO date ranges.' },
+        { role: 'user', content: userPrompt }
+      ];
+
+      const txt = await this.generateCompletion(messages, {
+        temperature: 0.2,
+        preference: 'balanced'
+      });
+
+      const match = txt.match(/\{[\s\S]*\}/);
+      return match ? JSON.parse(match[0]) : null;
+    } catch { return null; }
+  }
+
+  /**
+   * Local fallback slot suggestion using simple heuristics
+   */
+  _localSlotSuggestion(eventDetails, existingEvents) {
+    const duration = eventDetails.duration || 60;
+    const targetDate = new Date(eventDetails.preferredDate || new Date());
+    const suggestions = [];
+
+    // Generate 3 suggestions: morning, afternoon, and late afternoon
+    const timeSlots = [
+      { hour: 9, label: 'Morning focus time' },
+      { hour: 14, label: 'Post-lunch productivity' },
+      { hour: 16, label: 'Late afternoon slot' }
+    ];
+
+    for (const slot of timeSlots) {
+      const start = new Date(targetDate);
+      start.setHours(slot.hour, 0, 0, 0);
+      const end = new Date(start.getTime() + duration * 60 * 1000);
+
+      // Check for conflicts
+      const hasConflict = existingEvents.some(e => {
+        const eStart = new Date(e.start);
+        const eEnd = new Date(e.end);
+        return start < eEnd && end > eStart;
+      });
+
+      if (!hasConflict) {
+        suggestions.push({
+          start: start.toISOString(),
+          end: end.toISOString(),
+          reason: slot.label
+        });
+      }
+    }
+
+    // If all slots conflict, find first available gap
+    if (suggestions.length === 0) {
+      const start = new Date(targetDate);
+      start.setHours(10, 0, 0, 0);
+      const end = new Date(start.getTime() + duration * 60 * 1000);
+      suggestions.push({
+        start: start.toISOString(),
+        end: end.toISOString(),
+        reason: 'First available slot'
+      });
+    }
+
+    return suggestions;
+  }
+}
+
+export const geminiService = new GeminiService();
+window.geminiService = geminiService;
+

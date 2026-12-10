@@ -1,0 +1,470 @@
+"""Robust LLM router for Sugar Tracker sugar estimation.
+
+Fallback chain (ordered by reliability/cost preference):
+  1. Azure AI Foundry (adultarcher-2702) DeepSeek-V4-Flash-batch — direct call
+  2. LiteLLM Proxy "all-keys-pool" (http://127.0.0.1:4000) — the shared
+     fleet pool (Mistral, Groq, NVIDIA, Cerebras, GitHub, Azure...)
+  3. LiteLLM "azure-pool" explicit deployment (if the all-keys-pool is down)
+
+Every provider has cooldown tracking: repeated failures take a provider out
+of rotation for a short time so requests fall through to healthy providers
+instead of hanging on a dead endpoint. JSON responses are extracted robustly
+even when the model wraps them in markdown fences or adds commentary.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+import httpx
+
+
+# ────────────────────────────────────────────────────────────────
+# Environment loader (no external deps) — reads .env files
+# ────────────────────────────────────────────────────────────────
+def _load_env_file(path: str | Path) -> None:
+    try:
+        with open(path) as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                key = key.strip()
+                value = value.strip().strip('"').strip("'")
+                if key:
+                    os.environ.setdefault(key, value)
+    except (OSError, IOError):
+        pass
+
+
+_HERE = Path(__file__).resolve().parent
+for _env_candidate in (
+    _HERE / ".env",
+    _HERE / ".." / ".." / "infra" / "litellm" / ".env",
+    Path("/app/.env"),
+    Path("/app/infra/litellm/.env"),
+):
+    _load_env_file(_env_candidate)
+
+
+# ────────────────────────────────────────────────────────────────
+# Config
+# ────────────────────────────────────────────────────────────────
+AZURE_KEY = os.environ.get("AZURE_2702_API_KEY") or os.environ.get("AZURE_API_KEY") or ""
+AZURE_BASE = os.environ.get(
+    "AZURE_2702_BASE_URL",
+    "https://adultarcher-2702-resource.services.ai.azure.com/openai/v1",
+).rstrip("/")
+AZURE_DEPLOYMENT = os.environ.get("AZURE_2702_DEPLOYMENT", "DeepSeek-V4-Flash-batch")
+AZURE_API_VERSION = os.environ.get("AZURE_API_VERSION", "2024-02-15-preview")
+
+# ── Fast Azure endpoint (yaegeryaegeryaeger) ─────────────────────
+DSV4_FLASH_KEY = os.environ.get("DSV4_FLASH_API_KEY") or ""
+DSV4_FLASH_BASE = os.environ.get(
+    "DSV4_FLASH_BASE_URL",
+    "https://yaegeryaegeryaeger.services.ai.azure.com/openai/v1",
+).rstrip("/")
+DSV4_FLASH_MODEL = os.environ.get("DSV4_FLASH_MODEL", "DeepSeek-V4-Flash")
+
+LITELLM_URL = os.environ.get(
+    "LITELLM_URL", "http://127.0.0.1:4000/v1/chat/completions"
+).rstrip("/")
+LITELLM_POOL_MODEL = os.environ.get("LITELLM_POOL_MODEL", "fast-pool")
+LITELLM_KEY = (
+    os.environ.get("LITELLM_MASTER_KEY")
+    or os.environ.get("LITELLM_API_KEY")
+    or os.environ.get("LITELLM_PROXY_KEY")
+    or ""
+)
+REQUEST_TIMEOUT = float(os.environ.get("LLM_TIMEOUT", "15"))
+HTTPX_TIMEOUT = httpx.Timeout(REQUEST_TIMEOUT, connect=5.0)
+DSV4_FLASH_TIMEOUT = httpx.Timeout(8.0, connect=3.0)
+
+_client: httpx.AsyncClient | None = None
+
+
+def _get_client() -> httpx.AsyncClient:
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=HTTPX_TIMEOUT)
+    return _client
+
+
+# ---- Cooldown / health tracking ----------------------------------
+_cooldowns: dict[str, float] = {}
+
+
+def _healthy(name: str) -> bool:
+    return _cooldowns.get(name, 0.0) < time.time()
+
+
+def _cooldown(name: str, seconds: float = 30.0) -> None:
+    _cooldowns[name] = time.time() + seconds
+
+# ---- DeepSeek-V4-Flash direct (fastest, lowest latency) ------------
+async def _dsv4_flash_chat(
+    messages: list[dict],
+    temperature: float = 0.2,
+    max_tokens: int = 700,
+) -> str:
+    """Call yaegeryaegeryaeger.services.ai.azure.com DeepSeek-V4-Flash directly."""
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {DSV4_FLASH_KEY}"}
+    payload = {
+        "model": DSV4_FLASH_MODEL,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    url = f"{DSV4_FLASH_BASE}/chat/completions"
+    resp = await _get_client().post(url, headers=headers, json=payload)
+    if resp.status_code != 200:
+        raise RuntimeError(f"DSv4 Flash HTTP {resp.status_code}: {resp.text[:200]}")
+    data = resp.json()
+    return data["choices"][0]["message"]["content"]
+
+
+# ---- Azure direct client ------------------------------------------
+def _azure_urls() -> list[str]:
+    """Candidate URL formats for this resource (services host + classic host)."""
+    urls: list[str] = []
+    base = AZURE_BASE.rstrip("/")
+    # services.ai.azure.com/openai/v1/chat/completions?api-version=...
+    if "/openai/v1" in base:
+        urls.append(f"{base}/chat/completions?api-version={AZURE_API_VERSION}")
+    # classic openai.azure.com/openai/deployments/{deployment}/chat/completions
+    resource = _azure_resource_name()
+    if resource and not base.endswith(".openai.azure.com"):
+        urls.append(
+            f"https://{resource}.openai.azure.com/openai/deployments/{AZURE_DEPLOYMENT}"
+            f"/chat/completions?api-version=2024-05-01-preview"
+        )
+    if resource and base.endswith(".openai.azure.com"):
+        urls.insert(
+            0,
+            f"{base}/openai/deployments/{AZURE_DEPLOYMENT}/chat/completions"
+            f"?api-version=2024-05-01-preview",
+        )
+    # last resort: whatever base was given, bare chat/completions
+    urls.append(f"{base}/chat/completions")
+    # dedupe, keep order
+    seen, out = set(), []
+    for u in urls:
+        if u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out
+
+
+def _azure_resource_name() -> str:
+    import re as _re
+
+    m = _re.search(r"https://([a-zA-Z0-9-]+)\.(?:openai|services)\.ai\.azure\.com", AZURE_BASE)
+    return m.group(1) if m else ""
+
+
+async def _azure_chat(
+    messages: list[dict],
+    temperature: float = 0.2,
+    max_tokens: int = 700,
+) -> str:
+    headers = {"Content-Type": "application/json"}
+    if AZURE_KEY:
+        headers["api-key"] = AZURE_KEY
+    payload = {
+        "model": AZURE_DEPLOYMENT,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    errors: list[str] = []
+    for idx, url in enumerate(_azure_urls()):
+        try:
+            resp = await _get_client().post(url, headers=headers, json=payload)
+            if resp.status_code == 200:
+                data = resp.json()
+                return data["choices"][0]["message"]["content"]
+            errors.append(f"{resp.status_code} {resp.text[:160]}")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"exc {exc!s}")
+    raise RuntimeError(
+        f"Azure {AZURE_DEPLOYMENT} failed ({len(errors)} formats): " + " || ".join(errors)
+    )
+
+# ---- LiteLLM proxy client -----------------------------------------
+async def _litellm_chat(
+    messages: list[dict],
+    model: str | None = None,
+    temperature: float = 0.2,
+    max_tokens: int = 700,
+) -> str:
+    headers = {"Content-Type": "application/json"}
+    if LITELLM_KEY:
+        headers["Authorization"] = f"Bearer {LITELLM_KEY}"
+    payload = {
+        "model": model or LITELLM_POOL_MODEL,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    resp = await _get_client().post(
+        f"{LITELLM_URL}/chat/completions", headers=headers, json=payload
+    )
+    if resp.status_code != 200:
+        err_text = resp.text[:300]
+        raise RuntimeError(f"LiteLLM proxy HTTP {resp.status_code}: {err_text}")
+    data = resp.json()
+    return data["choices"][0]["message"]["content"]
+
+
+# ---- Public chat entrypoint with fallback + cooldown ----------------
+async def llm_chat_text(
+    system: str,
+    user: str,
+    temperature: float = 0.2,
+    max_tokens: int = 700,
+) -> str:
+    """Best-effort chat completion across the provider chain."""
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+    errors: list[str] = []
+
+    # Tier 0: DeepSeek-V4-Flash direct (fastest, no proxy overhead)
+    if DSV4_FLASH_KEY and _healthy("dsv4"):
+        try:
+            return await _dsv4_flash_chat(messages, temperature, max_tokens)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"dsv4: {exc}")
+            _cooldown("dsv4", seconds=15)
+
+    # Tier 1: Azure adultarcher (existing)
+    if AZURE_KEY and _healthy("azure"):
+        try:
+            return await _azure_chat(messages, temperature, max_tokens)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"azure: {exc}")
+            _cooldown("azure")
+
+    # Tier 2: Fast-pool via LiteLLM (Cerebras/Groq/NVIDIA NIM)
+    if _healthy("fast"):
+        try:
+            return await _litellm_chat(messages, model="fast-pool", temperature=temperature, max_tokens=max_tokens)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"fast-pool: {exc}")
+            _cooldown("fast")
+
+    # Tier 3: all-keys-pool via LiteLLM (last resort)
+    if _healthy("litellm"):
+        try:
+            return await _litellm_chat(messages, temperature, max_tokens)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"litellm: {exc}")
+            _cooldown("litellm")
+
+    raise RuntimeError("All LLM providers failed: " + "; ".join(errors))
+
+# ---- JSON extraction helpers ---------------------------------------
+def extract_json(text: str) -> dict | list:
+    """Pull the first JSON object/array out of an LLM response."""
+    text = (text or "").replace("```json", "```").replace("```", "")
+    try:
+        return json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        pass
+
+    def _try_parse(candidate: str) -> dict | list | None:
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            try:
+                return json.loads(_repair_json(candidate))
+            except json.JSONDecodeError:
+                return None
+
+    # Balanced { ... } block
+    open_c, close_c = "{", "}"
+    start = text.find(open_c)
+    if start != -1:
+        depth = 0
+        for i in range(start, len(text)):
+            if text[i] == open_c:
+                depth += 1
+            elif text[i] == close_c:
+                depth -= 1
+                if depth == 0:
+                    parsed = _try_parse(text[start : i + 1])
+                    if parsed is not None:
+                        return parsed
+                    break
+
+    # Balanced [ ... ] block
+    start = text.find("[")
+    if start != -1:
+        depth = 0
+        for i in range(start, len(text)):
+            if text[i] == "[":
+                depth += 1
+            elif text[i] == "]":
+                depth -= 1
+                if depth == 0:
+                    parsed = _try_parse(text[start : i + 1])
+                    if parsed is not None:
+                        return parsed
+                    break
+
+    raise ValueError(f"Could not extract JSON from LLM output: {text[:200]!r}")
+
+
+def _repair_json(text: str) -> str:
+    """Tolerate trailing commas and stray single-quoted keys/values."""
+    text = re.sub(r",\s*([}\]]) ", r"\1 ", text)
+    text = re.sub(r",\s*([}\]])$", r"\1", text)
+    text = re.sub(r"(['\"])([a-zA-Z_][a-zA-Z0-9_]*)(['\"])\s*:", r'"\2":', text)
+    text = re.sub(r":\s*'([^']*)'", r':"\1"', text)
+    return text
+
+# ---- Domain-specific prompts ----------------------------------------
+_ESTIMATE_SYSTEM = (
+    "You are a precise nutrition data assistant. Given a food or drink item, "
+    "estimate its TOTAL sugar content in grams for a typical serving. "
+    "Also estimate protein_grams, calories_kcal, and caffeine_mg for that serving. "
+    "Use reliable nutritional knowledge (packaged labels, USDA, chain restaurant factsheets). "
+    "Factor in the size/type the user describes (e.g., small vs large, sugar-free vs regular). "
+    "Return ONLY a JSON object, no commentary, no markdown, exactly this shape:\n"
+    '{"item": "<clean food/drink name>", "sugar_grams": <number>, '
+    '"serving": "<typical serving description>", "category": "<drink|food|sweet|fruit|cereal|dessert>", '
+    '"protein_grams": <number>, "calories_kcal": <number>, "caffeine_mg": <number>}\n'
+    "Rules:\n"
+    "- sugar_grams is total sugar for the whole serving described.\n"
+    "- If unclear, pick a standard serving size and say it in `serving`.\n"
+    "- Sugar-free / zero / diet items get 0 (or near 0).\n"
+    "- Be accurate -- never round to zero for something clearly sugary.\n"
+    "- caffeine_mg: use realistic values only for caffeinated items (coffee, tea, energy drinks, cola). "
+    "Decaf and non-caffeinated items get 0.\n"
+    'Examples: "coca-cola 330ml can" -> {"item":"Coca-Cola","sugar_grams":35,"serving":"1 can (330ml)","category":"drink","protein_grams":0.0,"calories_kcal":139,"caffeine_mg":34};\n'
+    '"cappuccino" -> {"item":"Cappuccino","sugar_grams":6,"serving":"1 medium cup","category":"drink","protein_grams":5.0,"calories_kcal":90,"caffeine_mg":63};\n'
+    '"mars bar" -> {"item":"Mars Bar","sugar_grams":30,"serving":"1 bar (51g)","category":"sweet","protein_grams":2.2,"calories_kcal":228,"caffeine_mg":5}'
+)
+
+
+def _float0(value) -> float:
+    """Coerce to a non-negative float, defaulting to 0.0 on missing/invalid/NaN/None."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if v != v or v < 0:  # NaN or negative
+        return 0.0
+    return v
+
+
+async def llm_estimate(query: str) -> dict:
+    """Estimate sugar grams from a free-text food/drink description."""
+    text = await llm_chat_text(_ESTIMATE_SYSTEM, query, temperature=0.1, max_tokens=250)
+    data = extract_json(text)
+    if not isinstance(data, dict):
+        raise ValueError("LLM estimate must be a JSON object")
+    return {
+        "food_item": str(data.get("item") or query),
+        "sugar_grams": _float0(data.get("sugar_grams")),
+        "serving": str(data.get("serving") or "1 typical serving"),
+        "category": str(data.get("category") or "food"),
+        "protein_grams": _float0(data.get("protein_grams")),
+        "calories_kcal": _float0(data.get("calories_kcal")),
+        "caffeine_mg": _float0(data.get("caffeine_mg")),
+        "source": "llm",
+    }
+
+_SEARCH_SYSTEM = (
+    "You are a food/drink autocomplete assistant for a sugar tracking app. "
+    "Given a partial food or drink name, suggest up to %s closely-related real items "
+    "(branded products, restaurant items, generic foods/drinks are all fine). "
+    "For each, estimate TOTAL sugar grams, protein_grams, calories_kcal, and caffeine_mg per typical serving. "
+    "Return ONLY a JSON array, no commentary, exactly this shape:\n"
+    '[{"item":"<name>","sugar_grams":<number>,"serving":"<serving size>","category":"<drink|food|sweet|fruit|cereal|dessert>","protein_grams":<number>,"calories_kcal":<number>,"caffeine_mg":<number>}, ...]'
+)
+
+
+async def llm_search_suggestions(query: str, limit: int = 6) -> list[dict]:
+    """Ask the LLM for autocomplete suggestions for a partial query."""
+    system = _SEARCH_SYSTEM % limit
+    user = (
+        f"Suggest {limit} food or drink items matching or related to: {query}\n"
+        "Sort most-likely first. Keep every item a real edible item."
+    )
+    text = await llm_chat_text(system, user, temperature=0.3, max_tokens=400)
+    data = extract_json(text)
+    if isinstance(data, dict):
+        data = data.get("items") or data.get("suggestions") or []
+    if not isinstance(data, list):
+        raise ValueError("LLM suggestions must be a JSON array")
+    out: list[dict] = []
+    for row in data:
+        if not isinstance(row, dict) or not row.get("item"):
+            continue
+        out.append(
+            {
+                "name": str(row["item"]),
+                "sugar_grams": _float0(row.get("sugar_grams")),
+                "serving": str(row.get("serving") or "1 typical serving"),
+                "category": str(row.get("category") or "food"),
+                "protein_grams": _float0(row.get("protein_grams")),
+                "calories_kcal": _float0(row.get("calories_kcal")),
+                "caffeine_mg": _float0(row.get("caffeine_mg")),
+                "source": "llm",
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
+_CANONICALIZE_SYSTEM = (
+    "You are a food/drink normalization assistant for a nutrition tracker. "
+    "Given a free-text food/drink description from a user, return ONLY a JSON object with the keys:\n"
+    '"canonical_name": a clean, specific food/drink name (include brand/restaurant if implied),\n'
+    '"serving": a typical single serving size with weight/volume when known,\n'
+    '"category": one of drink, food, sweet, fruit, cereal, dessert,\n'
+    '"sugar_grams": added/free sugar grams for that serving (NOT total sugar; plain dairy/fruit/veg/meat = 0),\n'
+    '"protein_grams": protein grams for that serving,\n'
+    '"calories_kcal": total calories for that serving,\n'
+    '"caffeine_mg": caffeine mg for that serving (0 if not caffeinated).\n'
+    "If the query is vague, infer the most common form. If it's a brand/restaurant item, be specific. "
+    "If it is a generic food (e.g. 'chicken', 'apple', 'rice'), pick a standard single serving.\n"
+    "Examples:\n"
+    '"kfc chix" -> {"canonical_name":"KFC Popcorn Chicken","serving":"1 large (170g)","category":"food","sugar_grams":3.0,"protein_grams":24.0,"calories_kcal":550,"caffeine_mg":0}\n'
+    '"popcorn" -> {"canonical_name":"Movie Theater Popcorn","serving":"1 small (32oz)","category":"food","sugar_grams":0.0,"protein_grams":6.0,"calories_kcal":370,"caffeine_mg":0}\n'
+    '"coke" -> {"canonical_name":"Coca-Cola","serving":"1 can (330ml)","category":"drink","sugar_grams":35.0,"protein_grams":0.0,"calories_kcal":139,"caffeine_mg":34}'
+)
+
+
+async def llm_canonicalize(query: str) -> dict:
+    """Turn a vague user food query into a canonical food + full nutrition estimate."""
+    text = await llm_chat_text(_CANONICALIZE_SYSTEM, query, temperature=0.1, max_tokens=250)
+    data = extract_json(text)
+    if not isinstance(data, dict):
+        raise ValueError("Canonicalize response must be a JSON object")
+    return {
+        "food_item": str(data.get("canonical_name") or data.get("item") or query),
+        "sugar_grams": _float0(data.get("sugar_grams")),
+        "serving": str(data.get("serving") or "1 typical serving"),
+        "category": str(data.get("category") or "food"),
+        "protein_grams": _float0(data.get("protein_grams")),
+        "calories_kcal": _float0(data.get("calories_kcal")),
+        "caffeine_mg": _float0(data.get("caffeine_mg")),
+        "source": "llm",
+    }
+
+
+async def shutdown() -> None:
+    """Close the shared HTTPX client (call on app shutdown)."""
+    global _client
+    if _client is not None:
+        await _client.aclose()
+        _client = None

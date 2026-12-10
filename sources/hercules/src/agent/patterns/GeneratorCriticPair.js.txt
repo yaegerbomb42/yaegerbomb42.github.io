@@ -1,0 +1,130 @@
+/**
+ * HERCULES - Generator-Critic Pattern
+ * 
+ * Implements the Generator-Critic workflow where:
+ * 1. Generator agent produces output (code, content, etc.)
+ * 2. Critic agent reviews the output for quality, bugs, improvements
+ * 3. Generator iterates based on feedback until Critic approves
+ * 
+ * Based on best practices from Manus AI, CrewAI, and Google ADK.
+ */
+
+import { BaseAgent } from '../base-agent.js';
+import { getProviderManager } from '../../llm/index.js';
+
+/**
+ * Creates a paired Generator-Critic workflow
+ */
+export class GeneratorCriticPair {
+    constructor(config = {}) {
+        this.maxIterations = config.maxIterations || 3;
+        this.generatorRole = config.generatorRole || 'Developer';
+        this.criticRole = config.criticRole || 'Code Reviewer';
+        this.approvalThreshold = config.approvalThreshold || 0.8; // 80% approval score
+    }
+
+    /**
+     * Execute a task with Generator-Critic review loop
+     * @param {BaseAgent} generator - The agent that produces output
+     * @param {string} task - The task to execute
+     * @param {object} context - Additional context for the task
+     * @returns {Promise<{output: any, approved: boolean, iterations: number, feedback: string[]}>}
+     */
+    async execute(generator, task, context = {}) {
+        const llm = getProviderManager();
+        const feedback = [];
+        let approved = false;
+        let iteration = 0;
+        let finalOutput = null;
+
+        console.log(`🔄 [Generator-Critic] Starting review loop for: ${task.slice(0, 50)}...`);
+
+        while (!approved && iteration < this.maxIterations) {
+            iteration++;
+            console.log(`📝 [Generator-Critic] Iteration ${iteration}/${this.maxIterations}`);
+
+            // Step 1: Generator produces output
+            const generatorPrompt = iteration === 1
+                ? task
+                : `${task}\n\n## Previous Feedback (Iteration ${iteration - 1}):\n${feedback[feedback.length - 1]}\n\nPlease address the feedback and improve your solution.`;
+
+            await generator.addMessage('user', generatorPrompt);
+            const generatorResult = await generator.think();
+            finalOutput = generatorResult;
+
+            // Step 2: Critic reviews the output
+            const criticPrompt = `You are a senior ${this.criticRole}. Review the following work and provide:
+1. A score from 0-100 (where 80+ means approved)
+2. Specific issues found (if any)
+3. Improvement suggestions (if any)
+
+## Task
+${task}
+
+## Work to Review
+${JSON.stringify(generatorResult, null, 2)}
+
+Respond in this JSON format:
+{
+    "score": 85,
+    "approved": true,
+    "issues": ["issue1", "issue2"],
+    "suggestions": ["suggestion1"],
+    "summary": "Overall assessment"
+}`;
+
+            try {
+                const criticResponse = await llm.complete({
+                    messages: [{ role: 'user', content: criticPrompt }],
+                    temperature: 0.3, // Low temperature for consistent evaluation
+                    maxTokens: 1000,
+                });
+
+                const jsonMatch = criticResponse.content.match(/\{[\s\S]*\}/);
+                if (jsonMatch) {
+                    const review = JSON.parse(jsonMatch[0]);
+                    const score = review.score || 0;
+                    approved = score >= (this.approvalThreshold * 100);
+
+                    console.log(`🔍 [Critic] Score: ${score}/100 - ${approved ? '✅ APPROVED' : '❌ NEEDS WORK'}`);
+
+                    if (!approved) {
+                        const reviewFeedback = [
+                            `Score: ${score}/100`,
+                            ...(review.issues || []).map(i => `Issue: ${i}`),
+                            ...(review.suggestions || []).map(s => `Suggestion: ${s}`),
+                        ].join('\n');
+                        feedback.push(reviewFeedback);
+                    }
+                } else {
+                    console.warn('[Critic] Could not parse review, assuming needs work');
+                    feedback.push('Review parsing failed, please verify output quality.');
+                }
+            } catch (error) {
+                console.error('[Critic] Review failed:', error.message);
+                feedback.push(`Review error: ${error.message}`);
+            }
+        }
+
+        if (!approved) {
+            console.log(`⚠️ [Generator-Critic] Max iterations reached without full approval`);
+        }
+
+        return {
+            output: finalOutput,
+            approved,
+            iterations: iteration,
+            feedback,
+        };
+    }
+}
+
+/**
+ * Quick helper to wrap any agent execution in Generator-Critic pattern
+ */
+export async function withCriticReview(generator, task, options = {}) {
+    const pair = new GeneratorCriticPair(options);
+    return pair.execute(generator, task);
+}
+
+export default GeneratorCriticPair;

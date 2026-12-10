@@ -1,0 +1,380 @@
+"""Bundled food & drink sugar database for Sugar Tracker.
+
+Used for:
+  1. Autofill search suggestions (no network needed).
+  2. Fallback estimates when the LLM chain is unreachable.
+
+`FOODS[].sugar_grams` = ADDED / free sugar (WHO) grams per `serving`, NOT total sugar.
+Natural/intrinsic sugars (lactose in plain dairy, fructose in whole fruit/veg) are excluded and
+recorded as 0. Dried-fruit and juice concentrates count as free sugars and ARE included.
+Values are approximate, sourced from nutrition labels' "added sugars"/"includes added" lines,
+USDA, and manufacturer factsheets.
+
+The DB also tracks `protein_grams` (g, 1dp), `calories_kcal` (kcal, whole) and `caffeine_mg`
+(mg, whole) per labeled `serving`. Caffeine is 0 for decaf/non-caffeinated items."""
+
+import difflib
+import json
+import re
+from pathlib import Path
+
+FOODS: list[dict] = [
+    # Each sugar_grams = ADDED / free sugar (WHO) per serving, NOT total sugar.
+    # ── Sodas & carbonated drinks ────────────────────────────────
+    {"name": "Coca-Cola",                  "sugar_grams": 35.0,  "serving": "1 can (330ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 139, "caffeine_mg": 34},
+    {"name": "Coca-Cola (500ml)",          "sugar_grams": 53.0,  "serving": "1 bottle (500ml)",    "category": "drink", "protein_grams": 0.0, "calories_kcal": 210, "caffeine_mg": 51},
+    {"name": "Coca-Cola Zero",             "sugar_grams": 0.0,   "serving": "1 can (330ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 1,   "caffeine_mg": 34},
+    {"name": "Diet Coke",                  "sugar_grams": 0.0,   "serving": "1 can (330ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 1,   "caffeine_mg": 42},
+    {"name": "Pepsi",                      "sugar_grams": 36.0,  "serving": "1 can (330ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 150, "caffeine_mg": 33},
+    {"name": "Pepsi Max",                  "sugar_grams": 0.0,   "serving": "1 can (330ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 2,   "caffeine_mg": 43},
+    {"name": "Fanta Orange",               "sugar_grams": 24.0,  "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 0.0, "calories_kcal": 98,  "caffeine_mg": 0},
+    {"name": "Sprite",                     "sugar_grams": 33.0,  "serving": "1 can (330ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 132, "caffeine_mg": 0},
+    {"name": "Dr Pepper",                  "sugar_grams": 41.0,  "serving": "1 can (330ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 150, "caffeine_mg": 41},
+    {"name": "Mountain Dew",               "sugar_grams": 46.0,  "serving": "1 can (330ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 170, "caffeine_mg": 54},
+    {"name": "7 Up",                       "sugar_grams": 31.0,  "serving": "1 can (330ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 124, "caffeine_mg": 0},
+    {"name": "Irn-Bru",                    "sugar_grams": 31.0,  "serving": "1 can (330ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 125, "caffeine_mg": 30},
+    {"name": "Ginger Ale",                 "sugar_grams": 28.0,  "serving": "1 can (330ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 112, "caffeine_mg": 0},
+    {"name": "Tonic Water",                "sugar_grams": 21.0,  "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 0.0, "calories_kcal": 84,  "caffeine_mg": 0},
+    {"name": "Schweppes Lemonade",         "sugar_grams": 25.0,  "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 0.0, "calories_kcal": 100, "caffeine_mg": 0},
+    {"name": "Root Beer",                  "sugar_grams": 40.0,  "serving": "1 can (355ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 160, "caffeine_mg": 0},
+
+    # ── Fruit juices — free sugars (juice counts as added) ───────
+    {"name": "Orange Juice",               "sugar_grams": 21.0,  "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 1.8, "calories_kcal": 112, "caffeine_mg": 0},
+    {"name": "Apple Juice",                "sugar_grams": 24.0,  "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 0.3, "calories_kcal": 114, "caffeine_mg": 0},
+    {"name": "Grape Juice",                "sugar_grams": 38.0,  "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 1.0, "calories_kcal": 152, "caffeine_mg": 0},
+    {"name": "Cranberry Juice",            "sugar_grams": 31.0,  "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 0.0, "calories_kcal": 116, "caffeine_mg": 0},
+    {"name": "Pineapple Juice",            "sugar_grams": 25.0,  "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 1.0, "calories_kcal": 132, "caffeine_mg": 0},
+    {"name": "Tropical Smoothie",          "sugar_grams": 35.0,  "serving": "1 small (350ml)",     "category": "drink", "protein_grams": 2.0, "calories_kcal": 180, "caffeine_mg": 0},
+    {"name": "Banana Smoothie",            "sugar_grams": 28.0,  "serving": "1 medium (350ml)",    "category": "drink", "protein_grams": 3.5, "calories_kcal": 210, "caffeine_mg": 0},
+    {"name": "Strawberry Smoothie",        "sugar_grams": 30.0,  "serving": "1 medium (350ml)",    "category": "drink", "protein_grams": 2.5, "calories_kcal": 190, "caffeine_mg": 0},
+    {"name": "Fruit Punch",                "sugar_grams": 30.0,  "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 0.0, "calories_kcal": 120, "caffeine_mg": 0},
+
+    # ── Energy & sports drinks ───────────────────────────────────
+    {"name": "Red Bull",                   "sugar_grams": 27.0,  "serving": "1 can (250ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 110, "caffeine_mg": 80},
+    {"name": "Red Bull Sugarfree",         "sugar_grams": 0.0,   "serving": "1 can (250ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 10,  "caffeine_mg": 80},
+    {"name": "Monster Energy",             "sugar_grams": 54.0,  "serving": "1 can (500ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 220, "caffeine_mg": 160},
+    {"name": "Monster Zero",               "sugar_grams": 0.0,   "serving": "1 can (500ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 10,  "caffeine_mg": 160},
+    {"name": "Lucozade Original",          "sugar_grams": 47.0,  "serving": "1 bottle (380ml)",    "category": "drink", "protein_grams": 0.0, "calories_kcal": 188, "caffeine_mg": 0},
+    {"name": "Gatorade",                   "sugar_grams": 21.0,  "serving": "1 bottle (500ml)",    "category": "drink", "protein_grams": 0.0, "calories_kcal": 84,  "caffeine_mg": 0},
+    {"name": "Powerade",                   "sugar_grams": 22.0,  "serving": "1 bottle (500ml)",    "category": "drink", "protein_grams": 0.0, "calories_kcal": 88,  "caffeine_mg": 0},
+    {"name": "Prime Energy",               "sugar_grams": 0.0,   "serving": "1 can (500ml)",       "category": "drink", "protein_grams": 0.0, "calories_kcal": 10,  "caffeine_mg": 200},
+    {"name": "Prime Hydration",            "sugar_grams": 0.0,   "serving": "1 bottle (500ml)",    "category": "drink", "protein_grams": 0.0, "calories_kcal": 25,  "caffeine_mg": 0},
+
+    # ── Coffee & tea drinks (added sugar only; milk lactose excluded) ──
+    {"name": "Latte (Cafe, no syrup)",     "sugar_grams": 0.0,   "serving": "1 medium (355ml)",    "category": "drink", "protein_grams": 11.0,"calories_kcal": 180, "caffeine_mg": 126},
+    {"name": "Flat White",                 "sugar_grams": 0.0,   "serving": "1 cup",               "category": "drink", "protein_grams": 7.0, "calories_kcal": 120, "caffeine_mg": 126},
+    {"name": "Cappuccino (plain)",         "sugar_grams": 0.0,   "serving": "1 medium",            "category": "drink", "protein_grams": 5.0, "calories_kcal": 90,  "caffeine_mg": 63},
+    {"name": "Espresso",                   "sugar_grams": 0.0,   "serving": "1 shot",              "category": "drink", "protein_grams": 0.0, "calories_kcal": 9,   "caffeine_mg": 63},
+    {"name": "Black Coffee",               "sugar_grams": 0.0,   "serving": "1 cup",               "category": "drink", "protein_grams": 0.3, "calories_kcal": 2,   "caffeine_mg": 95},
+    {"name": "Herbal / Green Tea",         "sugar_grams": 0.0,   "serving": "1 cup",               "category": "drink", "protein_grams": 0.0, "calories_kcal": 2,   "caffeine_mg": 28},
+    {"name": "Mocha (Cafe)",               "sugar_grams": 32.0,  "serving": "1 medium (355ml)",    "category": "drink", "protein_grams": 10.0,"calories_kcal": 290, "caffeine_mg": 63},
+    {"name": "Caramel Frappuccino",        "sugar_grams": 54.0,  "serving": "1 tall (354ml)",      "category": "drink", "protein_grams": 4.0, "calories_kcal": 280, "caffeine_mg": 65},
+    {"name": "Vanilla Latte",              "sugar_grams": 32.0,  "serving": "1 tall (354ml)",      "category": "drink", "protein_grams": 8.0, "calories_kcal": 250, "caffeine_mg": 63},
+    {"name": "Chai Latte",                 "sugar_grams": 28.0,  "serving": "1 medium (355ml)",    "category": "drink", "protein_grams": 6.0, "calories_kcal": 240, "caffeine_mg": 50},
+    {"name": "Tea with 2 sugars",          "sugar_grams": 10.0,  "serving": "1 cup",               "category": "drink", "protein_grams": 0.0, "calories_kcal": 40,  "caffeine_mg": 40},
+    {"name": "Bubble Tea (Milk Tea)",      "sugar_grams": 40.0,  "serving": "1 medium (500ml)",    "category": "drink", "protein_grams": 2.0, "calories_kcal": 300, "caffeine_mg": 80},
+    {"name": "Iced Coffee with syrup",     "sugar_grams": 25.0,  "serving": "1 medium",            "category": "drink", "protein_grams": 2.0, "calories_kcal": 120, "caffeine_mg": 95},
+    {"name": "Hot Chocolate",              "sugar_grams": 28.0,  "serving": "1 medium (355ml)",    "category": "drink", "protein_grams": 8.0, "calories_kcal": 220, "caffeine_mg": 10},
+
+    # ── Milk, milkshakes & yoghurt drinks ────────────────────────
+    {"name": "Semi-Skimmed Milk (plain)",  "sugar_grams": 0.0,   "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 8.3, "calories_kcal": 120, "caffeine_mg": 0},
+    {"name": "Whole Milk (plain)",         "sugar_grams": 0.0,   "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 8.0, "calories_kcal": 150, "caffeine_mg": 0},
+    {"name": "Vanilla Milkshake",          "sugar_grams": 50.0,  "serving": "1 medium (300ml)",    "category": "drink", "protein_grams": 7.0, "calories_kcal": 330, "caffeine_mg": 0},
+    {"name": "Strawberry Milkshake",       "sugar_grams": 46.0,  "serving": "1 medium (300ml)",    "category": "drink", "protein_grams": 7.0, "calories_kcal": 320, "caffeine_mg": 0},
+    {"name": "Chocolate Milkshake",        "sugar_grams": 52.0,  "serving": "1 medium (300ml)",    "category": "drink", "protein_grams": 7.5, "calories_kcal": 340, "caffeine_mg": 8},
+    {"name": "Chocolate Milk",             "sugar_grams": 11.0,  "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 8.0, "calories_kcal": 190, "caffeine_mg": 5},
+    {"name": "Flavoured Yoghurt Drink",    "sugar_grams": 16.0,  "serving": "1 bottle (200ml)",    "category": "drink", "protein_grams": 5.0, "calories_kcal": 140, "caffeine_mg": 0},
+    {"name": "Kefir (plain)",              "sugar_grams": 0.0,   "serving": "1 glass (200ml)",     "category": "drink", "protein_grams": 7.0, "calories_kcal": 110, "caffeine_mg": 0},
+    {"name": "Oat Milk (unsweetened)",     "sugar_grams": 0.0,   "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 2.5, "calories_kcal": 120, "caffeine_mg": 0},
+    {"name": "Almond Milk (unsweetened)",  "sugar_grams": 0.0,   "serving": "1 glass (250ml)",     "category": "drink", "protein_grams": 1.0, "calories_kcal": 40,  "caffeine_mg": 0},
+
+    # ── Alcoholic drinks (residual/added) ────────────────────────
+    {"name": "Cider",                      "sugar_grams": 18.0,  "serving": "1 pint (568ml)",      "category": "drink", "protein_grams": 0.0, "calories_kcal": 240, "caffeine_mg": 0},
+    {"name": "Beer",                       "sugar_grams": 0.0,   "serving": "1 pint (568ml)",      "category": "drink", "protein_grams": 2.3, "calories_kcal": 208, "caffeine_mg": 0},
+    {"name": "Lager",                      "sugar_grams": 0.0,   "serving": "1 pint (568ml)",      "category": "drink", "protein_grams": 2.3, "calories_kcal": 222, "caffeine_mg": 0},
+    {"name": "Red Wine",                   "sugar_grams": 1.0,   "serving": "1 glass (175ml)",     "category": "drink", "protein_grams": 0.1, "calories_kcal": 147, "caffeine_mg": 0},
+    {"name": "White Wine",                 "sugar_grams": 2.0,   "serving": "1 glass (175ml)",     "category": "drink", "protein_grams": 0.1, "calories_kcal": 143, "caffeine_mg": 0},
+    {"name": "Prosecco",                   "sugar_grams": 4.0,   "serving": "1 glass (125ml)",     "category": "drink", "protein_grams": 0.1, "calories_kcal": 100, "caffeine_mg": 0},
+    {"name": "Pina Colada",                "sugar_grams": 38.0,  "serving": "1 cocktail (240ml)",  "category": "drink", "protein_grams": 1.0, "calories_kcal": 320, "caffeine_mg": 0},
+    {"name": "Margarita",                  "sugar_grams": 24.0,  "serving": "1 cocktail (240ml)",  "category": "drink", "protein_grams": 0.0, "calories_kcal": 280, "caffeine_mg": 0},
+    {"name": "Mojito",                     "sugar_grams": 14.0,  "serving": "1 cocktail (240ml)",  "category": "drink", "protein_grams": 0.0, "calories_kcal": 217, "caffeine_mg": 0},
+    {"name": "Gin & Tonic",                "sugar_grams": 18.0,  "serving": "1 serve (250ml)",     "category": "drink", "protein_grams": 0.0, "calories_kcal": 171, "caffeine_mg": 0},
+
+    # ── Whole fruit — natural sugars, all 0 added ────────────────
+    {"name": "Banana",                     "sugar_grams": 0.0,   "serving": "1 medium",            "category": "fruit", "protein_grams": 1.3, "calories_kcal": 105, "caffeine_mg": 0},
+    {"name": "Apple",                      "sugar_grams": 0.0,   "serving": "1 medium",            "category": "fruit", "protein_grams": 0.5, "calories_kcal": 95,  "caffeine_mg": 0},
+    {"name": "Orange",                     "sugar_grams": 0.0,   "serving": "1 medium",            "category": "fruit", "protein_grams": 1.3, "calories_kcal": 62,  "caffeine_mg": 0},
+    {"name": "Strawberries",               "sugar_grams": 0.0,   "serving": "1 cup (150g)",        "category": "fruit", "protein_grams": 1.0, "calories_kcal": 48,  "caffeine_mg": 0},
+    {"name": "Blueberries",                "sugar_grams": 0.0,   "serving": "1 cup (150g)",        "category": "fruit", "protein_grams": 1.1, "calories_kcal": 84,  "caffeine_mg": 0},
+    {"name": "Grapes",                     "sugar_grams": 0.0,   "serving": "1 cup (150g)",        "category": "fruit", "protein_grams": 1.1, "calories_kcal": 104, "caffeine_mg": 0},
+    {"name": "Mango",                      "sugar_grams": 0.0,   "serving": "1 cup (165g)",        "category": "fruit", "protein_grams": 1.4, "calories_kcal": 99,  "caffeine_mg": 0},
+    {"name": "Pineapple",                  "sugar_grams": 0.0,   "serving": "1 cup chunks",        "category": "fruit", "protein_grams": 0.9, "calories_kcal": 82,  "caffeine_mg": 0},
+    {"name": "Watermelon",                 "sugar_grams": 0.0,   "serving": "1 wedge (286g)",      "category": "fruit", "protein_grams": 1.7, "calories_kcal": 86,  "caffeine_mg": 0},
+    {"name": "Cherries",                   "sugar_grams": 0.0,   "serving": "1 cup (140g)",        "category": "fruit", "protein_grams": 1.5, "calories_kcal": 90,  "caffeine_mg": 0},
+    {"name": "Peach",                      "sugar_grams": 0.0,   "serving": "1 medium",            "category": "fruit", "protein_grams": 1.4, "calories_kcal": 59,  "caffeine_mg": 0},
+    {"name": "Pear",                       "sugar_grams": 0.0,   "serving": "1 medium",            "category": "fruit", "protein_grams": 0.6, "calories_kcal": 101, "caffeine_mg": 0},
+    {"name": "Kiwifruit",                  "sugar_grams": 0.0,   "serving": "1 fruit",             "category": "fruit", "protein_grams": 0.8, "calories_kcal": 42,  "caffeine_mg": 0},
+    {"name": "Pomegranate (seeds)",        "sugar_grams": 0.0,   "serving": "1/2 cup",             "category": "fruit", "protein_grams": 1.5, "calories_kcal": 72,  "caffeine_mg": 0},
+    {"name": "Avocado",                    "sugar_grams": 0.0,   "serving": "1/2 fruit",           "category": "fruit", "protein_grams": 2.0, "calories_kcal": 160, "caffeine_mg": 0},
+    {"name": "Raspberries",                "sugar_grams": 0.0,   "serving": "1 cup (123g)",        "category": "fruit", "protein_grams": 1.5, "calories_kcal": 64,  "caffeine_mg": 0},
+    # Dried fruit & juice-sweetened fruit — concentrated free sugars count
+    {"name": "Dates",                      "sugar_grams": 66.0,  "serving": "100g",                "category": "fruit", "protein_grams": 2.0, "calories_kcal": 277, "caffeine_mg": 0},
+    {"name": "Raisins",                    "sugar_grams": 59.0,  "serving": "1 small box (43g)",   "category": "fruit", "protein_grams": 1.3, "calories_kcal": 129, "caffeine_mg": 0},
+    {"name": "Dried Apricots",             "sugar_grams": 53.0,  "serving": "100g",                "category": "fruit", "protein_grams": 3.4, "calories_kcal": 241, "caffeine_mg": 0},
+    {"name": "Dried Cranberries (sweetened)","sugar_grams": 65.0,"serving": "100g",                "category": "fruit", "protein_grams": 0.2, "calories_kcal": 308, "caffeine_mg": 0},
+
+    # ── Sweet snacks & candy ─────────────────────────────────────
+    {"name": "Mars Bar",                   "sugar_grams": 30.0,  "serving": "1 bar (51g)",         "category": "sweet", "protein_grams": 2.2, "calories_kcal": 228, "caffeine_mg": 5},
+    {"name": "Snickers",                   "sugar_grams": 27.0,  "serving": "1 bar (52g)",         "category": "sweet", "protein_grams": 4.3, "calories_kcal": 250, "caffeine_mg": 5},
+    {"name": "Twix",                       "sugar_grams": 22.0,  "serving": "1 bar (50g)",         "category": "sweet", "protein_grams": 2.6, "calories_kcal": 248, "caffeine_mg": 5},
+    {"name": "KitKat",                     "sugar_grams": 27.0,  "serving": "1 bar (45g)",         "category": "sweet", "protein_grams": 3.1, "calories_kcal": 229, "caffeine_mg": 5},
+    {"name": "Milky Way",                  "sugar_grams": 23.0,  "serving": "1 bar (51g)",         "category": "sweet", "protein_grams": 1.8, "calories_kcal": 224, "caffeine_mg": 5},
+    {"name": "Galaxy Bar",                 "sugar_grams": 25.0,  "serving": "1 bar (48g)",         "category": "sweet", "protein_grams": 3.4, "calories_kcal": 247, "caffeine_mg": 5},
+    {"name": "Cadbury Dairy Milk",         "sugar_grams": 28.0,  "serving": "1 bar (45g)",         "category": "sweet", "protein_grams": 3.4, "calories_kcal": 240, "caffeine_mg": 5},
+    {"name": "Hershey's Milk Chocolate",   "sugar_grams": 24.0,  "serving": "1 bar (43g)",         "category": "sweet", "protein_grams": 3.4, "calories_kcal": 220, "caffeine_mg": 5},
+    {"name": "Reese's Peanut Butter Cup",  "sugar_grams": 21.0,  "serving": "2 cups (42g)",        "category": "sweet", "protein_grams": 5.0, "calories_kcal": 210, "caffeine_mg": 5},
+    {"name": "M&M's",                      "sugar_grams": 30.0,  "serving": "1 pack (45g)",        "category": "sweet", "protein_grams": 2.2, "calories_kcal": 220, "caffeine_mg": 5},
+    {"name": "Skittles",                   "sugar_grams": 35.0,  "serving": "1 pack (57g)",        "category": "sweet", "protein_grams": 0.0, "calories_kcal": 230, "caffeine_mg": 0},
+    {"name": "Jelly Beans",                "sugar_grams": 56.0,  "serving": "1 cup (160g)",        "category": "sweet", "protein_grams": 0.0, "calories_kcal": 640, "caffeine_mg": 0},
+    {"name": "Gummy Bears",                "sugar_grams": 34.0,  "serving": "1 small pack (40g)",  "category": "sweet", "protein_grams": 1.4, "calories_kcal": 140, "caffeine_mg": 0},
+    {"name": "Sour Patch Kids",            "sugar_grams": 36.0,  "serving": "1 pack (40g)",        "category": "sweet", "protein_grams": 0.0, "calories_kcal": 150, "caffeine_mg": 0},
+    {"name": "Twizzlers",                  "sugar_grams": 20.0,  "serving": "3 pieces (30g)",      "category": "sweet", "protein_grams": 1.0, "calories_kcal": 110, "caffeine_mg": 0},
+    {"name": "Cookies (Choc Chip, x3)",    "sugar_grams": 21.0,  "serving": "3 cookies (45g)",     "category": "sweet", "protein_grams": 2.6, "calories_kcal": 210, "caffeine_mg": 5},
+
+    # ── Ice cream & frozen desserts ──────────────────────────────
+    {"name": "Vanilla Ice Cream",          "sugar_grams": 18.0,  "serving": "1 scoop (65g)",       "category": "sweet", "protein_grams": 2.3, "calories_kcal": 137, "caffeine_mg": 0},
+    {"name": "Chocolate Ice Cream",        "sugar_grams": 22.0,  "serving": "1 scoop (65g)",       "category": "sweet", "protein_grams": 2.4, "calories_kcal": 143, "caffeine_mg": 4},
+    {"name": "Strawberry Ice Cream",       "sugar_grams": 17.0,  "serving": "1 scoop (65g)",       "category": "sweet", "protein_grams": 2.1, "calories_kcal": 130, "caffeine_mg": 0},
+    {"name": "Cookie Dough Ice Cream",     "sugar_grams": 25.0,  "serving": "1 scoop (75g)",       "category": "sweet", "protein_grams": 2.8, "calories_kcal": 170, "caffeine_mg": 3},
+    {"name": "Magnum Classic",             "sugar_grams": 22.0,  "serving": "1 bar (76g)",         "category": "sweet", "protein_grams": 2.2, "calories_kcal": 245, "caffeine_mg": 5},
+    {"name": "Cornetto",                   "sugar_grams": 18.0,  "serving": "1 cone (70g)",        "category": "sweet", "protein_grams": 1.8, "calories_kcal": 190, "caffeine_mg": 3},
+    {"name": "Soft Serve Ice Cream",       "sugar_grams": 14.0,  "serving": "1 cone (70g)",        "category": "sweet", "protein_grams": 1.5, "calories_kcal": 120, "caffeine_mg": 0},
+    {"name": "Sorbet",                     "sugar_grams": 28.0,  "serving": "1 scoop (70g)",       "category": "sweet", "protein_grams": 0.0, "calories_kcal": 100, "caffeine_mg": 0},
+    {"name": "Frozen Yoghurt",             "sugar_grams": 20.0,  "serving": "1 scoop (70g)",       "category": "sweet", "protein_grams": 1.8, "calories_kcal": 110, "caffeine_mg": 0},
+
+    # ── Cakes, pastries & bakery ─────────────────────────────────
+    {"name": "Chocolate Cake Slice",       "sugar_grams": 45.0,  "serving": "1 slice (100g)",      "category": "dessert", "protein_grams": 4.5, "calories_kcal": 380, "caffeine_mg": 8},
+    {"name": "Victoria Sponge",            "sugar_grams": 30.0,  "serving": "1 slice (80g)",       "category": "dessert", "protein_grams": 3.2, "calories_kcal": 290, "caffeine_mg": 0},
+    {"name": "Cheesecake",                 "sugar_grams": 40.0,  "serving": "1 slice (100g)",      "category": "dessert", "protein_grams": 5.5, "calories_kcal": 360, "caffeine_mg": 0},
+    {"name": "Brownie",                    "sugar_grams": 27.0,  "serving": "1 piece (60g)",       "category": "dessert", "protein_grams": 3.0, "calories_kcal": 260, "caffeine_mg": 8},
+    {"name": "Glazed Doughnut",            "sugar_grams": 21.0,  "serving": "1 medium (60g)",      "category": "dessert", "protein_grams": 3.0, "calories_kcal": 250, "caffeine_mg": 0},
+    {"name": "Custard Doughnut",           "sugar_grams": 20.0,  "serving": "1 medium (70g)",      "category": "dessert", "protein_grams": 3.5, "calories_kcal": 270, "caffeine_mg": 0},
+    {"name": "Cinnamon Roll",              "sugar_grams": 28.0,  "serving": "1 roll (70g)",        "category": "dessert", "protein_grams": 4.0, "calories_kcal": 290, "caffeine_mg": 0},
+    {"name": "Croissant",                  "sugar_grams": 7.0,   "serving": "1 medium (57g)",      "category": "dessert", "protein_grams": 4.7, "calories_kcal": 231, "caffeine_mg": 0},
+    {"name": "Blueberry Muffin",           "sugar_grams": 27.0,  "serving": "1 medium (110g)",     "category": "dessert", "protein_grams": 5.3, "calories_kcal": 385, "caffeine_mg": 0},
+    {"name": "Cupcake with Icing",         "sugar_grams": 26.0,  "serving": "1 cupcake (70g)",     "category": "dessert", "protein_grams": 2.5, "calories_kcal": 280, "caffeine_mg": 0},
+    {"name": "Macaron",                    "sugar_grams": 11.0,  "serving": "1 macaron (20g)",     "category": "dessert", "protein_grams": 1.3, "calories_kcal": 95,  "caffeine_mg": 0},
+    {"name": "Danish Pastry",              "sugar_grams": 18.0,  "serving": "1 pastry (80g)",      "category": "dessert", "protein_grams": 4.2, "calories_kcal": 340, "caffeine_mg": 0},
+    {"name": "Chocolate Digestive Biscuit","sugar_grams": 9.0,   "serving": "1 biscuit (16g)",     "category": "dessert", "protein_grams": 1.0, "calories_kcal": 83,  "caffeine_mg": 2},
+    {"name": "Shortbread Biscuit",         "sugar_grams": 5.0,   "serving": "1 biscuit (16g)",     "category": "dessert", "protein_grams": 0.9, "calories_kcal": 85,  "caffeine_mg": 0},
+    {"name": "Oreo Cookies",               "sugar_grams": 14.0,  "serving": "2 cookies (28g)",     "category": "dessert", "protein_grams": 1.5, "calories_kcal": 140, "caffeine_mg": 3},
+    {"name": "Pancakes with Maple Syrup",  "sugar_grams": 24.0,  "serving": "2 pancakes",          "category": "dessert", "protein_grams": 5.0, "calories_kcal": 280, "caffeine_mg": 0},
+
+    # ── Breakfast cereal ─────────────────────────────────────────
+    {"name": "Cornflakes",                 "sugar_grams": 3.0,   "serving": "1 bowl (30g)",        "category": "cereal", "protein_grams": 2.1, "calories_kcal": 110, "caffeine_mg": 0},
+    {"name": "Frosted Flakes",             "sugar_grams": 10.0,  "serving": "1 bowl (30g)",        "category": "cereal", "protein_grams": 1.5, "calories_kcal": 113, "caffeine_mg": 0},
+    {"name": "Honey Nut Cheerios",         "sugar_grams": 9.0,   "serving": "1 bowl (36g)",        "category": "cereal", "protein_grams": 2.6, "calories_kcal": 140, "caffeine_mg": 0},
+    {"name": "Cheerios (original)",        "sugar_grams": 1.0,   "serving": "1 bowl (30g)",        "category": "cereal", "protein_grams": 3.6, "calories_kcal": 110, "caffeine_mg": 0},
+    {"name": "Froot Loops",                "sugar_grams": 13.0,  "serving": "1 bowl (36g)",        "category": "cereal", "protein_grams": 1.6, "calories_kcal": 140, "caffeine_mg": 0},
+    {"name": "Cinnamon Toast Crunch",      "sugar_grams": 12.0,  "serving": "1 bowl (35g)",        "category": "cereal", "protein_grams": 1.7, "calories_kcal": 130, "caffeine_mg": 0},
+    {"name": "Cocoa Puffs",                "sugar_grams": 12.0,  "serving": "1 bowl (36g)",        "category": "cereal", "protein_grams": 1.5, "calories_kcal": 140, "caffeine_mg": 2},
+    {"name": "Rice Krispies",              "sugar_grams": 4.0,   "serving": "1 bowl (30g)",        "category": "cereal", "protein_grams": 1.9, "calories_kcal": 115, "caffeine_mg": 0},
+    {"name": "Weetabix",                   "sugar_grams": 1.6,   "serving": "2 biscuits (38g)",    "category": "cereal", "protein_grams": 4.5, "calories_kcal": 136, "caffeine_mg": 0},
+    {"name": "Shreddies",                  "sugar_grams": 4.5,   "serving": "1 bowl (45g)",        "category": "cereal", "protein_grams": 4.7, "calories_kcal": 166, "caffeine_mg": 0},
+    {"name": "Granola (with honey)",       "sugar_grams": 10.0,  "serving": "1/2 cup (50g)",       "category": "cereal", "protein_grams": 4.0, "calories_kcal": 210, "caffeine_mg": 0},
+    {"name": "Porridge Oats (plain)",      "sugar_grams": 0.0,   "serving": "1 bowl (40g dry)",    "category": "cereal", "protein_grams": 4.4, "calories_kcal": 150, "caffeine_mg": 0},
+    {"name": "Instant Oatmeal (sweetened)","sugar_grams": 12.0,  "serving": "1 packet",            "category": "cereal", "protein_grams": 3.0, "calories_kcal": 150, "caffeine_mg": 0},
+    {"name": "Raisin Bran",                "sugar_grams": 14.0,  "serving": "1 cup (59g)",         "category": "cereal", "protein_grams": 4.7, "calories_kcal": 190, "caffeine_mg": 0},
+
+    # ── Savoury with added sugar (sauces, condiments — per tablespoon) ──
+    {"name": "Ketchup",                    "sugar_grams": 4.0,   "serving": "1 tbsp (17g)",        "category": "food", "protein_grams": 0.2, "calories_kcal": 17,  "caffeine_mg": 0},
+    {"name": "BBQ Sauce",                  "sugar_grams": 6.0,   "serving": "1 tbsp (17g)",        "category": "food", "protein_grams": 0.2, "calories_kcal": 29,  "caffeine_mg": 0},
+    {"name": "Sweet Chilli Sauce",         "sugar_grams": 7.0,   "serving": "1 tbsp (15g)",        "category": "food", "protein_grams": 0.0, "calories_kcal": 30,  "caffeine_mg": 0},
+    {"name": "Teriyaki Sauce",             "sugar_grams": 2.5,   "serving": "1 tbsp (18g)",        "category": "food", "protein_grams": 0.9, "calories_kcal": 16,  "caffeine_mg": 0},
+    {"name": "Sweet & Sour Sauce",         "sugar_grams": 7.0,   "serving": "1 tbsp (20g)",        "category": "food", "protein_grams": 0.1, "calories_kcal": 28,  "caffeine_mg": 0},
+    {"name": "Honey (used as sweetener)",  "sugar_grams": 17.0,  "serving": "1 tbsp (21g)",        "category": "food", "protein_grams": 0.1, "calories_kcal": 64,  "caffeine_mg": 0},
+    {"name": "Maple Syrup",                "sugar_grams": 12.0,  "serving": "1 tbsp (20g)",        "category": "food", "protein_grams": 0.0, "calories_kcal": 52,  "caffeine_mg": 0},
+    {"name": "Nutella",                    "sugar_grams": 11.0,  "serving": "1 tbsp (20g)",        "category": "food", "protein_grams": 1.0, "calories_kcal": 107, "caffeine_mg": 2},
+    {"name": "Jam (Strawberry)",           "sugar_grams": 8.0,   "serving": "1 tbsp (20g)",        "category": "food", "protein_grams": 0.1, "calories_kcal": 50,  "caffeine_mg": 0},
+    {"name": "White Bread",                "sugar_grams": 1.5,   "serving": "1 slice",             "category": "food", "protein_grams": 2.6, "calories_kcal": 75,  "caffeine_mg": 0},
+    {"name": "Whole Wheat Bread",          "sugar_grams": 2.0,   "serving": "1 slice",             "category": "food", "protein_grams": 4.0, "calories_kcal": 82,  "caffeine_mg": 0},
+]
+# ── Generated food data loader ────────────────────────────────
+_GENERATED_FOODS: list[dict] = []
+_GENERATED_JSONL_PATH = Path(__file__).parent / "food_data_generated.jsonl"
+
+def _load_generated_foods() -> list[dict]:
+    """Load LLM-generated food items from JSONL file, if present."""
+    items: list[dict] = []
+    if _GENERATED_JSONL_PATH.exists():
+        try:
+            with open(_GENERATED_JSONL_PATH) as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        item = json.loads(line)
+                        # Normalize to expected keys
+                        items.append({
+                            "name": str(item.get("name", "")),
+                            "sugar_grams": float(item.get("sugar_grams", 0) or 0),
+                            "protein_grams": float(item.get("protein_grams", 0) or 0),
+                            "calories_kcal": int(float(item.get("calories_kcal", 0) or 0)),
+                            "caffeine_mg": int(float(item.get("caffeine_mg", 0) or 0)),
+                            "serving": str(item.get("serving", "1 serving")),
+                            "category": str(item.get("category", "food")),
+                        })
+                    except (json.JSONDecodeError, KeyError):
+                        pass
+        except Exception:
+            pass
+    return items
+
+_GENERATED_FOODS = _load_generated_foods()
+
+# ── Merge static + generated ──────────────────────────────────
+_ALL_FOODS = FOODS + _GENERATED_FOODS
+
+# ── Search/index helpers ──────────────────────────────────────
+
+def _normalize(s: str) -> str:
+    """Lowercase, strip punctuation and collapse whitespace."""
+    s = s.lower()
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+# Normalized search index: lowercased name -> original entry
+_SEARCH_INDEX: list[tuple[str, dict]] = [
+    (_normalize(f["name"]), f) for f in _ALL_FOODS
+]
+
+# Everyday shorthand -> canonical food names users actually type
+_ALIASES: dict[str, list[str]] = {
+    "coke": ["Coca-Cola"],
+    "cola": ["Coca-Cola"],
+    "pepsi": ["Pepsi"],
+    "fanta": ["Fanta Orange"],
+    "sprite": ["Sprite"],
+    "redbull": ["Red Bull"],
+    "red bull": ["Red Bull"],
+    "monster": ["Monster Energy"],
+    "oj": ["Orange Juice"],
+    "orange juice": ["Orange Juice"],
+    "latte": ["Latte (Cafe)"],
+    "mocha": ["Mocha (Cafe)"],
+    "choc milk": ["Chocolate Milk"],
+    "milk choc": ["Cadbury Dairy Milk"],
+    "mars": ["Mars Bar"],
+    "snickers": ["Snickers"],
+    "kitkat": ["KitKat"],
+    "kit kat": ["KitKat"],
+    "oreo": ["Oreo Cookies"],
+    "maccy d's": ["Milkshake", "Vanilla Milkshake"],
+    "iced coffee": ["Iced Coffee with syrup"],
+    "bubble tea": ["Bubble Tea (Milk Tea)"],
+    "cornflakes": ["Cornflakes", "Crunchy Nut Cornflakes"],
+    "icecream": ["Vanilla Ice Cream"],
+    "ice cream": ["Vanilla Ice Cream"],
+    "porridge": ["Porridge Oats"],
+    "gym": ["Gatorade"],
+}
+
+
+def _alias_entries(query_raw: str) -> list[dict]:
+    """Resolve known shorthand terms to canonical entries."""
+    q = _normalize(query_raw)
+    for alias, names in _ALIASES.items():
+        if _normalize(alias) == q or _normalize(alias) in q:
+            hits = []
+            for name in names:
+                hits.extend(e for e in _ALL_FOODS if e["name"] == name)
+            return hits
+    return []
+
+
+def search_foods(query: str, limit: int = 8) -> list[dict]:
+    """Fuzzy search over the bundled database. Returns top matches."""
+    q = _normalize(query)
+    if not q:
+        return []
+
+    head: list[dict] = []
+    for alias_entry in _alias_entries(query):
+        if all(alias_entry["name"].lower() != h["name"].lower() for h in head):
+            head.append(alias_entry)
+    if len(head) >= limit:
+        return head
+
+    # 1. Exact / prefix / substring matches next
+    for norm, entry in _SEARCH_INDEX:
+        if norm == q or norm.startswith(q) or q in norm:
+            if all(entry["name"].lower() != h["name"].lower() for h in head):
+                head.append(entry)
+            if len(head) >= limit:
+                return head
+
+    # 2. difflib closeness for typos
+    norm_to_entry = dict(_SEARCH_INDEX)
+    for norm in difflib.get_close_matches(q, list(norm_to_entry), n=limit * 2, cutoff=0.45):
+        entry = norm_to_entry[norm]
+        if all(entry["name"].lower() != h["name"].lower() for h in head):
+            head.append(entry)
+        if len(head) >= limit:
+            break
+
+    return head
+
+
+def best_food_match(query: str) -> dict | None:
+    """Best-effort exact-ish match for a food name, or None."""
+    matches = search_foods(query, limit=3)
+    if not matches:
+        return None
+    # Prefer a name that contains all alphabetic tokens of the query.
+    q_tokens = {t for t in _normalize(query).split(" ") if t}
+    if q_tokens:
+        for m in matches:
+            m_tokens = {t for t in _normalize(m["name"]).split(" ") if t}
+            if q_tokens.issubset(m_tokens):
+                return m
+    # Otherwise fall back to closest single-token overlap
+    best, best_score = None, 0
+    for m in matches:
+        m_tokens = {t for t in _normalize(m["name"]).split(" ") if t}
+        score = len(q_tokens & m_tokens)
+        if score > best_score:
+            best, best_score = m, score
+    return best
+
+
+def heuristic_estimate(query: str) -> dict:
+    """Dead-simple last-resort estimate from keywords (no network/LLM)."""
+    q = query.lower()
+    is_zero = "zero" in q or "diet" in q or "sugar free" in q or "sugarfree" in q or "no sugar" in q
+    if is_zero:
+        return {"food_item": query, "sugar_grams": 0.0, "serving": "1 serving", "category": "drink", "source": "heuristic", "protein_grams": 0.0, "calories_kcal": 50, "caffeine_mg": 0}
+    if any(w in q for w in ("cola", "fizz", "soda", "pop", "sprite", "pepsi", "coke", "lemonade")):
+        return {"food_item": query, "sugar_grams": 35.0, "serving": "1 can (330ml)", "category": "drink", "source": "heuristic", "protein_grams": 0.0, "calories_kcal": 139, "caffeine_mg": 34}
+    if any(w in q for w in ("energy", "monster", "red bull", "lucozade")):
+        return {"food_item": query, "sugar_grams": 40.0, "serving": "1 can (400ml)", "category": "drink", "source": "heuristic", "protein_grams": 0.0, "calories_kcal": 160, "caffeine_mg": 120}
+    if any(w in q for w in ("juice", "smoothie", "punch")):
+        return {"food_item": query, "sugar_grams": 22.0, "serving": "1 glass (250ml)", "category": "drink", "source": "heuristic", "protein_grams": 0.5, "calories_kcal": 110, "caffeine_mg": 0}
+    if any(w in q for w in ("chocolate", "candy", "sweet", "cookie", "cake", "donut", "doughnut", "ice cream", "biscuit", "muffin", "brownie")):
+        return {"food_item": query, "sugar_grams": 25.0, "serving": "1 typical serving", "category": "sweet", "source": "heuristic", "protein_grams": 3.0, "calories_kcal": 250, "caffeine_mg": 5}
+    if any(w in q for w in ("milk", "latte", "coffee", "frappuccino", "milkshake", "cappuccino", "mocha")):
+        return {"food_item": query, "sugar_grams": 9.0, "serving": "1 cup", "category": "drink", "source": "heuristic", "protein_grams": 7.0, "calories_kcal": 150, "caffeine_mg": 50}
+    if any(w in q for w in ("apple", "banana", "orange", "berry", "fruit", "grape", "mango", "peach", "pear", "melon", "kiwi")):
+        return {"food_item": query, "sugar_grams": 0.0, "serving": "1 serving", "category": "fruit", "source": "heuristic", "protein_grams": 1.0, "calories_kcal": 80, "caffeine_mg": 0}
+    if any(w in q for w in ("beer", "lager", "ale", "stout")):
+        return {"food_item": query, "sugar_grams": 0.0, "serving": "1 pint", "category": "drink", "source": "heuristic", "protein_grams": 2.0, "calories_kcal": 208, "caffeine_mg": 0}
+    if any(w in q for w in ("wine", "prosecco", "champagne")):
+        return {"food_item": query, "sugar_grams": 2.0, "serving": "1 glass (175ml)", "category": "drink", "source": "heuristic", "protein_grams": 0.1, "calories_kcal": 147, "caffeine_mg": 0}
+    if any(w in q for w in ("cider", "cocktail", "mojito", "margarita")):
+        return {"food_item": query, "sugar_grams": 18.0, "serving": "1 serving", "category": "drink", "source": "heuristic", "protein_grams": 0.0, "calories_kcal": 220, "caffeine_mg": 0}
+    if any(w in q for w in ("cereal", "cornflakes", "granola", "oat", "porridge")):
+        return {"food_item": query, "sugar_grams": 9.0, "serving": "1 bowl", "category": "cereal", "source": "heuristic", "protein_grams": 3.5, "calories_kcal": 130, "caffeine_mg": 0}
+    if any(w in q for w in ("sandwich", "burger", "chicken", "salad", "pizza", "pasta", "rice", "wrap")):
+        return {"food_item": query, "sugar_grams": 4.0, "serving": "1 serving", "category": "food", "source": "heuristic", "protein_grams": 15.0, "calories_kcal": 350, "caffeine_mg": 0}
+    return {"food_item": query, "sugar_grams": 12.0, "serving": "1 typical serving", "category": "food", "source": "heuristic", "protein_grams": 3.0, "calories_kcal": 200, "caffeine_mg": 0}

@@ -1,0 +1,1845 @@
+<!DOCTYPE html>
+<html lang="en" class="scroll-smooth">
+<head>
+    <link rel="icon" type="image/jpeg" href="/DandD/assets/forge_icon.jpg">
+ <!-- Typography: Cinzel (Display) + Plus Jakarta Sans (UI) + JetBrains Mono (Code/Telemetry) -->
+ <link rel="preconnect" href="https://fonts.googleapis.com">
+ <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+ <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800;900&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+ <!-- Tailwind Config -->
+ <script src="https://cdn.tailwindcss.com"></script>
+ <script>
+ tailwind.config = {
+ darkMode: 'class',
+ theme: {
+ extend: {
+ colors: {
+ slate: {
+ 850: '#0f1420',
+ 900: '#090d16',
+ 950: '#04070e',
+ },
+ amber: {
+ 400: '#fbbf24',
+ 500: '#f59e0b',
+ 600: '#d97706',
+ }
+ },
+ fontFamily: {
+ sans: ['Plus Jakarta Sans', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+ cinzel: ['Cinzel', 'Georgia', 'serif'],
+ mono: ['JetBrains Mono', 'monospace'],
+ }
+ }
+ }
+ }
+ </script>
+ <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/3.4.0/model-viewer.min.js"></script>
+
+ <style>
+ :root {
+ color-scheme: dark;
+ }
+ body {
+ background-color: #04070e;
+ color: #e2e8f0;
+ font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+ overflow-x: hidden;
+ background-image: 
+ radial-gradient(circle at 50% 0%, rgba(245, 158, 11, 0.09) 0%, rgba(4, 7, 14, 0) 65%),
+ radial-gradient(circle at 85% 20%, rgba(217, 119, 6, 0.05) 0%, rgba(4, 7, 14, 0) 45%),
+ radial-gradient(circle at 15% 40%, rgba(245, 158, 11, 0.04) 0%, rgba(4, 7, 14, 0) 40%);
+ background-attachment: fixed;
+ }
+
+ .font-cinzel {
+ font-family: 'Cinzel', Georgia, serif;
+ }
+
+ .obsidian-card {
+ background-color: #090d16;
+ border: 1px solid rgba(255, 255, 255, 0.08);
+ }
+
+ .obsidian-card-hover {
+ transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+ }
+
+ .obsidian-card-hover:hover {
+ background-color: #0d1320;
+ border-color: rgba(255, 255, 255, 0.16);
+ transform: translateY(-2px);
+ }
+
+ @keyframes goldPulseGlow {
+            0%, 100% {
+                box-shadow: 0 0 25px rgba(245, 158, 11, 0.35), 0 0 50px rgba(245, 158, 11, 0.15), inset 0 0 20px rgba(245, 158, 11, 0.1);
+                border-color: rgba(251, 191, 36, 0.95);
+            }
+            50% {
+                box-shadow: 0 0 35px rgba(245, 158, 11, 0.55), 0 0 70px rgba(245, 158, 11, 0.25), inset 0 0 30px rgba(245, 158, 11, 0.2);
+                border-color: rgba(254, 240, 138, 1);
+            }
+        }
+
+        .card-selected {
+            border-color: rgba(251, 191, 36, 0.95) !important;
+            background: linear-gradient(180deg, rgba(245, 158, 11, 0.12) 0%, rgba(9, 13, 22, 0.95) 100%) !important;
+            animation: goldPulseGlow 3s ease-in-out infinite;
+            transform: translateY(-2px);
+        }
+
+        .card-selected .rarity-beacon {
+            opacity: 1 !important;
+        }
+
+        .gold-shimmer-btn {
+            background: linear-gradient(135deg, #f59e0b 0%, #fbbf24 50%, #d97706 100%);
+            background-size: 200% 200%;
+            animation: shimmerEffect 2.5s ease infinite;
+        }
+
+        @keyframes shimmerEffect {
+            0% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+            100% { background-position: 0% 50%; }
+        }
+
+ model-viewer {
+ width: 100%;
+ height: 100%;
+ --poster-color: transparent;
+ outline: none;
+ }
+
+ /* Custom scrollbar */
+ ::-webkit-scrollbar {
+ width: 8px;
+ height: 8px;
+ }
+ ::-webkit-scrollbar-track {
+ background: #04070e;
+ }
+ ::-webkit-scrollbar-thumb {
+ background: #1e293b;
+ border-radius: 4px;
+ }
+ ::-webkit-scrollbar-thumb:hover {
+ background: #334155;
+ }
+ </style>
+</head>
+
+<body class="min-h-screen flex flex-col antialiased selection:bg-sky-500/30 selection:text-sky-200">
+
+ <header class="sticky top-0 z-40 w-full border-b border-white/[0.08] bg-[#04070e]/90 backdrop-blur-xl">
+ <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+ <!-- Brand Crest -->
+        <a href="/DandD" class="flex items-center gap-3 group">
+          <div class="w-9 h-9 rounded-xl overflow-hidden border border-amber-500/30 shadow-[0_0_12px_rgba(245,158,11,0.25)] group-hover:scale-105 transition-transform bg-slate-950 flex items-center justify-center flex-shrink-0">
+            <img src="/DandD/assets/forge_icon.jpg" alt="Forge Studios Icon" class="w-full h-full object-cover" />
+          </div>
+          <div class="flex items-baseline gap-2">
+            <span class="font-cinzel text-lg sm:text-xl font-bold tracking-wider text-white group-hover:text-amber-300 transition-colors uppercase">
+              FORGE STUDIOS
+ </span>
+ <span class="hidden sm:inline-block text-[10px] font-mono text-amber-400/90 font-medium px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20">
+ STL + GLB
+ </span>
+ </div>
+ </a>
+
+ <!-- Right Quick Controls -->
+ <div class="flex items-center gap-2.5 sm:gap-3">
+ <a
+ href="/api/dandd/sample"
+ download
+ class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] hover:border-amber-500/30 text-xs font-mono text-slate-300 hover:text-white transition-all"
+ title="Download complimentary test print STL"
+ >
+ 
+ <span class="hidden sm:inline">Free Test Mini</span>
+ </a>
+
+ <!-- Cart Button -->
+ <button
+ onclick="openCartFlyout()"
+ class="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-mono font-bold text-xs shadow-md shadow-amber-500/20 hover:scale-105 transition-all"
+ >
+ 
+ <span class="uppercase tracking-tight font-black">Cart</span>
+ <span id="nav-cart-count-badge" class="px-1.5 py-0.2 rounded-full bg-slate-950 text-amber-300 text-[10px] font-black">0</span>
+ <span id="nav-cart-total-badge" class="font-black border-l border-slate-950/20 pl-1.5 hidden sm:inline">$0.00</span>
+ </button>
+ </div>
+ </div>
+ </header>
+
+ <!-- Main Content -->
+ <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+
+ <!-- Streamlined Studio Hero & Value Strip -->
+ <div class="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-gradient-to-b from-[#090d16] to-[#04070e] p-5 sm:p-7 shadow-xl">
+ <div class="flex flex-col md:flex-row md:items-center justify-between gap-5">
+ <div class="space-y-1.5 max-w-2xl">
+ <div class="inline-flex items-center gap-2 text-[11px] font-mono font-semibold text-amber-400 tracking-wider uppercase">
+ <span> PRODUCTION VAULT</span>
+ <span class="text-slate-600">-</span>
+ <span class="text-slate-300">24 Tabletop Miniatures</span>
+ <span class="text-slate-600">-</span>
+ <span class="text-emerald-400">Watertight STL + GLB</span>
+ </div>
+ <h1 class="font-cinzel text-2xl sm:text-3xl lg:text-4xl font-extrabold text-white tracking-tight">
+ Tabletop Miniatures Studio.
+ </h1>
+ <p class="text-xs sm:text-sm text-slate-300 font-sans leading-relaxed">
+ Standard <strong>$1.00</strong> per miniature with automated volume scaling down to <strong>$0.60/ea</strong> (Save 40%). Watertight geometry, 28mm/32mm heroic scale, and lifetime physical commercial print rights included.
+ </p>
+ </div>
+
+ <!-- Quick Value Badges -->
+ <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 text-xs font-mono">
+ <div class="px-3 py-2 rounded-xl bg-white/[0.03] border border-white/[0.08] flex items-center gap-2">
+ 
+ <span>100% Watertight</span>
+ </div>
+ <div class="px-3 py-2 rounded-xl bg-white/[0.03] border border-white/[0.08] flex items-center gap-2">
+ 
+ <span>Commercial Rights</span>
+ </div>
+ <div class="px-3 py-2 rounded-xl bg-white/[0.03] border border-white/[0.08] flex items-center gap-2">
+ 
+ <span>Direct Instant ZIP</span>
+ </div>
+ </div>
+ </div>
+ </div>
+
+ <!-- Sticky Floating Action Bar (Clean, Compact, High-Contrast) -->
+ <div id="sticky-checkout-bar" class="sticky top-16 z-30 w-full rounded-xl border border-amber-500/25 bg-[#070b14]/95 backdrop-blur-xl shadow-xl p-3 sm:p-4 transition-all">
+ <div class="flex flex-wrap items-center justify-between gap-3">
+ <div class="flex items-center gap-3">
+ <div class="w-8 h-8 rounded-lg bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-amber-400 font-bold text-sm">
+ 
+ </div>
+ <div class="flex items-baseline gap-2 text-xs font-mono">
+ <span id="selection-badge" class="font-bold text-white">[0 of 24 Selected]</span>
+ <span class="text-slate-400">-</span>
+ <span class="text-slate-400">Subtotal:</span>
+ <span id="total-price-text" class="text-sm font-black text-amber-400 font-mono">$0.00</span>
+ <span id="original-price-text" class="text-[10px] text-slate-500 line-through font-mono hidden"></span>
+ <span id="discount-pill" class="text-emerald-400 font-bold hidden text-[11px] ml-1">
+ <span id="discount-pill-text"></span>
+ </span>
+ </div>
+ </div>
+
+ <div class="flex items-center gap-2 ml-auto">
+ <button
+ onclick="selectAllModels()"
+ class="px-3 py-1.5 rounded-lg text-xs font-mono font-semibold bg-white/[0.04] hover:bg-amber-500/15 text-slate-200 hover:text-amber-300 border border-white/[0.08] hover:border-amber-500/30 transition-all cursor-pointer"
+ >
+ Select All (40% OFF)
+ </button>
+ <button
+ onclick="clearSelection()"
+ class="px-2.5 py-1.5 rounded-lg text-xs font-mono text-slate-400 hover:text-white bg-white/[0.02] hover:bg-white/[0.06] border border-white/[0.06] transition-all cursor-pointer"
+ >
+ Clear
+ </button>
+ <button
+ id="checkout-trigger-btn"
+ onclick="checkoutSelectedModelsDirect()"
+ disabled
+ class="px-4 py-1.5 rounded-lg bg-slate-800 text-slate-400 font-mono font-bold text-xs uppercase tracking-wider cursor-not-allowed opacity-75 whitespace-nowrap"
+ >
+ <span>Select Models to Buy</span>
+ </button>
+ </div>
+ </div>
+ </div>
+
+ <!-- Catalog Header -->
+ <div class="flex items-center justify-between pt-1">
+ <h2 class="font-cinzel text-lg sm:text-xl font-bold text-white tracking-wide">Production Miniatures</h2>
+ <span class="text-xs font-mono text-slate-400">24 Models - $1.00/ea</span>
+ </div>
+
+ <!-- Models Grid -->
+ <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5" id="models-grid">
+ <!-- Rendered dynamically -->
+ </div>
+
+ </main>
+
+  <!-- Footer & Legal Links -->
+  <footer class="mt-auto border-t border-white/10 bg-slate-950 py-10 px-4 sm:px-6 lg:px-8">
+    <div class="max-w-7xl mx-auto space-y-6">
+      <div class="flex flex-col md:flex-row items-center justify-between gap-6 text-xs font-mono text-slate-400">
+        <div class="space-y-1 text-center md:text-left">
+          <div class="flex items-center justify-center md:justify-start gap-2">
+            <span class="font-display font-bold text-white text-sm">FORGE STUDIOS</span>
+            <span class="text-slate-600">-</span>
+            <span>Direct Digital Tabletop STL &amp; GLB Assets</span>
+          </div>
+          <p class="text-slate-500">Precision 3D sculpts for 28mm/32mm heroic tabletop RPG gaming. All rights reserved.</p>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-center gap-4 sm:gap-6 text-slate-400">
+          <a href="/api/dandd/sample" download class="hover:text-amber-300 transition-colors">Free Sample Mini</a>
+          <span>-</span>
+          <a href="javascript:void(0)" onclick="openLegalModal('terms')" class="hover:text-amber-300 transition-colors">Terms</a>
+          <span>-</span>
+          <a href="javascript:void(0)" onclick="openLegalModal('privacy')" class="hover:text-amber-300 transition-colors">Privacy</a>
+          <span>-</span>
+          <a href="javascript:void(0)" onclick="openLegalModal('returns')" class="text-emerald-400 hover:text-emerald-300 transition-colors font-bold">100% Refund Policy</a>
+          <span>-</span>
+          <a href="mailto:james@swarmagents.codes" class="hover:text-sky-300 transition-colors">Support: james@swarmagents.codes</a>
+        </div>
+      </div>
+
+      <!-- Money Back Guarantee Notice & Report a Bug link -->
+      <div class="p-3.5 rounded-xl bg-slate-900/60 border border-emerald-500/20 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-mono text-slate-300 text-center sm:text-left">
+        <div class="flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+          <span><strong>100% Satisfaction Guarantee:</strong> If unsatisfied with our models for any reason, email <a href="mailto:james@swarmagents.codes" class="text-emerald-400 underline font-semibold">james@swarmagents.codes</a> for an immediate full refund.</span>
+        </div>
+        <div class="flex items-center gap-4">
+          <button onclick="toggleBugModal()" class="text-[11px] font-bold text-amber-400 hover:text-amber-300 underline whitespace-nowrap cursor-pointer">
+            Report a Bug
+          </button>
+          <a href="mailto:james@swarmagents.codes" class="text-[11px] text-slate-400 hover:text-white underline whitespace-nowrap">
+            Contact Support
+          </a>
+        </div>
+      </div>
+    </div>
+  </footer>
+ <script src="/tracker.js" async></script>
+
+ <!-- ============================================================== -->
+ <!-- SECURE ADMIN ANALYTICS MODAL (server-verified password) -->
+ <!-- ============================================================== -->
+ <div id="admin-analytics-modal" class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 modal-blur hidden select-none">
+ <div class="glass-card w-full max-w-2xl rounded-3xl border border-sky-500/40 bg-slate-950/95 shadow-2xl max-h-[90vh] flex flex-col overflow-hidden relative">
+ 
+ <!-- Modal Header -->
+ <div class="flex items-center justify-between px-5 py-4 border-b border-white/10 bg-slate-900/80 text-xs font-mono">
+ <div class="flex items-center gap-2">
+ 
+ <h3 class="text-sm font-bold text-white tracking-tight uppercase">Forge Admin Telemetry Portal</h3>
+ </div>
+ <button onclick="closeAdminModal()" class="w-7 h-7 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center font-bold text-xs transition-colors">
+ X
+ </button>
+ </div>
+
+ <!-- Login Form (Shown before authentication) -->
+ <div id="admin-auth-view" class="p-6 space-y-4 font-mono">
+ <div class="space-y-1">
+ <h4 class="text-base font-bold text-white">Enter Admin Password</h4>
+ <p class="text-xs text-slate-400">Restricted to yaeger.info system operators.</p>
+ </div>
+
+ <form onsubmit="handleAdminLogin(event)" class="space-y-3 pt-2">
+ <div>
+ <input 
+ type="password" 
+ id="admin-password-input" 
+ placeholder="Enter password..." 
+ required
+ class="w-full bg-slate-900 border border-white/10 focus:border-sky-400 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder-slate-500 font-mono outline-none"
+ />
+ </div>
+ <div id="admin-auth-error" class="text-xs text-rose-400 hidden"></div>
+ <button 
+ type="submit" 
+ id="admin-login-btn"
+ class="w-full py-3 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white font-bold text-xs uppercase tracking-wider transition-all shadow-lg shadow-sky-500/20"
+ >
+ Unlock Analytics
+ </button>
+ </form>
+ </div>
+
+ <!-- Analytics Dashboard View (Shown after authentication) -->
+ <div id="admin-dashboard-view" class="p-6 space-y-5 font-mono overflow-y-auto custom-scrollbar flex-1 hidden">
+ 
+ <!-- Live KPI Grid -->
+ <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+ <div class="p-4 rounded-2xl bg-slate-900/90 border border-emerald-500/30 space-y-1">
+ <div class="text-[10px] text-emerald-400 font-bold uppercase tracking-wider flex items-center gap-1.5">
+ 
+ Current Active
+ </div>
+ <div id="adm-active-users" class="text-3xl font-black text-white">0</div>
+ <div class="text-[10px] text-slate-400">Users on site right now</div>
+ </div>
+
+ <div class="p-4 rounded-2xl bg-slate-900/90 border border-sky-500/30 space-y-1">
+ <div class="text-[10px] text-sky-400 font-bold uppercase tracking-wider">
+ Total Unique Views
+ </div>
+ <div id="adm-total-views" class="text-3xl font-black text-white">0</div>
+ <div class="text-[10px] text-slate-400">All-time unique visitors</div>
+ </div>
+
+ <div class="p-4 rounded-2xl bg-slate-900/90 border border-amber-500/30 space-y-1">
+ <div class="text-[10px] text-amber-400 font-bold uppercase tracking-wider">
+ Stripe Sales
+ </div>
+ <div id="adm-total-sales" class="text-3xl font-black text-white">0</div>
+ <div id="adm-minis-count" class="text-[10px] text-slate-400">0 minis fulfilled</div>
+ </div>
+ </div>
+
+ <!-- Referral Sources Breakdown -->
+ <div class="space-y-3 pt-2">
+ <div class="flex items-center justify-between">
+ <h5 class="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
+  Traffic Referral Sources (?ref=...)
+ </h5>
+ <button onclick="refreshAdminData()" class="text-[11px] text-sky-400 hover:text-sky-300 font-bold flex items-center gap-1">
+ <span>Reset</span> Refresh
+ </button>
+ </div>
+
+ <div class="rounded-2xl border border-white/10 bg-slate-900/60 overflow-hidden">
+ <div id="adm-refs-container" class="divide-y divide-white/5 text-xs">
+ <div class="p-4 text-center text-slate-500">Loading referral sources...</div>
+ </div>
+ </div>
+ </div>
+
+ <!-- Live Test Helper -->
+ <div class="p-3.5 rounded-xl bg-slate-900/40 border border-white/5 text-[11px] text-slate-400 space-y-1">
+ <div class="font-bold text-slate-300">Campaign Link Generator:</div>
+ <div class="text-[10px] text-slate-500">Append <code class="text-sky-300">?ref=&lt;source&gt;</code> to any link (e.g. <code class="text-sky-300">https://yaeger.info/DandD?ref=reddit</code>, <code class="text-sky-300">?ref=tiktok</code>, <code class="text-sky-300">?ref=twitter</code>, <code class="text-sky-300">?ref=discord</code>) to automatically attribute visitors.</div>
+ </div>
+
+ <div class="pt-2 flex justify-end">
+ <button onclick="adminLogout()" class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white text-xs">
+ Lock / Log Out
+ </button>
+ </div>
+ </div>
+
+ </div>
+ </div>
+
+ <!-- LEGAL MODAL -->
+ <div id="legal-modal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 modal-blur hidden">
+ <div class="glass-card w-full max-w-2xl rounded-3xl p-6 sm:p-8 border border-white/10 relative shadow-2xl max-h-[85vh] flex flex-col">
+ <div class="flex items-center justify-between pb-4 border-b border-white/10">
+ <h3 id="legal-modal-title" class="text-lg font-bold text-white font-mono">Legal Document</h3>
+ <button onclick="closeLegalModal()" class="text-slate-400 hover:text-white text-sm font-bold">X</button>
+ </div>
+ 
+ <div id="legal-modal-body" class="overflow-y-auto py-4 text-xs text-slate-300 font-mono space-y-4 leading-relaxed pr-2">
+ </div>
+
+ <div class="pt-4 border-t border-white/10 flex justify-end">
+ <button onclick="closeLegalModal()" class="px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-mono">
+ Close
+ </button>
+ </div>
+ </div>
+ </div>
+  <!-- ============================================================== -->
+  <!-- CLEAN MINIMALIST PRODUCT DETAIL MODAL -->
+  <!-- ============================================================== -->
+  <div id="amazon-product-modal" class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 modal-blur hidden select-none">
+    <div class="glass-card w-full max-w-2xl rounded-3xl border border-white/15 bg-slate-950/95 shadow-2xl max-h-[92vh] flex flex-col overflow-hidden relative">
+      
+      <!-- Minimalist Header -->
+      <div class="flex items-center justify-between px-6 py-4 border-b border-white/10 bg-slate-900/60">
+        <div>
+          <h3 id="modal-product-title" class="text-lg sm:text-xl font-cinzel font-bold text-white tracking-wide">
+            Model Preview
+          </h3>
+          <span id="modal-crumb-tag" class="hidden"></span>
+          <span id="modal-crumb-name" class="hidden"></span>
+          <span id="modal-product-role" class="hidden"></span>
+          <p id="modal-product-desc" class="hidden"></p>
+        </div>
+        <button onclick="closeProductModal()" class="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center font-bold text-sm transition-colors cursor-pointer">
+          X
+        </button>
+      </div>
+
+      <!-- Main Visual Showcase (Interactive 3D / 2D) -->
+      <div class="p-5 sm:p-6 flex-1 flex flex-col items-center justify-center space-y-4">
+        <div class="relative w-full h-80 sm:h-96 rounded-2xl overflow-hidden bg-gradient-to-b from-slate-900/60 via-slate-950 to-slate-950 border border-white/10 flex items-center justify-center">
+          <!-- 2D Image View -->
+          <img 
+            id="modal-img-preview"
+            src="" 
+            alt="Model Preview" 
+            class="max-w-full max-h-full object-contain filter drop-shadow-[0_12px_24px_rgba(0,0,0,0.9)] transition-transform duration-300 select-none hidden"
+          />
+
+          <!-- 3D Orbit model-viewer in modal (default active) -->
+          <model-viewer
+            id="modal-model-viewer"
+            src=""
+            alt="Interactive 3D Preview"
+            camera-controls
+            auto-rotate
+            auto-rotate-delay="500"
+            rotation-per-second="20deg"
+            camera-orbit="0deg 75deg 105%"
+            field-of-view="30deg"
+            shadow-intensity="0.8"
+            tone-mapping="commerce"
+            class="w-full h-full"
+          ></model-viewer>
+
+          <!-- Floating Badges -->
+          <div class="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/75 backdrop-blur border border-white/10 text-xs font-mono text-slate-300" id="modal-scale-badge">
+            28mm / 32mm
+          </div>
+
+          <div class="absolute top-3 right-3 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/80 backdrop-blur border border-white/10 text-xs font-mono text-amber-400">
+            <span id="modal-poly-triangles">25,000</span>
+            <span class="text-slate-400">tris</span>
+          </div>
+
+          <!-- Quick 2D / 3D Toggle -->
+          <div class="absolute bottom-3 right-3">
+            <button id="modal-toggle-3d-btn" onclick="toggleModal3DView()" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 border border-white/15 text-xs font-mono font-medium transition-all cursor-pointer backdrop-blur">
+              Switch to 2D
+            </button>
+          </div>
+        </div>
+
+        <!-- Minimal Action Bar -->
+        <div class="w-full flex items-center justify-between gap-4 pt-2">
+          <div class="flex items-center gap-2">
+            <span class="font-mono text-2xl font-bold text-white">.00</span>
+            <span class="text-xs font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded">STL + GLB</span>
+          </div>
+
+          <button id="modal-add-cart-btn" onclick="modalAddToCartAction()" class="flex-1 max-w-xs py-3 px-5 rounded-xl font-mono font-bold text-sm uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg">
+            <span>+ Add to Cart</span>
+          </button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+ <!-- ============================================================== -->
+ <!-- SLIDE-OVER CART FLYOUT / MODAL -->
+ <!-- ============================================================== -->
+ <div id="cart-flyout-modal" class="fixed inset-0 z-50 flex justify-end bg-black/80 modal-blur hidden select-none">
+ <div class="glass-card w-full max-w-md h-full bg-slate-950/95 border-l border-white/10 p-5 flex flex-col justify-between relative shadow-2xl">
+ 
+ <div class="space-y-3">
+ <!-- Amazon Style Cart Header -->
+ <div class="flex items-center justify-between pb-3 border-b border-white/10">
+ <div class="flex items-center gap-2">
+ 
+ <div>
+ <div class="flex items-center gap-2">
+ <h3 class="text-sm font-extrabold text-white font-mono uppercase tracking-tight">Shopping Cart</h3>
+ <span id="cart-drawer-count" class="px-2 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[10px] font-mono font-black">1 item</span>
+ </div>
+ <span class="text-[10px] font-mono text-emerald-400 flex items-center gap-1 mt-0.5">
+  100% Watertight - Instant Digital STL Delivery
+ </span>
+ </div>
+ </div>
+ <button onclick="closeCartFlyout()" class="w-8 h-8 rounded-full bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center text-sm font-bold transition-colors">
+ X
+ </button>
+ </div>
+
+ <!-- Amazon-style Selected Product Miniature Icons Bar on Top -->
+ <div class="p-2.5 rounded-2xl bg-slate-900/90 border border-white/10 space-y-1.5">
+ <div class="flex items-center justify-between text-[10px] font-mono text-slate-400">
+ <span class="uppercase tracking-wider font-bold text-slate-300">Selected Models:</span>
+ <span id="cart-icons-summary-count" class="text-sky-300 font-bold">1 of 16</span>
+ </div>
+ <!-- Horizontal scroll thumbnail strip -->
+ <div id="cart-top-icons-strip" class="flex items-center gap-2 overflow-x-auto custom-scrollbar py-1">
+ <!-- Populated dynamically via JS -->
+ </div>
+ </div>
+
+ <!-- Cart Items Scroll Area -->
+ <div id="cart-drawer-items" class="overflow-y-auto custom-scrollbar max-h-[46vh] space-y-2.5 pr-1">
+ <!-- Populated dynamically -->
+ </div>
+ </div>
+
+ <!-- Cart Drawer Bottom Checkout Footer -->
+ <div class="pt-4 border-t border-white/10 space-y-3">
+ <div class="space-y-1 text-xs font-mono">
+ <div class="flex items-center justify-between text-slate-400">
+ <span>Items Subtotal:</span>
+ <span id="cart-drawer-subtotal" class="text-white font-bold">$1.00</span>
+ </div>
+ <div class="flex items-center justify-between text-emerald-400 font-bold">
+ <span>Volume Discount:</span>
+ <span id="cart-drawer-discount">0% OFF</span>
+ </div>
+ <div class="flex items-center justify-between text-base font-extrabold text-white pt-1 border-t border-white/5">
+ <span>Total:</span>
+ <span id="cart-drawer-total" class="text-xl font-black text-amber-400">$1.00</span>
+ </div>
+ </div>
+
+ <!-- Amazon 1-Click Proceed Button -->
+ <button onclick="checkoutFromCartFlyout()" class="btn-amazon-buy w-full py-3.5 rounded-xl font-mono font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-xl hover:scale-[1.01] transition-transform">
+ <span>Proceed to 1-Click Checkout </span>
+ </button>
+
+ <!-- Micro trust line -->
+ <div class="flex items-center justify-between text-[10px] font-mono text-slate-500 pt-1 border-t border-white/5">
+ <span class="flex items-center gap-1 text-emerald-400">
+  256-Bit Stripe
+ </span>
+ <span>-</span>
+ <span class="flex items-center gap-1 text-sky-400">
+  Instant Auto-ZIP
+ </span>
+ <span>-</span>
+ <span class="text-slate-400">100% Watertight</span>
+ </div>
+ </div>
+
+ </div>
+ </div>
+
+ <!-- ============================================================== -->
+ <!-- INTERACTIVE 10-SECOND CHECKOUT & FULFILLMENT WALKTHROUGH MODAL -->
+ <!-- ============================================================== -->
+ <div id="walkthrough-modal" class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 modal-blur hidden select-none">
+ <div class="glass-card w-full max-w-2xl rounded-3xl border border-white/15 bg-slate-950/95 shadow-2xl overflow-hidden relative space-y-4 p-5 sm:p-7">
+ <div class="flex items-center justify-between pb-3 border-b border-white/10">
+ <div class="flex items-center gap-2">
+ 
+ <h3 class="text-base font-bold text-white font-mono tracking-tight">How Yaeger.info Tabletop Delivery Works</h3>
+ </div>
+ <button onclick="closeWalkthroughModal()" class="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center font-bold text-sm">X</button>
+ </div>
+
+ <!-- Video/Animated Step Card -->
+ <div class="space-y-4">
+ <!-- Video Walkthrough Player -->
+ <div class="relative w-full rounded-2xl overflow-hidden border border-purple-500/40 bg-slate-900 shadow-xl">
+ <video 
+ id="store-walkthrough-video"
+ controls 
+ autoplay 
+ muted 
+ loop 
+ playsinline 
+ class="w-full max-h-64 sm:max-h-72 object-cover bg-black"
+ >
+ <source src="/DandD/assets/video/store_walkthrough.mp4" type="video/mp4">
+ <source src="/DandD/assets/video/store_walkthrough.webm" type="video/webm">
+ Your browser does not support the video tag.
+ </video>
+ <div class="absolute top-2 left-2 px-2.5 py-1 rounded-md bg-black/80 backdrop-blur border border-white/10 text-[10px] font-mono text-purple-300 font-bold flex items-center gap-1.5">
+ 
+ <span>LIVE STORE WALKTHROUGH</span>
+ </div>
+ </div>
+
+ <!-- Flow Visual Mockup Frame -->
+ <div class="p-4 rounded-2xl bg-slate-900/90 border border-purple-500/30 space-y-4">
+ <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
+ <div class="p-3 rounded-xl bg-slate-950 border border-white/10 space-y-1">
+ <div class="flex items-center gap-1.5 text-amber-400 font-bold text-[11px]">
+ <span>01</span>
+ <span>1-Click Stripe</span>
+ </div>
+ <p class="text-[10px] text-slate-400 leading-tight">Pick single models or bundles. Stripe supports Apple Pay, Google Pay, and cards.</p>
+ </div>
+
+ <div class="p-3 rounded-xl bg-slate-950 border border-white/10 space-y-1">
+ <div class="flex items-center gap-1.5 text-emerald-400 font-bold text-[11px]">
+ <span>02</span>
+ <span>Instant Auto-ZIP</span>
+ </div>
+ <p class="text-[10px] text-slate-400 leading-tight">Redirects immediately to your fulfillment page. Your browser triggers download automatically.</p>
+ </div>
+
+ <div class="p-3 rounded-xl bg-slate-950 border border-white/10 space-y-1">
+ <div class="flex items-center gap-1.5 text-sky-400 font-bold text-[11px]">
+ <span>03</span>
+ <span>Permanent Backup</span>
+ </div>
+ <p class="text-[10px] text-slate-400 leading-tight">A copy of your tokenized download link and receipt is simultaneously emailed to you.</p>
+ </div>
+ </div>
+
+ <!-- Live Simulated Demonstration Box -->
+ <div class="p-3 rounded-xl bg-slate-950/80 border border-emerald-500/30 flex items-center justify-between gap-3 text-xs font-mono">
+ <div class="flex items-center gap-2">
+ 
+ <div>
+ <span class="text-white font-bold block text-[11px]">Zero Risk Test Drive Available</span>
+ <span class="text-slate-400 text-[10px]">Download our Aasimar Sorcerer mini right now for free to verify file integrity.</span>
+ </div>
+ </div>
+ <a href="/api/dandd/sample" download class="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] whitespace-nowrap transition-transform hover:scale-105">
+ Test Free Download 
+ </a>
+ </div>
+ </div>
+
+ <div class="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-white/5 text-xs font-mono">
+ <span class="text-slate-400 text-[11px]">Questions or slicing assistance? <a href="mailto:james@yaeger.info" class="text-sky-400 underline">james@yaeger.info</a></span>
+ <button onclick="closeWalkthroughModal()" class="w-full sm:w-auto px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold">
+ Got it, Return to Shop
+ </button>
+ </div>
+ </div>
+ </div>
+ </div>
+
+ <script>
+ const PRO_MODELS = [
+ { id: 'm01', name: 'Aasimar Sorcerer', role: 'Arcane Divine Caster', tag: 'Spellcaster', scale: '28mm/32mm', img: '/DandD/assets/previews/aasimar_sorcerer.jpeg', glb: '/DandD/assets/models/m01.glb', triangles: '25,000', vertices: '12,430', desc: 'Aasimar channeling ethereal radiant magic with winged aura.', badge: 'Arcane Divine' },
+ { id: 'm02', name: 'Dragon Miniature (Perched)', role: 'Colossal Apex Monster', tag: 'Apex Boss', scale: '50mm Boss', img: '/DandD/assets/previews/dragon_crag.jpeg', glb: '/DandD/assets/models/m02.glb', triangles: '25,000', vertices: '12,352', desc: 'Fierce winged dragon perched atop a jagged rocky crag.', badge: 'Apex Boss' },
+ { id: 'm03', name: 'Human Paladin', role: 'Heavy Plate Champion', tag: 'Holy Warrior', scale: '32mm Heroic', img: '/DandD/assets/previews/human_paladin.jpeg', glb: '/DandD/assets/models/m03.glb', triangles: '25,000', vertices: '12,484', desc: 'Clad in full plate with broadsword and crusader shield.', badge: 'Heroic Core' },
+ { id: 'm04', name: 'Lizardfolk Ranger', role: 'Dual-Dagger Tracker', tag: 'Wilderness', scale: '28mm/32mm', img: '/DandD/assets/previews/lizardfolk_ranger.jpeg', glb: '/DandD/assets/models/m04.glb', triangles: '24,999', vertices: '12,338', desc: 'Reptilian stalker lunging forward wielding twin venom daggers.' },
+ { id: 'm05', name: 'Tabaxi Monk', role: 'Martial Arts Striker', tag: 'Martial Artist', scale: '28mm/32mm', img: '/DandD/assets/previews/tabaxi_monk.jpeg', glb: '/DandD/assets/models/m05.glb', triangles: '25,000', vertices: '12,355', desc: 'Feline striker in mid-air flying kick with flowing sash.' },
+ { id: 'm06', name: 'Gnome Artificer', role: 'Mechanical Inventor', tag: 'Clockwork', scale: '25mm Small', img: '/DandD/assets/previews/gnome_artificer.jpeg', glb: '/DandD/assets/models/m06.glb', triangles: '24,999', vertices: '12,390', desc: 'Holding mechanical spanner with wrench and clockwork gauntlet.' },
+ { id: 'm07', name: 'Dwarf Smith Vanguard', role: 'Runic Armorsmith', tag: 'Heavy Vanguard', scale: '28mm Standard', img: '/DandD/assets/previews/dwarf_smith.png', glb: '/DandD/assets/models/m07.glb', triangles: '25,000', vertices: '12,474', desc: 'Holding forging hammer with leather apron and dwarven mail.' },
+ { id: 'm08', name: 'Mage Spellcaster', role: 'Wizard Channeler', tag: 'Arcanist', scale: '28mm/32mm', img: '/DandD/assets/previews/mage_caster.png', glb: '/DandD/assets/models/m08.glb', triangles: '24,999', vertices: '12,449', desc: 'Conjuring an arcane sigil with embroidered wizard robes.' },
+ { id: 'm09', name: 'Cyclops Brute', role: 'Giant One-Eyed Titan', tag: 'Giant Fiend', scale: '40mm Large', img: '/DandD/assets/previews/cyclops_brute.png', glb: '/DandD/assets/models/m09.glb', triangles: '24,999', vertices: '12,492', desc: 'Muscular one-eyed colossus hoisting a heavy stone club.' },
+ { id: 'm10', name: 'Goblin Trio Squad (3 Minis)', role: 'Skirmisher Horde', tag: 'Squad (3 Minis)', scale: '25mm Small', img: '/DandD/assets/previews/goblin_trio.png', glb: '/DandD/assets/models/m10.glb', triangles: '25,000', vertices: '12,448', desc: 'Three mischievous goblins with daggers, shields, and caltrops.', badge: 'Squad (3-in-1)' },
+ { id: 'm11', name: 'Mimic Treasure Chest', role: 'Fanged Dice Box Prop', tag: 'Encounter Prop', scale: 'Tabletop Prop', img: '/DandD/assets/previews/mimic_chest.jpeg', glb: '/DandD/assets/models/m11.glb', triangles: '24,999', vertices: '12,345', desc: 'Lurking chest displaying sharp teeth and pseudopod tongue.', badge: 'Gaming Prop' },
+ { id: 'm12', name: 'Sphere Monster (Eye Tyrant)', role: 'Beholder Aberration', tag: 'Legendary Boss', scale: '32mm Boss', img: '/DandD/assets/previews/sphere_monster.jpeg', glb: '/DandD/assets/models/m12.glb', triangles: '25,000', vertices: '12,459', desc: 'Floating eye tyrant with 10 eyestalks and gaping central maw.', badge: 'Apex Boss' },
+ { id: 'm13', name: 'Dice Tower Tabletop Prop', role: 'Architectural Game Prop', tag: 'Dice Tower', scale: 'Gaming Prop', img: '/DandD/assets/previews/dice_tower.png', glb: '/DandD/assets/models/m13.glb', triangles: '24,999', vertices: '12,771', desc: 'Functional medieval stone tower designed for rolling RPG dice.' },
+ { id: 'm14', name: 'Falcon Familiar Beast', role: 'Aerial Companion', tag: 'Beast Familiar', scale: '28mm Small', img: '/DandD/assets/previews/falcon_beast.png', glb: '/DandD/assets/models/m14.glb', triangles: '24,999', vertices: '12,397', desc: 'Raptor spread wings perched upon sculpted branch.' },
+ { id: 'm15', name: 'Medieval Arch Doorway', role: 'Dungeon Terrain Prop', tag: 'Dungeon Scenery', scale: 'Terrain Scenery', img: '/DandD/assets/previews/medieval_arch.png', glb: '/DandD/assets/models/m15.glb', triangles: '25,000', vertices: '12,464', desc: 'Gothic stone archway for dungeon battle maps and encounters.' },
+ { id: 'm16', name: 'Dual Fighters (2 Minis Pack)', role: 'Combat Duo Encounter', tag: 'Duo Pack (2 Minis)', scale: '32mm Heroic', img: '/DandD/assets/previews/dual_fighters.png', glb: '/DandD/assets/models/m16.glb', triangles: '25,000', vertices: '12,448', desc: 'Two back-to-back combatants ready for gladiator battle.', badge: 'Combat Duo' },
+ { id: 'm17', name: 'Dragonborn Warpriest', role: 'Heavy Dragon Plate Crusader', tag: 'Holy Vanguard', scale: '32mm Heroic', img: '/DandD/assets/previews/dragonborn_warpriest.png', glb: '/DandD/assets/models/m17.glb', triangles: '25,000', vertices: '12,490', desc: 'Draconic crusader wielding twin dragon-headed war maul and radiant crest.', badge: 'New Release' },
+ { id: 'm18', name: 'Dwarven Shieldbreaker', role: 'Heavy Runic Defender', tag: 'Rune Defender', scale: '28mm Standard', img: '/DandD/assets/previews/dwarven_shieldbreaker.png', glb: '/DandD/assets/models/m18.glb', triangles: '25,000', vertices: '12,380', desc: 'Stout plate-armored dwarf hoisting runic battleaxe and reinforced tower shield.', badge: 'New Release' }
+ ,
+ { id: 'm19', name: 'Feline Familiar (Tabaxi Cat)', role: 'Agile Beast Companion', tag: 'Companion', scale: '25mm/28mm', img: '/DandD/assets/previews/cat.png', glb: '/DandD/assets/models/m19.glb', triangles: '1,145,800', vertices: '22,500', desc: 'Crouched feline companion with high-detail fur texturing and dynamic pose.', badge: 'Companion' },
+ { id: 'm20', name: 'Fey Sprite (Winged Fairy)', role: 'Ethereal Fey Caster', tag: 'Fey Sprite', scale: '25mm Small', img: '/DandD/assets/previews/fairy.png', glb: '/DandD/assets/models/m20.glb', triangles: '299,000', vertices: '14,200', desc: 'Delicate gossamer-winged fairy sprite sculpted for clean high-detail printing.', badge: 'Fey Magic' },
+ { id: 'm21', name: 'Goblin Skirmisher', role: 'Dungeon Ambush Scout', tag: 'Skirmisher', scale: '25mm Small', img: '/DandD/assets/previews/goblin.png', glb: '/DandD/assets/models/m21.glb', triangles: '376,300', vertices: '16,100', desc: 'Cunning goblin rogue ready to strike with jagged daggers and scrap leather armor.', badge: 'Ambush' },
+ { id: 'm22', name: 'Armored Crusader Knight', role: 'Heavy Plate Champion', tag: 'Champion', scale: '32mm Heroic', img: '/DandD/assets/previews/knight.png', glb: '/DandD/assets/models/m22.glb', triangles: '1,623,300', vertices: '30,100', desc: 'Heavy knight clad in gothic plate armor with decorated greatsword and battle tabard.', badge: 'Crusader' },
+ { id: 'm23', name: 'Orc Warlord Berserker', role: 'Brutal Frontline Brute', tag: 'Warlord', scale: '35mm Large', img: '/DandD/assets/previews/orc.png', glb: '/DandD/assets/models/m23.glb', triangles: '1,226,300', vertices: '26,300', desc: 'Battle-hardened orc warlord wielding twin war cleavers with tribal warplate.', badge: 'Warlord' },
+ { id: 'm24', name: 'Tortle Wanderer Guardian', role: 'Ancient Shell Defender', tag: 'Guardian', scale: '32mm Heroic', img: '/DandD/assets/previews/turtle.png', glb: '/DandD/assets/models/m24.glb', triangles: '1,506,700', vertices: '29,400', desc: 'Heavy shelled turtle warrior with carved carapace plates, traveling staff, and armor.', badge: 'Guardian' }
+];
+
+ // Live Stripe Payment Links mapped directly to model count
+ const STRIPE_PAYMENT_LINKS = {
+ 1: 'https://buy.stripe.com/14AdR18bz0h4gIZ3ydaIM10',
+ 2: 'https://buy.stripe.com/5kQ3cn4Zn0h41O52u9aIM11',
+ 3: 'https://buy.stripe.com/dRm6ozcrPe7U0K1gkZaIM12',
+ 4: 'https://buy.stripe.com/14A9ALajH4xk3Wd2u9aIM13',
+ 5: 'https://buy.stripe.com/dRm8wH1Nb5BocsJgkZaIM14',
+ 6: 'https://buy.stripe.com/aFa3cnezX0h4fEVc4JaIM15',
+ 7: 'https://buy.stripe.com/28EdR177ve7U0K10m1aIM16',
+ 8: 'https://buy.stripe.com/aFa00bajH5Bo2S92u9aIM18',
+ 9: 'https://buy.stripe.com/3cIeV54Zn9REeAR4ChaIM17',
+ 10: 'https://buy.stripe.com/8x2aEP1Nb7Jw50hc4JaIM19',
+ 11: 'https://buy.stripe.com/00w8wHbnLfbYakB0m1aIM1a',
+ 12: 'https://buy.stripe.com/7sY5kvfE16Fs78pecRaIM1b',
+ 13: 'https://buy.stripe.com/28E14f63r2pcboFd8NaIM1c',
+ 14: 'https://buy.stripe.com/eVq7sDdvT6Fs2S9ecRaIM1f',
+ 15: 'https://buy.stripe.com/7sY28jfE15Bo50hecRaIM1d',
+ 16: 'https://buy.stripe.com/8x2fZ99fD3tg8ct1q5aIM1e',
+ 17: 'https://buy.stripe.com/6oUaEPezXgg2gIZ7OtaIM1g',
+ 18: 'https://buy.stripe.com/3cI7sD0J77Jw2S9ecRaIM1h',
+ 19: 'https://buy.stripe.com/9B63cn8bz3tggIZd8NaIM1i',
+ 20: 'https://buy.stripe.com/28E00b1Nb4xkgIZb0FaIM1j',
+ 21: 'https://buy.stripe.com/6oU3cnfE15Bo50h3ydaIM1k',
+ 22: 'https://buy.stripe.com/6oU28jajHd3Q9gx7OtaIM1l',
+ 23: 'https://buy.stripe.com/aFaeV50J7aVIgIZ9WBaIM1m',
+ 24: 'https://buy.stripe.com/aFa00bbnL6FsdwN6KpaIM1n'
+ };
+
+ // Smooth Volume Discount Matrix (1 to 18 models)
+ const VOLUME_TABLE = {
+ 1: { price: 1.00, perUnit: 1.00, discountPct: 0 },
+ 2: { price: 1.90, perUnit: 0.95, discountPct: 5 },
+ 3: { price: 2.70, perUnit: 0.90, discountPct: 10 },
+ 4: { price: 3.40, perUnit: 0.85, discountPct: 15 },
+ 5: { price: 4.00, perUnit: 0.80, discountPct: 20 },
+ 6: { price: 4.50, perUnit: 0.75, discountPct: 25 },
+ 7: { price: 5.00, perUnit: 0.71, discountPct: 29 },
+ 8: { price: 5.50, perUnit: 0.69, discountPct: 31 },
+ 9: { price: 6.00, perUnit: 0.67, discountPct: 33 },
+ 10: { price: 6.50, perUnit: 0.65, discountPct: 35 },
+ 11: { price: 7.00, perUnit: 0.64, discountPct: 36 },
+ 12: { price: 7.50, perUnit: 0.63, discountPct: 38 },
+ 13: { price: 8.00, perUnit: 0.62, discountPct: 38 },
+ 14: { price: 8.50, perUnit: 0.61, discountPct: 39 },
+ 15: { price: 9.00, perUnit: 0.60, discountPct: 40 },
+ 16: { price: 9.60, perUnit: 0.60, discountPct: 40 },
+ 17: { price: 10.20, perUnit: 0.60, discountPct: 40 },
+ 18: { price: 10.80, perUnit: 0.60, discountPct: 40 }
+ ,
+ 19: { price: 11.40, perUnit: 0.60, discountPct: 40 },
+ 20: { price: 12.00, perUnit: 0.60, discountPct: 40 },
+ 21: { price: 12.60, perUnit: 0.60, discountPct: 40 },
+ 22: { price: 13.20, perUnit: 0.60, discountPct: 40 },
+ 23: { price: 13.80, perUnit: 0.60, discountPct: 40 },
+ 24: { price: 14.40, perUnit: 0.60, discountPct: 40 }
+};
+
+ // Default: m01 selected
+ let selectedModelIds = new Set();
+ let currentShowcaseModelId = 'm01';
+ let currentShowcaseMode = '2d'; // '2d' or '3d'
+
+ function renderModelCards() {
+ const grid = document.getElementById('models-grid');
+ if (!grid) return;
+ grid.innerHTML = PRO_MODELS.map((m, idx) => {
+ const isSelected = selectedModelIds.has(m.id);
+ return `
+ <div
+ class="group relative flex flex-col justify-between rounded-2xl bg-[#090d16] border transition-all duration-300 p-3 sm:p-4 ${
+ isSelected
+ ? "border-amber-500 ring-2 ring-amber-500/80 shadow-[0_0_24px_rgba(245,158,11,0.22)] card-selected"
+ : "border-white/[0.08] hover:border-white/[0.2] hover:bg-[#0c1322] hover:-translate-y-1 shadow-[0_8px_20px_rgba(0,0,0,0.5)]"
+ }"
+ >
+ <div>
+ <!-- Square Product Preview Thumbnail Container -->
+ <div onclick="openProductModal('${m.id}')" class="relative aspect-square w-full overflow-hidden rounded-xl bg-slate-950/60 border border-white/[0.06] cursor-pointer">
+ <div class="relative h-full w-full flex items-center justify-center p-2">
+ <img
+ src="${m.img}"
+ alt="${m.name} - ${m.role} Tabletop 3D Miniature"
+ class="max-w-full max-h-full object-contain drop-shadow-[0_12px_24px_rgba(0,0,0,0.9)] transition-transform duration-500 ease-out group-hover:scale-105 pointer-events-none"
+ onerror="this.src='/DandD/assets/preview.png';"
+ />
+ </div>
+
+ <!-- Top-Left Badge: Model Number -->
+ <div class="absolute top-2.5 left-2.5 z-10 flex items-center gap-1 rounded-md bg-slate-950/85 backdrop-blur-md px-2 py-0.5 border border-white/10 shadow-md">
+ <span class="font-mono text-[11px] font-bold text-amber-300">
+ #${String(idx + 1).padStart(2, '0')}
+ </span>
+ </div>
+
+ <!-- Top-Right Badge: STL + GLB -->
+ <div class="absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded-md bg-slate-950/85 backdrop-blur-md px-2 py-0.5 border border-white/10 shadow-md">
+ <span class="font-mono text-[10px] font-semibold text-slate-200">
+ STL + GLB
+ </span>
+ </div>
+
+ <!-- Watertight Mesh Micro Indicator -->
+ <div class="absolute bottom-2.5 left-2.5 z-10 hidden sm:flex items-center gap-1 rounded-md bg-slate-950/80 backdrop-blur-md px-1.5 py-0.5 border border-white/5 text-[9px] font-mono text-emerald-400">
+ 
+ <span>Watertight</span>
+ </div>
+
+ <!-- Bottom-Right Overlay Pill: Inspect 3D -->
+ <button
+ type="button"
+ onclick="event.stopPropagation(); openProductModal('${m.id}', true)"
+ aria-label="Inspect ${m.name} in 3D"
+ class="absolute bottom-2.5 right-2.5 z-10 flex items-center gap-1 rounded-full bg-slate-950/90 hover:bg-amber-500 text-slate-200 hover:text-slate-950 px-2.5 py-1 text-[11px] font-mono font-medium border border-white/20 hover:border-amber-400 shadow-lg backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+ >
+ 
+ <span>Inspect 3D </span>
+ </button>
+ </div>
+
+ <!-- Miniature Information Section -->
+ <div class="mt-3.5 space-y-2">
+ <div class="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+ <span class="inline-block rounded-md bg-white/[0.04] px-2 py-0.5 font-sans font-medium text-slate-300 border border-white/[0.06] truncate max-w-[150px]">
+ ${m.role}
+ </span>
+ <span class="font-mono text-[10px] font-semibold text-amber-400/90 bg-amber-500/[0.08] px-1.5 py-0.5 rounded border border-amber-500/20">
+ ${m.scale}
+ </span>
+ </div>
+
+ <h3
+ title="${m.name}"
+ onclick="openProductModal('${m.id}')"
+ class="font-cinzel text-sm sm:text-base font-bold text-slate-100 group-hover:text-amber-300 transition-colors line-clamp-1 tracking-wide cursor-pointer"
+ >
+ ${m.name}
+ </h3>
+
+ <div class="flex items-center justify-between pt-0.5">
+ <div class="flex items-center gap-1.5">
+ <span class="font-mono text-base font-bold text-slate-100">
+ $1.00
+ </span>
+ <span class="text-[10px] text-slate-400 font-sans">
+ / single
+ </span>
+ </div>
+ <div class="flex items-center gap-1 text-[10px] font-mono text-slate-400">
+ 
+ <span>${m.triangles || '25k'} tris</span>
+ </div>
+ </div>
+ </div>
+ </div>
+
+ <!-- Full-Width Action Button -->
+ <div class="mt-4 pt-1">
+ <button
+ type="button"
+ onclick="toggleModelSelection('${m.id}')"
+ class="w-full flex items-center justify-center gap-1.5 rounded-xl py-2 px-3 text-xs sm:text-sm font-bold transition-all cursor-pointer active:scale-[0.98] ${
+ isSelected
+ ? "bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-[0_0_18px_rgba(245,158,11,0.4)]"
+ : "bg-white/[0.06] hover:bg-white/[0.12] text-slate-200 hover:text-white border border-white/[0.1] hover:border-amber-500/40"
+ }"
+ >
+ ${isSelected ? `<span> In Cart</span>` : `<span>+ Add to Cart ($1.00)</span>`}
+ </button>
+ </div>
+ </div>
+ `;
+ }).join('');
+updateSummaryBar();
+ }
+
+ // Switches preview showcase to any model without unselecting
+ function previewModelInShowcase(modelId, openIn3D = false) {
+ currentShowcaseModelId = modelId;
+ const model = PRO_MODELS.find(m => m.id === modelId);
+ if (!model) return;
+
+ const heroImg = document.getElementById('hero-showcase-img');
+ const heroCap = document.getElementById('hero-showcase-caption');
+ const hint = document.getElementById('showcase-status-hint');
+ const mv = document.getElementById('hero-model-viewer');
+
+ if (heroImg) {
+ heroImg.src = model.img;
+ heroImg.alt = `${model.name} 3D Miniature Sculpt`;
+ }
+ if (heroCap) {
+ heroCap.innerHTML = `<span class="text-sky-400 font-bold">Featured: ${model.name}</span> - ${model.scale}`;
+ }
+ if (hint) {
+ hint.textContent = `Viewing ${model.name} - Use controls to examine full sculpt`;
+ }
+
+ // Dynamically load the exact chosen miniature GLB model into the 3D viewer
+ if (mv && model.glb) {
+ if (mv.src !== model.glb) {
+ mv.src = model.glb;
+ mv.alt = `${model.name} 3D Tabletop Miniature Interactive Preview`;
+ }
+ }
+
+ // Update mesh telemetry HUD overlay
+ const triEl = document.getElementById('poly-triangles');
+ const vertEl = document.getElementById('poly-vertices');
+ if (triEl && model.triangles) triEl.textContent = model.triangles;
+ if (vertEl && model.vertices) vertEl.textContent = model.vertices;
+
+ if (openIn3D) {
+ switchShowcaseMode('3d');
+ } else if (currentShowcaseMode === '2d') {
+ // Keep in 2d
+ }
+
+ renderModelCards();
+ }
+
+ function toggleModelSelection(modelId) {
+ if (selectedModelIds.has(modelId)) {
+ if (selectedModelIds.has(modelId)) {
+ selectedModelIds.delete(modelId);
+ } else {
+ return;
+ }
+ } else {
+ selectedModelIds.add(modelId);
+ }
+ previewModelInShowcase(modelId, false);
+ }
+
+ // Toggle between 2D high-res render and interactive 3D WebGL orbit viewer
+ function switchShowcaseMode(mode) {
+ currentShowcaseMode = mode;
+ const c2d = document.getElementById('showcase-2d-container');
+ const c3d = document.getElementById('showcase-3d-container');
+ const btn2d = document.getElementById('view-mode-2d');
+ const btn3d = document.getElementById('view-mode-3d');
+ const mv = document.getElementById('hero-model-viewer');
+
+ if (mode === '3d') {
+ c2d.classList.add('hidden');
+ c3d.classList.remove('hidden');
+ btn2d.classList.remove('active');
+ btn3d.classList.add('active');
+
+ // Hardware-accelerated refresh on mobile / desktop
+ if (mv && typeof mv.play === 'function') {
+ try { mv.play(); } catch (_) {}
+ }
+ } else {
+ c3d.classList.add('hidden');
+ c2d.classList.remove('hidden');
+ btn3d.classList.remove('active');
+ btn2d.classList.add('active');
+
+ if (mv && typeof mv.pause === 'function') {
+ try { mv.pause(); } catch (_) {}
+ }
+ }
+ }
+
+ function reset3DCamera() {
+ const mv = document.getElementById('hero-model-viewer');
+ if (mv) {
+ mv.cameraOrbit = '0deg 75deg 105%';
+ mv.fieldOfView = '30deg';
+ mv.jumpCameraToGoal();
+ }
+ }
+
+ function selectAllModels() {
+ PRO_MODELS.forEach(m => selectedModelIds.add(m.id));
+ renderModelCards();
+ }
+
+ function selectEncounterPack() {
+ selectedModelIds.clear();
+ PRO_MODELS.slice(0, 7).forEach(m => selectedModelIds.add(m.id));
+ renderModelCards();
+ }
+
+ function clearSelection() {
+ selectedModelIds.clear();
+ selectedModelIds.add('m01');
+ previewModelInShowcase('m01', false);
+ }
+
+ // Quick Tier Selectors for the Bundle Cards
+ function quickSelectTier(tierCount) {
+ if (tierCount === 1) {
+ // Ensure at least 1 selected, scroll down to builder
+ if (selectedModelIds.size === 0) selectedModelIds.add('m01');
+ renderModelCards();
+ document.getElementById('custom-builder').scrollIntoView({ behavior: 'smooth' });
+ } else if (tierCount === 7) {
+ selectEncounterPack();
+ document.getElementById('custom-builder').scrollIntoView({ behavior: 'smooth' });
+ } else if (tierCount === 16) {
+ selectAllModels();
+ document.getElementById('custom-builder').scrollIntoView({ behavior: 'smooth' });
+ }
+ }
+
+ // Quick Instant Buy (Bypasses manual grid clicks)
+ function quickBuyTier(tierCount) {
+ if (tierCount === 7) {
+ selectEncounterPack();
+ } else if (tierCount === 16) {
+ selectAllModels();
+ } else {
+ if (selectedModelIds.size === 0) selectedModelIds.add('m01');
+ }
+ checkoutSelectedModelsDirect();
+ }
+
+ // Current active modal model
+ let currentModalModelId = 'm01';
+ let isModal3DActive = false;
+
+ // Open Amazon-Style Product Modal
+ function openProductModal(modelId, openIn3D = true) {
+ currentModalModelId = modelId;
+ const model = PRO_MODELS.find(m => m.id === modelId);
+ if (!model) return;
+
+ // Populate text & headers
+ document.getElementById('modal-crumb-tag').textContent = model.tag;
+ document.getElementById('modal-crumb-name').textContent = model.name;
+ document.getElementById('modal-product-title').textContent = model.name;
+ document.getElementById('modal-product-role').textContent = model.role;
+ document.getElementById('modal-product-desc').textContent = model.desc;
+ document.getElementById('modal-scale-badge').textContent = `${model.scale} Scale`;
+ document.getElementById('modal-poly-triangles').textContent = model.triangles || '25,000';
+
+ // Preview Image
+ const img = document.getElementById('modal-img-preview');
+ img.src = model.img;
+ img.alt = model.name;
+
+ // Model viewer GLB
+ const mv = document.getElementById('modal-model-viewer');
+ if (mv && model.glb) {
+ mv.src = model.glb;
+ }
+
+ // Sync Add to Cart Button state
+ updateModalCartButtonState();
+
+ // Populate Frequently Bought Together Strip (Amazon style)
+ renderFrequentlyBoughtTogether(modelId);
+
+ // Set 2D/3D state
+ isModal3DActive = openIn3D;
+ updateModalViewMode();
+
+ // Show modal
+ document.getElementById('amazon-product-modal').classList.remove('hidden');
+ }
+
+ function closeProductModal() {
+ document.getElementById('amazon-product-modal').classList.add('hidden');
+ const mv = document.getElementById('modal-model-viewer');
+ if (mv && typeof mv.pause === 'function') {
+ try { mv.pause(); } catch (_) {}
+ }
+ }
+
+ function toggleModal3DView() {
+ isModal3DActive = !isModal3DActive;
+ updateModalViewMode();
+ }
+
+ function updateModalViewMode() {
+ const img = document.getElementById('modal-img-preview');
+ const mv = document.getElementById('modal-model-viewer');
+ const btn = document.getElementById('modal-toggle-3d-btn');
+
+ if (isModal3DActive) {
+ img.classList.add('hidden');
+ mv.classList.remove('hidden');
+ btn.innerHTML = `<span> Switch to 2D Photo</span>`;
+ btn.className = "px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/30 text-[11px] font-mono font-bold transition-all flex items-center gap-1 shadow-md";
+ if (mv && typeof mv.play === 'function') {
+ try { mv.play(); } catch (_) {}
+ }
+ } else {
+ mv.classList.add('hidden');
+ img.classList.remove('hidden');
+ btn.innerHTML = `<span> Inspect in 3D</span>`;
+ btn.className = "px-3 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border border-sky-500/30 text-[11px] font-mono font-bold transition-all flex items-center gap-1 shadow-md";
+ if (mv && typeof mv.pause === 'function') {
+ try { mv.pause(); } catch (_) {}
+ }
+ }
+ }
+
+ function updateModalCartButtonState() {
+ const btn = document.getElementById('modal-add-cart-btn');
+ const inCart = selectedModelIds.has(currentModalModelId);
+ if (inCart) {
+ btn.innerHTML = `<span> In Your Cart (Click to Remove)</span>`;
+ btn.className = "w-full py-2.5 px-4 rounded-xl font-mono font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 bg-emerald-500 hover:bg-emerald-600 text-slate-950";
+ } else {
+ btn.innerHTML = `<span> Add to Cart ($1.00)</span>`;
+ btn.className = "btn-amazon-cart w-full py-2.5 px-4 rounded-xl font-mono font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2";
+ }
+ }
+
+ // Modal Action: Add / Toggle In Cart
+ function modalAddToCartAction() {
+ if (selectedModelIds.has(currentModalModelId)) {
+ if (selectedModelIds.size > 1) {
+ selectedModelIds.delete(currentModalModelId);
+ }
+ } else {
+ selectedModelIds.add(currentModalModelId);
+ }
+ updateModalCartButtonState();
+ renderModelCards();
+ updateSummaryBar();
+ }
+
+ // Modal Action: 1-Click Buy Now
+ function modalBuyNowAction() {
+ selectedModelIds.clear();
+ selectedModelIds.add(currentModalModelId);
+ closeProductModal();
+ checkoutSelectedModelsDirect();
+ }
+
+ // Amazon Frequently Bought Together Recommendations
+ let currentRecBundleIds = [];
+
+ function renderFrequentlyBoughtTogether(currentId) {
+ const container = document.getElementById('modal-rec-strip');
+ if (!container) return;
+
+ // Pick 2 other complementary models
+ const otherModels = PRO_MODELS.filter(m => m.id !== currentId);
+ // Deterministic pairing based on index
+ const currentIdx = PRO_MODELS.findIndex(m => m.id === currentId);
+ const rec1 = otherModels[currentIdx % otherModels.length];
+ const rec2 = otherModels[(currentIdx + 4) % otherModels.length];
+
+ currentRecBundleIds = [currentId, rec1.id, rec2.id];
+
+ container.innerHTML = `
+ <!-- Current Item -->
+ <div class="flex items-center gap-2 bg-slate-950/70 p-2 rounded-xl border border-sky-500/30">
+ <img src="${PRO_MODELS.find(m => m.id === currentId).img}" class="w-12 h-12 object-contain rounded-lg bg-slate-900" />
+ <div class="text-[11px] font-mono leading-tight">
+ <span class="text-white font-bold block truncate max-w-[100px]">${PRO_MODELS.find(m => m.id === currentId).name}</span>
+ <span class="text-emerald-400 font-bold">$1.00</span>
+ </div>
+ </div>
+
+ <span class="text-slate-500 font-bold text-sm">+</span>
+
+ <!-- Rec 1 -->
+ <div class="flex items-center gap-2 bg-slate-950/70 p-2 rounded-xl border border-white/10 hover:border-amber-400 transition-colors">
+ <img src="${rec1.img}" class="w-12 h-12 object-contain rounded-lg bg-slate-900" />
+ <div class="text-[11px] font-mono leading-tight">
+ <span class="text-white font-bold block truncate max-w-[100px]">${rec1.name}</span>
+ <span class="text-emerald-400 font-bold">$0.85 <span class="text-slate-500 line-through text-[9px]">$1.00</span></span>
+ </div>
+ </div>
+
+ <span class="text-slate-500 font-bold text-sm">+</span>
+
+ <!-- Rec 2 -->
+ <div class="flex items-center gap-2 bg-slate-950/70 p-2 rounded-xl border border-white/10 hover:border-amber-400 transition-colors">
+ <img src="${rec2.img}" class="w-12 h-12 object-contain rounded-lg bg-slate-900" />
+ <div class="text-[11px] font-mono leading-tight">
+ <span class="text-white font-bold block truncate max-w-[100px]">${rec2.name}</span>
+ <span class="text-emerald-400 font-bold">$0.85 <span class="text-slate-500 line-through text-[9px]">$1.00</span></span>
+ </div>
+ </div>
+ `;
+ }
+
+ // 1-Click Add All 3 to Cart
+ function addBundleToCartAction() {
+ currentRecBundleIds.forEach(id => selectedModelIds.add(id));
+ renderModelCards();
+ updateSummaryBar();
+ updateModalCartButtonState();
+ closeProductModal();
+ openCartFlyout();
+ }
+
+ // Cart Flyout Functions
+ function openCartFlyout() {
+ renderCartDrawerItems();
+ document.getElementById('cart-flyout-modal').classList.remove('hidden');
+ }
+
+ function closeCartFlyout() {
+ document.getElementById('cart-flyout-modal').classList.add('hidden');
+ }
+
+ function removeCartItem(modelId) {
+ if (selectedModelIds.size > 1) {
+ selectedModelIds.delete(modelId);
+ renderModelCards();
+ updateSummaryBar();
+ renderCartDrawerItems();
+ }
+ }
+
+ function renderCartDrawerItems() {
+ const list = document.getElementById('cart-drawer-items');
+ const topStrip = document.getElementById('cart-top-icons-strip');
+ const summaryCount = document.getElementById('cart-icons-summary-count');
+ const items = Array.from(selectedModelIds).map(id => PRO_MODELS.find(m => m.id === id)).filter(Boolean);
+ const count = items.length;
+ const pricing = VOLUME_TABLE[count] || { price: count * 1.00, perUnit: 1.00, discountPct: 0 };
+ const subtotal = (count * 1.00).toFixed(2);
+
+ document.getElementById('cart-drawer-count').textContent = `${count} ${count === 1 ? 'item' : 'items'}`;
+ document.getElementById('cart-drawer-subtotal').textContent = `$${subtotal}`;
+ document.getElementById('cart-drawer-discount').textContent = pricing.discountPct > 0 ? `${pricing.discountPct}% OFF (-$${(count * 1.00 - pricing.price).toFixed(2)})` : '0% OFF';
+ document.getElementById('cart-drawer-total').textContent = `$${pricing.price.toFixed(2)}`;
+
+ if (summaryCount) {
+ summaryCount.textContent = `${count} of 16 ($${pricing.perUnit.toFixed(2)}/ea)`;
+ }
+
+ // Populate Amazon-style Product Icons Bar on Top
+ if (topStrip) {
+ topStrip.innerHTML = items.map(m => `
+ <div class="relative flex-shrink-0 group cursor-pointer" onclick="openProductModal('${m.id}')" title="${m.name} - $${pricing.perUnit.toFixed(2)}">
+ <img src="${m.img}" class="w-11 h-11 object-contain rounded-xl bg-slate-950 border border-sky-400/40 p-1 group-hover:border-amber-400 transition-colors shadow-sm" />
+ <button onclick="event.stopPropagation(); removeCartItem('${m.id}')" class="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-slate-900 border border-rose-400 text-rose-300 hover:bg-rose-500 hover:text-white flex items-center justify-center text-[9px] font-bold shadow transition-colors" title="Remove">X</button>
+ </div>
+ `).join('') + (count < 16 ? `
+ <button onclick="closeCartFlyout(); document.getElementById('custom-builder').scrollIntoView({behavior: 'smooth'})" class="flex-shrink-0 w-11 h-11 rounded-xl border border-dashed border-white/20 hover:border-sky-400 text-slate-400 hover:text-sky-300 flex items-center justify-center text-xs font-mono font-bold transition-colors" title="Add more models">
+ +
+ </button>
+ ` : '');
+ }
+
+ // Render Amazon-Style Clean List
+ list.innerHTML = items.map((m, idx) => `
+ <div class="flex items-center justify-between p-3 rounded-2xl bg-slate-900/80 border border-white/10 hover:border-sky-500/30 transition-all text-xs font-mono group">
+ <div class="flex items-center gap-3">
+ <div class="relative w-12 h-12 rounded-xl bg-slate-950 border border-white/10 flex items-center justify-center p-1 flex-shrink-0 cursor-pointer" onclick="openProductModal('${m.id}')">
+ <img src="${m.img}" class="max-w-full max-h-full object-contain filter drop-shadow group-hover:scale-105 transition-transform" />
+ <span class="absolute -top-1.5 -left-1.5 px-1 py-0.2 rounded bg-slate-900 border border-white/10 text-[8px] font-bold text-slate-400">#${String(PRO_MODELS.findIndex(p => p.id === m.id) + 1).padStart(2, '0')}</span>
+ </div>
+ <div class="space-y-0.5">
+ <h4 class="text-white font-bold leading-tight truncate max-w-[170px] sm:max-w-[200px] cursor-pointer hover:text-amber-300 transition-colors" onclick="openProductModal('${m.id}')">${m.name}</h4>
+ <div class="flex items-center gap-2 text-[10px] text-slate-400">
+ <span>${m.scale}</span>
+ <span>-</span>
+ <span class="text-emerald-400 font-bold">$${pricing.perUnit.toFixed(2)}</span>
+ </div>
+ </div>
+ </div>
+
+ <div class="flex items-center gap-2">
+ <button onclick="removeCartItem('${m.id}')" class="text-[11px] font-mono text-slate-400 hover:text-rose-400 px-2 py-1 rounded hover:bg-slate-800 transition-colors" title="Remove from cart">
+ Delete
+ </button>
+ </div>
+ </div>
+ `).join('');
+ }
+
+ function checkoutFromCartFlyout() {
+ closeCartFlyout();
+ checkoutSelectedModelsDirect();
+ }
+
+ function updateSummaryBar() {
+ const count = selectedModelIds.size;
+ const pricing = VOLUME_TABLE[count] || { price: count * 1.00, perUnit: 1.00, discountPct: 0 };
+ const originalPrice = count * 1.00;
+
+ const navBadge = document.getElementById('nav-cart-count-badge');
+ const navTotal = document.getElementById('nav-cart-total-badge');
+ if (navBadge) navBadge.textContent = count;
+ if (navTotal) navTotal.textContent = `$${pricing.price.toFixed(2)}`;
+
+ const selBadge = document.getElementById('selection-badge');
+ if (selBadge) selBadge.textContent = `[${count} of ${PRO_MODELS.length} Selected]`;
+
+ const totEl = document.getElementById('total-price-text');
+ if (totEl) totEl.textContent = `$${pricing.price.toFixed(2)}`;
+
+ const discEl = document.getElementById('discount-pill');
+ const discText = document.getElementById('discount-pill-text');
+ const origEl = document.getElementById('original-price-text');
+ if (discEl && origEl) {
+ if (pricing.discountPct > 0) {
+ discEl.classList.remove('hidden');
+ if (discText) discText.textContent = `Save ${pricing.discountPct}% ($${(originalPrice - pricing.price).toFixed(2)} OFF)`;
+ origEl.classList.remove('hidden');
+ origEl.textContent = `$${originalPrice.toFixed(2)}`;
+ } else {
+ discEl.classList.add('hidden');
+ origEl.classList.add('hidden');
+ }
+ }
+
+ const checkoutBtn = document.getElementById('checkout-trigger-btn');
+ if (checkoutBtn) {
+ if (count === 0) {
+ checkoutBtn.innerHTML = '<span>Select Models to Buy</span>';
+ checkoutBtn.className = 'flex items-center gap-2 rounded-lg bg-slate-800/80 px-4 py-2 text-xs sm:text-sm font-semibold text-slate-400 border border-white/[0.05] cursor-not-allowed opacity-75 whitespace-nowrap';
+ checkoutBtn.disabled = true;
+ } else {
+ checkoutBtn.innerHTML = `<span>Check Out (${count} Minis) - $${pricing.price.toFixed(2)} </span>`;
+ checkoutBtn.className = 'group relative flex items-center gap-2 rounded-lg bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-300 px-4 sm:px-5 py-2 text-xs sm:text-sm font-black text-slate-950 shadow-[0_0_24px_rgba(245,158,11,0.5)] hover:shadow-[0_0_32px_rgba(245,158,11,0.7)] transition-all cursor-pointer active:scale-95 animate-pulse whitespace-nowrap';
+ checkoutBtn.disabled = false;
+ }
+ }
+ }
+function checkoutSelectedModelsDirect() {
+ const selectedList = Array.from(selectedModelIds);
+ const count = selectedList.length;
+ const btn = document.getElementById('checkout-trigger-btn');
+ 
+ // Persist the user's specific model selection so success.html can fulfill it
+ localStorage.setItem('dandd_selected_models', JSON.stringify(selectedList));
+ localStorage.setItem('dandd_selected_count', count);
+
+ const paymentLink = STRIPE_PAYMENT_LINKS[count] || STRIPE_PAYMENT_LINKS[1];
+
+ btn.innerHTML = `<span>Redirecting to Stripe...</span>`;
+ btn.disabled = true;
+
+ // Immediate redirect to the live Stripe Payment Link
+ window.location.href = paymentLink;
+ }
+
+ // Listen for model-viewer load to update live polycount telemetry and hook FPS monitor
+ window.addEventListener('DOMContentLoaded', () => {
+ const mv = document.getElementById('hero-model-viewer');
+ if (mv) {
+ mv.addEventListener('load', () => {
+ // Update telemetry dynamically for current model
+ const currentModel = PRO_MODELS.find(m => m.id === currentShowcaseModelId);
+ if (currentModel) {
+ const triEl = document.getElementById('poly-triangles');
+ const vertEl = document.getElementById('poly-vertices');
+ if (triEl && currentModel.triangles) triEl.textContent = currentModel.triangles;
+ if (vertEl && currentModel.vertices) vertEl.textContent = currentModel.vertices;
+ }
+ });
+ }
+ });
+
+ // Amazon-style Clip Coupon Action
+ let couponClipped = false;
+ function clipCouponAction() {
+ const btn = document.getElementById('clip-coupon-btn');
+ const icon = document.getElementById('coupon-check-icon');
+ const txt = document.getElementById('coupon-btn-text');
+ if (!btn) return;
+
+ couponClipped = !couponClipped;
+ if (couponClipped) {
+ btn.className = "px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white font-mono font-bold text-xs whitespace-nowrap transition-all shadow-md shadow-emerald-500/30 flex items-center gap-1.5 ring-2 ring-emerald-400";
+ if (icon) icon.textContent = "";
+ if (txt) txt.textContent = "Coupon Applied!";
+ 
+ // Show confirmation badge toast effect
+ const hint = document.getElementById('showcase-status-hint');
+ if (hint) {
+ hint.textContent = " 15% VIP Coupon applied! Extra savings unlocked across bundles.";
+ hint.className = "text-emerald-400 font-bold transition-all";
+ }
+ } else {
+ btn.className = "px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-mono font-bold text-xs whitespace-nowrap transition-all shadow-md shadow-emerald-500/20 flex items-center gap-1.5";
+ if (icon) icon.textContent = "";
+ if (txt) txt.textContent = "Clip Coupon";
+ }
+ }
+
+ // Live Store Stats Fetcher (Zero Fakes, Real Orders Only)
+ async function fetchLiveStoreStats() {
+ try {
+ const res = await fetch('/api/dandd/stats');
+ if (!res.ok) return;
+ const data = await res.json();
+ 
+ const salesEl = document.getElementById('huge-sales-count');
+ const deliveredEl = document.getElementById('stat-minis-delivered');
+
+ if (salesEl) {
+ if (data.sales === 0) {
+ salesEl.textContent = '0 SALES';
+ } else if (data.sales === 1) {
+ salesEl.textContent = '1 SALE';
+ } else {
+ salesEl.textContent = `${data.sales} SALES`;
+ }
+ }
+
+ if (deliveredEl) {
+ deliveredEl.textContent = `${data.minis_delivered || 0} Minis Shipped`;
+ }
+ } catch (_) {}
+ }
+
+ // 10-Second Checkout Walkthrough Modal
+ function openWalkthroughModal() {
+ const m = document.getElementById('walkthrough-modal');
+ if (m) m.classList.remove('hidden');
+ }
+
+ function closeWalkthroughModal() {
+ const m = document.getElementById('walkthrough-modal');
+ if (m) m.classList.add('hidden');
+ }
+
+ renderModelCards();
+ fetchLiveStoreStats();
+ setInterval(fetchLiveStoreStats, 15000);
+ </script>
+
+ <!-- Legal Modals -->
+ <script>
+ const LEGAL_DOCS = {
+ privacy: {
+ title: "Privacy Policy",
+ content: `
+ <p><strong>Effective Date:</strong> September 9, 2026</p>
+ <p><strong>1. Data Collection &amp; Use:</strong> At yaeger.info Tabletop Forge, we respect your privacy. When you purchase STL digital assets, Stripe processes your payment. We do not require accounts, sign-ins, or profile tracking to purchase.</p>
+ <p><strong>2. Third-Party Processors:</strong> Payment data is processed securely through Stripe Checkout. We never see or store your full credit card numbers or billing passwords.</p>
+ <p><strong>3. Zero Data Selling:</strong> We do not sell, rent, monetize, or distribute your email or personal information to third-party advertisers or data brokers under any circumstances.</p>
+ `
+ },
+ terms: {
+ title: "Terms of Service & Personal Use STL License",
+ content: `
+ <p><strong>1. Grant of License:</strong> All 3D printable files (.STL) downloaded from yaeger.info are licensed exclusively for <strong>Personal, Non-Commercial Tabletop Use</strong>.</p>
+ <p><strong>2. Permitted Actions:</strong> You may 3D print as many physical copies as you desire for personal display, painting, tabletop gaming (e.g. Dungeons &amp; Dragons, Pathfinder), and personal gifting.</p>
+ <p><strong>3. Prohibited Actions:</strong> You may NOT sell, distribute, share, or torrent the digital 3D model files, or sell mass-produced physical prints without an authorized merchant tier.</p>
+ `
+ },
+ returns: {
+ title: "Digital Return & Replacement Policy",
+ content: `
+ <p><strong>1. Digital Download Nature:</strong> Due to the immediate, irrevocable nature of printable STL file downloads, all sales are considered final once payment has been completed and download granted.</p>
+ <p><strong>2. Defective or Corrupted Files:</strong> If you experience any difficulty downloading or slicing any model, contact <a href="mailto:james@yaeger.info" class="text-sky-400 underline">james@yaeger.info</a> for replacement files.</p>
+ `
+ }
+ };
+
+ function openLegalModal(docKey) {
+ const doc = LEGAL_DOCS[docKey];
+ if (!doc) return;
+ document.getElementById('legal-modal-title').textContent = doc.title;
+ document.getElementById('legal-modal-body').innerHTML = doc.content;
+ document.getElementById('legal-modal').classList.remove('hidden');
+ }
+
+ function closeLegalModal() {
+ document.getElementById('legal-modal').classList.add('hidden');
+ }
+ </script>
+
+ <!-- ============================================================== -->
+ <!-- FLOATING REPORT A BUG WIDGET (ntfy.sh/yaegerbugs) -->
+ <!-- ============================================================== -->
+ <div id="bug-report-fab" class="fixed bottom-5 right-5 z-50">
+ <button onclick="toggleBugModal()" class="flex items-center gap-2 px-3.5 py-2.5 rounded-full bg-slate-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border border-white/10 hover:border-amber-500/50 shadow-2xl backdrop-blur transition-all group font-mono text-xs cursor-pointer">
+ 
+ <span>Report a Bug</span>
+ 
+ </button>
+ </div>
+
+ <!-- Bug Report Modal -->
+ <div id="bug-report-modal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm hidden select-none">
+ <div class="glass-card w-full max-w-md rounded-2xl p-5 border border-amber-500/30 bg-slate-950/95 shadow-2xl relative space-y-4">
+ <div class="flex items-center justify-between pb-3 border-b border-white/10">
+ <div class="flex items-center gap-2">
+ 
+ <h3 class="text-sm font-bold text-white font-mono tracking-tight">Report a Bug / Issue</h3>
+ </div>
+ <button onclick="toggleBugModal()" class="text-slate-400 hover:text-white font-mono text-sm px-1.5 py-0.5 rounded hover:bg-white/5">X</button>
+ </div>
+
+ <form id="bug-report-form" onsubmit="submitBugReport(event)" class="space-y-3">
+ <div>
+ <label class="block text-[10px] font-mono text-slate-400 uppercase tracking-wider mb-1">What went wrong?</label>
+ <textarea 
+ id="bug-description" 
+ required 
+ rows="3" 
+ placeholder="Describe the issue, broken link, download problem... Or email james@swarmagents.codes directly" 
+ class="w-full bg-slate-900 border border-white/10 focus:border-amber-400 rounded-xl p-2.5 text-xs text-slate-200 placeholder-slate-500 font-mono outline-none resize-none"
+ ></textarea>
+ </div>
+
+ <div>
+ <label class="block text-[10px] font-mono text-slate-400 uppercase tracking-wider mb-1">Your Email (Optional, for resolution notice)</label>
+ <input 
+ type="email" 
+ id="bug-email" 
+ placeholder="you@domain.com" 
+ class="w-full bg-slate-900 border border-white/10 focus:border-amber-400 rounded-xl px-3 py-2 text-xs text-slate-200 placeholder-slate-500 font-mono outline-none"
+ />
+ </div>
+
+ <div id="bug-status-msg" class="text-[11px] font-mono hidden"></div>
+
+ <div class="pt-2 flex items-center justify-between">
+ <span class="text-[10px] font-mono text-slate-400">Direct Ops &amp; Support: <a href="mailto:james@swarmagents.codes" class="text-sky-400 underline">james@swarmagents.codes</a></span>
+ <button 
+ type="submit" 
+ id="bug-submit-btn" 
+ class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-mono font-bold text-xs transition-all shadow-lg shadow-amber-500/20"
+ >
+ Send Report 
+ </button>
+ </div>
+ </form>
+ </div>
+ </div>
+
+ <script>
+ function toggleBugModal() {
+ const m = document.getElementById('bug-report-modal');
+ m.classList.toggle('hidden');
+ if (!m.classList.contains('hidden')) {
+ setTimeout(() => document.getElementById('bug-description').focus(), 50);
+ }
+ }
+
+ async function submitBugReport(e) {
+ e.preventDefault();
+ const desc = document.getElementById('bug-description').value.trim();
+ const email = document.getElementById('bug-email').value.trim();
+ const btn = document.getElementById('bug-submit-btn');
+ const status = document.getElementById('bug-status-msg');
+
+ if (!desc) return;
+
+ btn.disabled = true;
+ btn.textContent = "Sending...";
+
+ const payload = ` Bug Report on yaeger.info/DandD\n\nPage: ${window.location.href}\nUser: ${email || 'Anonymous'}\nTime: ${new Date().toISOString()}\n\nDetails:\n${desc}`;
+
+ try {
+ const res = await fetch('https://ntfy.sh/yaegerbugs', {
+ method: 'POST',
+ headers: {
+ 'Title': 'D&D Storefront Bug Report',
+ 'Priority': 'high',
+ 'Tags': 'warning,bug,game_die'
+ },
+ body: payload
+ });
+
+ if (res.ok) {
+ status.className = "text-[11px] font-mono text-emerald-400";
+ status.textContent = " Report delivered to ops! Thank you.";
+ status.classList.remove('hidden');
+ document.getElementById('bug-description').value = '';
+ document.getElementById('bug-email').value = '';
+ btn.textContent = "Sent!";
+ setTimeout(() => {
+ toggleBugModal();
+ status.classList.add('hidden');
+ btn.disabled = false;
+ btn.textContent = "Send Report ";
+ }, 1800);
+ } else {
+ throw new Error("HTTP " + res.status);
+ }
+ } catch (err) {
+ status.className = "text-[11px] font-mono text-rose-400";
+ status.textContent = "Error dispatching report: " + err.message;
+ status.classList.remove('hidden');
+ btn.disabled = false;
+ btn.textContent = "Retry";
+ }
+ }
+ </script>
+ <script>
+ // ==============================================================
+ // SECURE ADMIN ANALYTICS CONTROLLER
+ // The UI gate below is cosmetic: /api/dandd/analytics validates the password
+ // server-side against DANDD_ADMIN_PASSWORD. No password belongs in this file.
+ // ==============================================================
+ let adminToken = sessionStorage.getItem('dandd_admin_auth') || '';
+
+ function openAdminModal() {
+ const m = document.getElementById('admin-analytics-modal');
+ if (!m) return;
+ m.classList.remove('hidden');
+
+ if (adminToken) {
+ showAdminDashboard();
+ refreshAdminData();
+ } else {
+ showAdminAuth();
+ }
+ }
+
+ function closeAdminModal() {
+ const m = document.getElementById('admin-analytics-modal');
+ if (m) m.classList.add('hidden');
+ }
+
+ function showAdminAuth() {
+ document.getElementById('admin-auth-view').classList.remove('hidden');
+ document.getElementById('admin-dashboard-view').classList.add('hidden');
+ document.getElementById('admin-auth-error').classList.add('hidden');
+ setTimeout(() => {
+ const passInput = document.getElementById('admin-password-input');
+ if (passInput) passInput.focus();
+ }, 100);
+ }
+
+ function showAdminDashboard() {
+ document.getElementById('admin-auth-view').classList.add('hidden');
+ document.getElementById('admin-dashboard-view').classList.remove('hidden');
+ }
+
+ async function handleAdminLogin(e) {
+ e.preventDefault();
+ const pass = document.getElementById('admin-password-input').value.trim();
+ const errEl = document.getElementById('admin-auth-error');
+ const btn = document.getElementById('admin-login-btn');
+
+ if (!pass) return;
+
+ btn.disabled = true;
+ btn.textContent = "Verifying...";
+ errEl.classList.add('hidden');
+
+ try {
+ const res = await fetch('/api/admin/dandd-analytics', {
+ method: 'POST',
+ headers: { 'Content-Type': 'application/json' },
+ body: JSON.stringify({ password: pass })
+ });
+
+ const data = await res.json();
+ if (res.ok && data.success) {
+ adminToken = pass;
+ sessionStorage.setItem('dandd_admin_auth', pass);
+ // Also mark localStorage as admin so admin visits don't inflate analytics
+ localStorage.setItem('isAdmin', 'true');
+ showAdminDashboard();
+ renderAdminTelemetry(data);
+ } else {
+ errEl.textContent = data.error || "Incorrect password. Access denied.";
+ errEl.classList.remove('hidden');
+ }
+ } catch (err) {
+ errEl.textContent = "Network error: " + err.message;
+ errEl.classList.remove('hidden');
+ } finally {
+ btn.disabled = false;
+ btn.textContent = "Unlock Analytics";
+ }
+ }
+
+ async function refreshAdminData() {
+ if (!adminToken) return;
+ try {
+ const res = await fetch('/api/admin/dandd-analytics', {
+ method: 'POST',
+ headers: { 'Content-Type': 'application/json' },
+ body: JSON.stringify({ password: adminToken })
+ });
+ const data = await res.json();
+ if (data.success) {
+ renderAdminTelemetry(data);
+ }
+ } catch (err) {
+ console.error("Failed to refresh admin stats:", err);
+ }
+ }
+
+ function renderAdminTelemetry(data) {
+ // 1. KPI cards
+ const activeEl = document.getElementById('adm-active-users');
+ const viewsEl = document.getElementById('adm-total-views');
+ const salesEl = document.getElementById('adm-total-sales');
+ const minisEl = document.getElementById('adm-minis-count');
+
+ if (activeEl) activeEl.textContent = data.current_active || 0;
+ if (viewsEl) viewsEl.textContent = (data.total_views || 0).toLocaleString();
+ if (salesEl) salesEl.textContent = data.total_sales || 0;
+ if (minisEl) minisEl.textContent = `${data.minis_delivered || 0} minis fulfilled`;
+
+ // 2. Referrals Breakdown List
+ const refsContainer = document.getElementById('adm-refs-container');
+ if (refsContainer) {
+ const referrals = data.referrals || [];
+ if (referrals.length === 0) {
+ refsContainer.innerHTML = `
+ <div class="p-6 text-center text-slate-500 font-mono">
+ <span>No tagged referral visits recorded yet.</span><br>
+ <span class="text-[10px] text-slate-600">Visits with <code class="text-sky-400">?ref=...</code> will populate here in real-time.</span>
+ </div>
+ `;
+ } else {
+ const totalRefVisits = referrals.reduce((sum, r) => sum + r.count, 0);
+ refsContainer.innerHTML = referrals.map((r, i) => {
+ const pct = totalRefVisits > 0 ? Math.round((r.count / totalRefVisits) * 100) : 0;
+ const icon = r.source.includes('reddit') ? '' :
+ r.source.includes('tiktok') ? '' :
+ r.source.includes('twitter') ? '' :
+ r.source.includes('youtube') ? '' :
+ r.source.includes('discord') ? '' :
+ r.source.includes('direct') ? '' : '';
+
+ return `
+ <div class="p-3.5 flex items-center justify-between hover:bg-slate-800/40 transition-colors">
+ <div class="flex items-center gap-3">
+ <span class="text-base">${icon}</span>
+ <div>
+ <div class="font-bold text-white uppercase text-xs flex items-center gap-2">
+ <span>${r.source}</span>
+ ${i === 0 ? '<span class="px-1.5 py-0.2 rounded bg-amber-400/20 text-amber-300 text-[9px]">Top Source</span>' : ''}
+ </div>
+ <div class="text-[10px] text-slate-400">Campaign tag: ?ref=${encodeURIComponent(r.source)}</div>
+ </div>
+ </div>
+ <div class="text-right">
+ <span class="text-sm font-black text-emerald-400">${r.count}</span>
+ <span class="text-[10px] text-slate-500 block">${pct}% of tagged</span>
+ </div>
+ </div>
+ `;
+ }).join('');
+ }
+ }
+ }
+
+ function adminLogout() {
+ adminToken = '';
+ sessionStorage.removeItem('dandd_admin_auth');
+ showAdminAuth();
+ document.getElementById('admin-password-input').value = '';
+ }
+ 
+ let currentShowcaseModelId = 'm01';
+
+ function selectFeaturedHeroModel(id) {
+ currentShowcaseModelId = id;
+ if (id === 'sample') {
+ const img = document.getElementById('hero-showcase-img');
+ const caption = document.getElementById('hero-showcase-caption');
+ if (img) img.src = '/DandD/assets/sample/sample.png';
+ if (caption) caption.innerHTML = '<span class="text-emerald-400 font-bold">Free Promotional Sample Mini</span> - Full STL &amp; GLB';
+ const mv = document.getElementById('hero-model-viewer');
+ if (mv) mv.src = '/DandD/assets/sample/sample.glb';
+ const tri = document.getElementById('poly-triangles');
+ const vert = document.getElementById('poly-vertices');
+ if (tri) tri.textContent = '35,000';
+ if (vert) vert.textContent = '17,800';
+ return;
+ }
+
+ const model = PRO_MODELS.find(m => m.id === id);
+ if (!model) return;
+ const img = document.getElementById('hero-showcase-img');
+ const caption = document.getElementById('hero-showcase-caption');
+ if (img) img.src = model.img;
+ if (caption) caption.innerHTML = ;
+ const mv = document.getElementById('hero-model-viewer');
+ if (mv) mv.src = model.glb;
+ const tri = document.getElementById('poly-triangles');
+ const vert = document.getElementById('poly-vertices');
+ if (tri) tri.textContent = model.triangles || '25,000';
+ if (vert) vert.textContent = model.vertices || '12,400';
+ }
+
+ function addShowcaseModelToCart() {
+ if (currentShowcaseModelId === 'sample') {
+ window.location.href = '/api/dandd/sample';
+ return;
+ }
+ selectedModelIds.add(currentShowcaseModelId);
+ renderModelCards();
+ updateSummaryBar();
+ renderCartDrawerItems();
+ openCartFlyout();
+ }
+
+ function buyShowcaseModelNow() {
+ if (currentShowcaseModelId === 'sample') {
+ window.location.href = '/api/dandd/sample';
+ return;
+ }
+ selectedModelIds.clear();
+ selectedModelIds.add(currentShowcaseModelId);
+ renderModelCards();
+ updateSummaryBar();
+ initiateCustomCheckout();
+ }
+</script>
+
+ <!-- Unobtrusive Bottom-Left Admin Analytics Trigger -->
+ <div class="fixed bottom-3 left-3 z-40 select-none">
+ <button onclick="openAdminModal()" class="w-7 h-7 rounded-lg bg-slate-950/80 hover:bg-slate-900 border border-white/10 hover:border-sky-500/40 text-slate-500 hover:text-slate-300 flex items-center justify-center text-[11px] font-mono shadow-lg transition-all backdrop-blur" title="Admin Portal (Password Required)">
+ Admin
+ </button>
+ </div>
+</body>
+</html>
+

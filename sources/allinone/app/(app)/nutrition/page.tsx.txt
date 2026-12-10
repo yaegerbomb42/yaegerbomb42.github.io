@@ -1,0 +1,489 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAuth } from "@/lib/auth-context";
+import {
+  nutritionService,
+  computeTargets,
+  defaultTargets,
+  sumTotals,
+  searchFoods,
+  lookupBarcode,
+  NutritionEntry,
+  NutritionItem,
+  NutritionTargets,
+  Biometrics,
+  QuickButton,
+  FoodSearchResult,
+  InputMethod,
+  CachedFood,
+} from "@/lib/nutrition";
+import { parseFreeTextMeal, ParsedMeal, estimateItemNutrition } from "@/lib/services/foodParser";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Loader2,
+  Droplets,
+  ScanBarcode,
+  Search,
+  Plus,
+  Trash2,
+  Sparkles,
+  X,
+  History,
+  Database,
+} from "lucide-react";
+
+/* ---------------- macros ring ---------------- */
+
+function Ring({ pct, label, current, target, color }: { pct: number; label: string; current: string; target: string; color: string }) {
+  const r = 52;
+  const c = 2 * Math.PI * r;
+  const clamped = Math.min(pct, 1);
+  return (
+    <div className="flex flex-col items-center gap-2">
+      <div className="relative w-32 h-32">
+        <svg viewBox="0 0 120 120" className="w-full h-full -rotate-90">
+          <circle cx="60" cy="60" r={r} fill="none" strokeWidth="10" className="stroke-muted/30" />
+          <circle
+            cx="60" cy="60" r={r} fill="none" stroke={color} strokeWidth="10" strokeLinecap="round"
+            strokeDasharray={c} strokeDashoffset={c - c * clamped} className="transition-all duration-500"
+          />
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center">
+          <span className="text-2xl font-bold">{current}</span>
+          <span className="text-xs text-muted-foreground">/ {target}</span>
+        </div>
+      </div>
+      <div className="text-sm font-medium">{label}</div>
+      <div className="text-xs text-muted-foreground">{Math.round(pct * 100)}%</div>
+    </div>
+  );
+}
+
+function MacroBar({ label, current, target, color }: { label: string; current: number; target: number; color: string }) {
+  const pct = target > 0 ? Math.min((current / target) * 100, 100) : 0;
+  return (
+    <div className="space-y-1">
+      <div className="flex justify-between text-sm">
+        <span className="font-medium">{label}</span>
+        <span className="text-muted-foreground">{Math.round(current)} / {target}g</span>
+      </div>
+      <div className="h-2 rounded-full bg-muted/30 overflow-hidden">
+        <div className="h-full rounded-full transition-all duration-500" style={{ width: `${pct}%`, background: color }} />
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- main page ---------------- */
+
+export default function NutritionPage() {
+  const { user } = useAuth();
+  const uid = user?.uid ?? "";
+
+  const [biometrics, setBiometrics] = useState<Biometrics | null>(null);
+  const [targets, setTargets] = useState<NutritionTargets>(defaultTargets());
+  const [entries, setEntries] = useState<(NutritionEntry & { id: string })[]>([]);
+  const [favorites, setFavorites] = useState<(QuickButton & { id: string })[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [text, setText] = useState("");
+  const [parsing, setParsing] = useState(false);
+  const [preview, setPreview] = useState<ParsedMeal | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const [searchQ, setSearchQ] = useState("");
+  const [searchResults, setSearchResults] = useState<FoodSearchResult[]>([]);
+  const [cacheResults, setCacheResults] = useState<CachedFood[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [estimating, setEstimating] = useState<string | null>(null);
+
+  const [scanning, setScanning] = useState(false);
+  const [favLabel, setFavLabel] = useState("");
+  const [showFavForm, setShowFavForm] = useState(false);
+  const [favDraft, setFavDraft] = useState<NutritionItem | null>(null);
+
+  const todayISO = new Date().toISOString().slice(0, 10);
+  const refreshEntries = useCallback(async () => {
+    if (!uid) return;
+    const list = await nutritionService.listEntriesForDate(uid, todayISO);
+    setEntries(list);
+  }, [uid, todayISO]);
+
+  useEffect(() => {
+    if (!uid) return;
+    let alive = true;
+    (async () => {
+      setLoading(true);
+      const [bio, favs, cached] = await Promise.all([
+        nutritionService.getBiometrics(uid),
+        nutritionService.listFavorites(uid),
+        nutritionService.searchFoodCache(uid, ""),
+      ]);
+      if (!alive) return;
+      setBiometrics(bio);
+      setTargets(bio ? computeTargets(bio) : defaultTargets());
+      setFavorites(favs);
+      setCacheResults(cached);
+      await refreshEntries();
+      setLoading(false);
+    })();
+    return () => { alive = false; };
+  }, [uid, refreshEntries]);
+
+  const dayTotals = useMemo(() => {
+    const water = entries.reduce((a, e) => a + (e.totals?.water_ml || 0), 0);
+    return entries.reduce(
+      (acc, e) => ({
+        calories: acc.calories + (e.totals?.calories || 0),
+        protein_g: acc.protein_g + (e.totals?.protein_g || 0),
+        carbs_g: acc.carbs_g + (e.totals?.carbs_g || 0),
+        fat_g: acc.fat_g + (e.totals?.fat_g || 0),
+        water_ml: water,
+      }),
+      { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, water_ml: 0 }
+    );
+  }, [entries]);
+
+  const logItems = useCallback(async (items: NutritionItem[], method: InputMethod, raw?: string, water_ml = 0) => {
+    if (!uid) return;
+    const totals = items.length ? sumTotals(items, water_ml) : { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, water_ml };
+    const title = items.length ? items.map((i) => i.name).join(", ") : `+${water_ml}ml water`;
+    await nutritionService.logEntry(uid, { input_method: method, raw_input: raw, items, totals });
+    if (items.length) nutritionService.upsertFoodCache(uid, items).catch(() => {});
+    const { eventsService } = await import("@/lib/firestore");
+    await eventsService.create(uid, {
+      type: "meal_log",
+      data: { title, calories: totals.calories, protein_g: totals.protein_g, carbs_g: totals.carbs_g, fat_g: totals.fat_g, water_ml: totals.water_ml, input_method: method },
+      timestamp: new Date(),
+    }).catch(() => {});
+    await refreshEntries();
+  }, [uid, refreshEntries]);
+
+  /* --- free text parse --- */
+  const handleParse = async () => {
+    if (!text.trim()) return;
+    setParsing(true); setError(null); setPreview(null);
+    try {
+      const parsed = await parseFreeTextMeal(text);
+      setPreview(parsed);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Parse failed");
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  /* --- search: personal cache first, Open Food Facts in parallel --- */
+  useEffect(() => {
+    if (!uid) return;
+    const q = searchQ.trim();
+    if (q.length < 2) {
+      setSearchResults([]);
+      nutritionService.searchFoodCache(uid, "").then(setCacheResults).catch(() => {});
+      return;
+    }
+    const t = setTimeout(async () => {
+      setSearching(true);
+      const [mine, global] = await Promise.all([
+        nutritionService.searchFoodCache(uid, q).catch(() => [] as CachedFood[]),
+        searchFoods(q).catch(() => [] as FoodSearchResult[]),
+      ]);
+      setCacheResults(mine);
+      setSearchResults(global);
+      setSearching(false);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [searchQ, uid]);
+
+  /* Log a DB result; if it has no macros, estimate via the LiteLLM key pool first. */
+  const logSearchResult = useCallback(async (r: FoodSearchResult) => {
+    const display = r.brand ? `${r.brand} — ${r.name}` : r.name;
+    if (r.calories <= 0) {
+      setEstimating(display);
+      setError(null);
+      try {
+        const item = await estimateItemNutrition(display, 1, r.serving || "serving");
+        await logItems([item], "search", r.name);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Nutrition estimate failed");
+      } finally {
+        setEstimating(null);
+      }
+    } else {
+      await logItems([{ name: display, quantity: 1, unit: r.serving || "serving", calories: r.calories, protein_g: r.protein_g, carbs_g: r.carbs_g, fat_g: r.fat_g }], "search", r.name);
+    }
+    setSearchQ(""); setSearchResults([]);
+  }, [logItems]);
+
+  /* --- barcode (html5-qrcode lazy) --- */
+  const scannerRef = useRef<HTMLDivElement>(null);
+  const html5QrRef = useRef<{ stop?: () => Promise<void> } | null>(null);
+  const startScan = async () => {
+    setScanning(true); setError(null);
+    try {
+      const { Html5Qrcode } = await import("html5-qrcode");
+      const scanner = new Html5Qrcode("nutrition-scanner");
+      html5QrRef.current = scanner;
+      await scanner.start(
+        { facingMode: "environment" },
+        { fps: 8, qrbox: { width: 240, height: 150 } },
+        async (decoded) => {
+          await stopScan();
+          const product = await lookupBarcode(decoded);
+          if (product && product.calories > 0) {
+            await logItems([{ name: product.brand ? `${product.brand} — ${product.name}` : product.name, quantity: 1, unit: product.serving || "serving", calories: product.calories, protein_g: product.protein_g, carbs_g: product.carbs_g, fat_g: product.fat_g }], "qr_code", product.code);
+          } else if (product) {
+            setEstimating(product.name);
+            try {
+              const item = await estimateItemNutrition(product.brand ? `${product.brand} ${product.name}` : product.name, 1, product.serving || "serving");
+              await logItems([item], "qr_code", product.code);
+            } catch { setError(`No nutrition data for ${product.name} and estimate failed.`); }
+            finally { setEstimating(null); }
+          } else {
+            setError("Product not found for barcode " + decoded);
+          }
+        },
+        () => {}
+      );
+    } catch {
+      setError("Camera unavailable. Check permissions.");
+      setScanning(false);
+    }
+  };
+  const stopScan = async () => {
+    try { await html5QrRef.current?.stop?.(); } catch {}
+    html5QrRef.current = null; setScanning(false);
+  };
+
+  /* --- water quick add --- */
+  const addWater = (ml: number) => logItems([], "button", `+${ml}ml water`, ml);
+
+  if (loading) {
+    return <div className="p-8 flex items-center gap-2 text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin" /> Loading nutrition…</div>;
+  }
+
+  return (
+    <div className="p-6 max-w-5xl mx-auto space-y-6">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold">Nutrition</h1>
+          <p className="text-sm text-muted-foreground">Track food, macros & hydration against your daily targets.</p>
+        </div>
+        {!biometrics && (
+          <a href="/settings#biometrics">
+            <Button variant="outline" size="sm">Set biometrics → dynamic targets</Button>
+          </a>
+        )}
+      </div>
+
+      {/* Dashboard */}
+      <Card>
+        <CardHeader><CardTitle>Today — {new Date().toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })}</CardTitle></CardHeader>
+        <CardContent>
+          <div className="flex flex-wrap items-start gap-8">
+            <Ring pct={dayTotals.calories / targets.calories} label="Calories" current={String(Math.round(dayTotals.calories))} target={String(targets.calories)} color="#8b5cf6" />
+            <div className="flex-1 min-w-[240px] space-y-4 pt-2">
+              <MacroBar label="Protein" current={dayTotals.protein_g} target={targets.protein_g} color="#3b82f6" />
+              <MacroBar label="Carbs" current={dayTotals.carbs_g} target={targets.carbs_g} color="#f59e0b" />
+              <MacroBar label="Fat" current={dayTotals.fat_g} target={targets.fat_g} color="#ef4444" />
+              <div className="flex items-center gap-3 pt-1">
+                <Droplets className="w-5 h-5 text-cyan-500" />
+                <div className="flex-1">
+                  <MacroBar label="Water" current={dayTotals.water_ml / 1000} target={Math.round(targets.water_ml / 100) / 10} color="#06b6d4" />
+                </div>
+                {[250, 500].map((ml) => (
+                  <Button key={ml} size="sm" variant="outline" onClick={() => addWater(ml)}>+{ml}ml</Button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Quick buttons */}
+      {favorites.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {favorites.map((f) => (
+            <Button key={f.id} variant="secondary" size="sm" className="gap-1" onClick={() => f.water_ml ? logItems([f.item], "button", f.label, f.water_ml) : logItems([f.item], "button", f.label)}>
+              {f.emoji} {f.label}
+            </Button>
+          ))}
+          <Button variant="ghost" size="sm" onClick={() => setShowFavForm((v) => !v)}><Plus className="w-4 h-4" /> Favorite</Button>
+        </div>
+      )}
+      {favorites.length === 0 && (
+        <Button variant="ghost" size="sm" onClick={() => setShowFavForm((v) => !v)}><Plus className="w-4 h-4" /> Add a quick-log favorite</Button>
+      )}
+
+      {/* Input card */}
+      <Card>
+        <CardHeader><CardTitle>Log food</CardTitle></CardHeader>
+        <CardContent className="space-y-5">
+          {/* free text — parsed by the LiteLLM all-keys pool via /api/nutrition/parse */}
+          <div>
+            <div className="flex gap-2">
+              <Input
+                placeholder='e.g. "2 scrambled eggs, toast, and orange juice" or "12oz black coffee"'
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && handleParse()}
+              />
+              <Button onClick={handleParse} disabled={parsing || !text.trim()}>
+                {parsing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />} Parse
+              </Button>
+            </div>
+            {estimating && (
+              <p className="text-xs text-muted-foreground mt-2 flex items-center gap-1">
+                <Loader2 className="w-3 h-3 animate-spin" /> Estimating nutrition for {estimating} via LLM…
+              </p>
+            )}
+            {error && <p className="text-sm text-destructive mt-2">{error}</p>}
+          </div>
+
+          {/* preview & confirm */}
+          {preview && (
+            <div className="rounded-lg border bg-muted/20 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold text-sm">Confirm parsed meal</h3>
+                <Button variant="ghost" size="icon" onClick={() => setPreview(null)}><X className="w-4 h-4" /></Button>
+              </div>
+              <ul className="text-sm space-y-1">
+                {preview.items.map((it, i) => (
+                  <li key={i} className="flex justify-between">
+                    <span>{it.quantity} {it.unit} {it.name}</span>
+                    <span className="text-muted-foreground">{it.calories} kcal · P{it.protein_g} C{it.carbs_g} F{it.fat_g}</span>
+                  </li>
+                ))}
+              </ul>
+              {preview.totals.water_ml > 0 && <p className="text-xs text-cyan-600">+ {preview.totals.water_ml} ml water</p>}
+              {preview.ambiguous.length > 0 && (
+                <p className="text-xs text-amber-600">Ambiguous: {preview.ambiguous.join(", ")} — adjust quantities if needed.</p>
+              )}
+              <div className="flex gap-2 pt-1">
+                <Button size="sm" onClick={async () => { await logItems(preview.items, "text", text, preview.totals.water_ml); setPreview(null); setText(""); }}>Log it</Button>
+                <Button size="sm" variant="outline" onClick={() => {
+                  if (!preview.items[0]) return;
+                  setFavDraft(preview.items[0]); setFavLabel(preview.items[0].name); setShowFavForm(true);
+                }}>Save first as favorite</Button>
+              </div>
+            </div>
+          )}
+
+          {/* search */}
+          <div className="relative">
+            <div className="flex items-center gap-2">
+              <Search className="w-4 h-4 text-muted-foreground" />
+              <Input placeholder="Search food database (Open Food Facts)…" value={searchQ} onChange={(e) => setSearchQ(e.target.value)} />
+              {searching && <Loader2 className="w-4 h-4 animate-spin" />}
+            </div>
+            {/* autofill: personal history first (common eaten/drunk), then global DB */}
+            {(searchResults.length > 0 || (searchQ.trim().length >= 2 && cacheResults.length > 0)) && (
+              <div className="absolute z-10 mt-1 w-full rounded-lg border bg-popover shadow-md max-h-80 overflow-auto">
+                {cacheResults.length > 0 && (
+                  <>
+                    <div className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                      <History className="w-3 h-3" /> Your frequent items
+                    </div>
+                    {cacheResults.map((c) => (
+                      <button key={`c-${c.name}`} className="w-full text-left px-3 py-2 text-sm hover:bg-accent flex justify-between items-center gap-2"
+                        onClick={async () => { await logItems([{ name: c.display, quantity: 1, unit: c.unit, calories: c.calories, protein_g: c.protein_g, carbs_g: c.carbs_g, fat_g: c.fat_g }], "search", c.display); setSearchQ(""); setSearchResults([]); }}>
+                        <span className="truncate">{c.display} <span className="text-muted-foreground">({c.unit} · ×{c.timesLogged})</span></span>
+                        <span className="shrink-0 text-muted-foreground text-xs">{c.calories} kcal</span>
+                      </button>
+                    ))}
+                  </>
+                )}
+                {searchResults.length > 0 && (
+                  <>
+                    <div className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                      <Database className="w-3 h-3" /> Global database
+                    </div>
+                    {searchResults.map((r, i) => (
+                      <button key={i} className="w-full text-left px-3 py-2 text-sm hover:bg-accent flex justify-between items-center gap-2"
+                        onClick={() => logSearchResult(r)}>
+                        <span className="truncate">{r.brand ? `${r.brand} — ` : ""}{r.name} <span className="text-muted-foreground">({r.serving})</span></span>
+                        <span className="shrink-0 text-muted-foreground text-xs">{r.calories > 0 ? `${r.calories} kcal` : "AI estimate"}</span>
+                      </button>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* scan */}
+          <div>
+            {!scanning ? (
+              <Button variant="outline" size="sm" onClick={startScan}><ScanBarcode className="w-4 h-4" /> Scan barcode</Button>
+            ) : (
+              <div className="space-y-2">
+                <div id="nutrition-scanner" ref={scannerRef} className="rounded-lg overflow-hidden border w-full max-w-md" />
+                <Button variant="outline" size="sm" onClick={stopScan}><X className="w-4 h-4" /> Cancel scan</Button>
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* favorite form */}
+      {showFavForm && (
+        <Card>
+          <CardHeader><CardTitle>New quick button</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <Input placeholder="Button label (e.g. ☕ Black Coffee)" value={favLabel} onChange={(e) => setFavLabel(e.target.value)} />
+            {(["calories", "protein_g", "carbs_g", "fat_g"] as const).map((k) => (
+              <div key={k} className="flex items-center gap-2">
+                <label className="w-24 text-sm text-muted-foreground">{k.replace(/_/g, " ")}</label>
+                <Input type="number" value={(favDraft?.[k] ?? 0).toString()} onChange={(e) => setFavDraft((d) => ({ name: d?.name ?? favLabel, quantity: 1, unit: "serving", calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, ...d, [k]: Number(e.target.value) }))} />
+              </div>
+            ))}
+            <div className="flex gap-2">
+              <Button size="sm" disabled={!favLabel.trim()} onClick={async () => {
+                const item: NutritionItem = favDraft ?? { name: favLabel, quantity: 1, unit: "serving", calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0 };
+                await nutritionService.addFavorite(uid, { label: favLabel, item });
+                setFavorites(await nutritionService.listFavorites(uid));
+                setShowFavForm(false); setFavLabel(""); setFavDraft(null);
+              }}>Save favorite</Button>
+              <Button size="sm" variant="ghost" onClick={() => { setShowFavForm(false); setFavDraft(null); }}>Cancel</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* today's log */}
+      <Card>
+        <CardHeader><CardTitle>Today&apos;s log ({entries.length})</CardTitle></CardHeader>
+        <CardContent>
+          {entries.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Nothing logged yet. Use the text box, quick buttons, search, or barcode scan above.</p>
+          ) : (
+            <ul className="space-y-2">
+              {entries.map((e) => (
+                <li key={e.id} className="flex items-center justify-between rounded-lg border px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium truncate">{e.items.length ? e.items.map((i) => i.name).join(", ") : (e.raw_input || "Water")}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {new Date(e.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · {e.input_method}
+                      {e.totals.water_ml > 0 && ` · ${e.totals.water_ml} ml water`}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="text-sm font-semibold">{e.totals.calories} kcal</span>
+                    <Button variant="ghost" size="icon" onClick={async () => {
+                      await nutritionService.deleteEntry(uid, e.id);
+                      setEntries((prev) => prev.filter((x) => x.id !== e.id));
+                      if (favorites.length > 0) setFavorites((f) => f);
+                    }}><Trash2 className="w-4 h-4 text-muted-foreground" /></Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

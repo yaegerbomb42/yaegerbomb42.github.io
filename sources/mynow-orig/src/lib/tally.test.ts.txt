@@ -1,0 +1,40 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { pruneInBackground } from "./tally";
+
+test("a rejected background prune is caught and logged, not unhandled", async () => {
+  const originalError = console.error;
+  const logged: unknown[][] = [];
+  console.error = (...args: unknown[]) => {
+    logged.push(args);
+  };
+
+  let unhandled = false;
+  const onUnhandled = () => {
+    unhandled = true;
+  };
+  process.on("unhandledRejection", onUnhandled);
+
+  try {
+    // Mirrors the call sites: fire-and-forget, with the rejection happening
+    // outside any internal try/catch.
+    pruneInBackground(Date.now(), async () => {
+      throw new Error("database unavailable");
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    assert.equal(unhandled, false, "prune rejection leaked as unhandled");
+    assert.equal(logged.length, 1);
+    assert.match(String(logged[0][0]), /failed to prune/i);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    console.error = originalError;
+  }
+});
+
+test("background prune resolves when the prune succeeds", async () => {
+  await assert.doesNotReject(
+    pruneInBackground(Date.now(), async () => undefined),
+  );
+});

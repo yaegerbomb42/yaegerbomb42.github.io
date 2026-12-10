@@ -1,0 +1,393 @@
+// Turns prefab recipes into GPU geometry. Each unique (prefab, seed, colours,
+// finish) combination is a "variant": its parts are merged into one geometry
+// per finish with baked vertex colours, cached and reference counted.
+
+import * as THREE from "three";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { getDef, mulberry32, type Shape } from "./prefabs";
+import type { Finish, StampItem } from "./types";
+
+/* ---------------------------- unit shapes ---------------------------- */
+
+function plain(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geo = g.index ? g.toNonIndexed() : g;
+  for (const name of Object.keys(geo.attributes)) {
+    if (name !== "position" && name !== "normal") geo.deleteAttribute(name);
+  }
+  geo.clearGroups();
+  return geo;
+}
+
+function concat(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const parts = geos.map(plain);
+  const total = parts.reduce((n, g) => n + g.getAttribute("position").count, 0);
+  const pos = new Float32Array(total * 3);
+  const nor = new Float32Array(total * 3);
+  let o = 0;
+  for (const g of parts) {
+    pos.set(g.getAttribute("position").array, o);
+    nor.set(g.getAttribute("normal").array, o);
+    o += g.getAttribute("position").count * 3;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  out.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+  return out;
+}
+
+/** Flip winding and normals so a surface faces the other way. */
+function inverted(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geo = plain(g);
+  const pos = geo.getAttribute("position").array;
+  const nor = geo.getAttribute("normal").array;
+  for (let i = 0; i < pos.length; i += 9) {
+    for (let k = 0; k < 3; k++) {
+      const a = i + 3 + k, b = i + 6 + k;
+      let t = pos[a]; pos[a] = pos[b]; pos[b] = t;
+      t = nor[a]; nor[a] = nor[b]; nor[b] = t;
+    }
+  }
+  for (let i = 0; i < nor.length; i++) nor[i] = -nor[i];
+  return geo;
+}
+
+/** Centre a geometry and scale it to exactly fill the unit cube. */
+function fit(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  const geo = plain(g);
+  geo.computeBoundingBox();
+  const b = geo.boundingBox!;
+  const c = b.getCenter(new THREE.Vector3());
+  const s = b.getSize(new THREE.Vector3());
+  geo.translate(-c.x, -c.y, -c.z);
+  geo.scale(1 / (s.x || 1), 1 / (s.y || 1), 1 / (s.z || 1));
+  return geo;
+}
+
+const poly = (pts: [number, number][]) => new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
+
+function extrude(shape: THREE.Shape): THREE.BufferGeometry {
+  const g = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, curveSegments: 24 });
+  return toCreasedNormals(g, 0.7);
+}
+
+function makeUnit(shape: Shape, lo: boolean): THREE.BufferGeometry {
+  switch (shape) {
+    case "box": return new THREE.BoxGeometry(1, 1, 1);
+    case "sphere": return lo ? new THREE.SphereGeometry(0.5, 10, 6) : new THREE.SphereGeometry(0.5, 22, 14);
+    case "cyl": return new THREE.CylinderGeometry(0.5, 0.5, 1, lo ? 10 : 28);
+    case "cone": return new THREE.ConeGeometry(0.5, 1, lo ? 8 : 28);
+    case "taper": return new THREE.CylinderGeometry(0.3, 0.5, 1, lo ? 10 : 28);
+    case "hex": return toCreasedNormals(new THREE.CylinderGeometry(0.5, 0.5, 1, 6), 0.7);
+    case "pyramid": return toCreasedNormals(new THREE.ConeGeometry(0.5, 1, 4), 0.7).rotateY(Math.PI / 4);
+    case "ico": return new THREE.IcosahedronGeometry(0.5, 0);
+    case "torus": return (lo ? new THREE.TorusGeometry(0.35, 0.15, 6, 14) : new THREE.TorusGeometry(0.35, 0.15, 10, 28)).rotateX(Math.PI / 2);
+    case "capsule": return lo ? new THREE.CapsuleGeometry(0.25, 0.5, 3, 8) : new THREE.CapsuleGeometry(0.25, 0.5, 5, 14);
+    case "hemi": {
+      const seg = lo ? 10 : 24;
+      const dome = new THREE.SphereGeometry(0.5, seg, lo ? 4 : 9, 0, Math.PI * 2, 0, Math.PI / 2);
+      const cap = new THREE.CircleGeometry(0.5, seg).rotateX(Math.PI / 2);
+      return concat([dome, cap]);
+    }
+    case "tube": {
+      const outer = new THREE.CylinderGeometry(0.5, 0.5, 1, 32, 1, true);
+      const inner = inverted(new THREE.CylinderGeometry(0.36, 0.36, 1, 32, 1, true));
+      const top = new THREE.RingGeometry(0.36, 0.5, 32).rotateX(-Math.PI / 2).translate(0, 0.5, 0);
+      const bottom = new THREE.RingGeometry(0.36, 0.5, 32).rotateX(Math.PI / 2).translate(0, -0.5, 0);
+      return concat([outer, inner, top, bottom]);
+    }
+    // Ramp: full height at the back (-z), running down to nothing at +z.
+    case "wedge": return extrude(poly([[0.5, -0.5], [-0.5, -0.5], [0.5, 0.5]])).rotateY(Math.PI / 2);
+    case "prism": return extrude(poly([[-0.5, -0.5], [0.5, -0.5], [0, 0.5]]));
+    case "arch": {
+      const s = new THREE.Shape();
+      s.moveTo(-0.5, -0.5); s.lineTo(-0.3, -0.5); s.lineTo(-0.3, 0.1);
+      s.absarc(0, 0.1, 0.3, Math.PI, 0, true);
+      s.lineTo(0.3, -0.5); s.lineTo(0.5, -0.5); s.lineTo(0.5, 0.5); s.lineTo(-0.5, 0.5); s.closePath();
+      return extrude(s);
+    }
+    case "quarter": {
+      const s = new THREE.Shape();
+      s.moveTo(-0.5, -0.5); s.lineTo(0.5, -0.5);
+      s.absarc(-0.5, -0.5, 1, 0, Math.PI / 2, false);
+      s.closePath();
+      return extrude(s);
+    }
+    case "star": {
+      const pts: [number, number][] = [];
+      for (let i = 0; i < 10; i++) {
+        const a = Math.PI / 2 + (i * Math.PI) / 5, r = i % 2 ? 0.22 : 0.5;
+        pts.push([Math.cos(a) * r, Math.sin(a) * r]);
+      }
+      return extrude(poly(pts));
+    }
+    case "heart": {
+      const s = new THREE.Shape();
+      s.moveTo(5, 5);
+      s.bezierCurveTo(5, 5, 4, 0, 0, 0);
+      s.bezierCurveTo(-6, 0, -6, 7, -6, 7);
+      s.bezierCurveTo(-6, 11, -3, 15.4, 5, 19);
+      s.bezierCurveTo(12, 15.4, 16, 11, 16, 7);
+      s.bezierCurveTo(16, 7, 16, 0, 10, 0);
+      s.bezierCurveTo(7, 0, 5, 5, 5, 5);
+      return extrude(s).rotateZ(Math.PI);
+    }
+  }
+}
+
+const units = new Map<string, THREE.BufferGeometry>();
+const ROUND = new Set<Shape>(["sphere", "capsule", "torus", "hemi"]);
+const TURNED = new Set<Shape>(["cyl", "cone", "taper"]);
+
+/** Unit geometry for a part. Small or thin parts get a lighter mesh. */
+function unit(shape: Shape, size: readonly number[]): THREE.BufferGeometry {
+  const lo =
+    (ROUND.has(shape) && Math.max(size[0], size[1], size[2]) < 0.5) ||
+    (TURNED.has(shape) && Math.max(size[0], size[2]) < 0.2);
+  const key = lo ? `${shape}:lo` : shape;
+  let g = units.get(key);
+  if (!g) {
+    g = fit(makeUnit(shape, lo));
+    units.set(key, g);
+  }
+  return g;
+}
+
+/* ------------------------------ variants ----------------------------- */
+
+export interface Variant {
+  key: string;
+  parts: { finish: Finish; geometry: THREE.BufferGeometry }[];
+  /** Local-space bounds of the whole prefab. */
+  bounds: THREE.Box3;
+  refs: number;
+}
+
+type Look = Pick<StampItem, "prefab" | "seed" | "c" | "c2" | "f">;
+
+const variants = new Map<string, Variant>();
+const colors = new Map<string, THREE.Color>();
+
+function color(hex: string): THREE.Color {
+  let c = colors.get(hex);
+  if (!c) {
+    c = new THREE.Color(hex);
+    colors.set(hex, c);
+  }
+  return c;
+}
+
+function hash(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+export function variantKey(o: Look): string {
+  return `${o.prefab}|${o.seed ?? 0}|${o.c ?? ""}|${o.c2 ?? ""}|${o.f ?? ""}`;
+}
+
+function build(o: Look, key: string): Variant {
+  const def = getDef(o.prefab);
+  const parts = def.build(mulberry32(hash(def.id) + (o.seed ?? 0) * 7919));
+  const colA = o.c ?? def.colors[0];
+  const colB = o.c2 ?? def.colors[1] ?? def.colors[0];
+  const buckets = new Map<Finish, { pos: number[]; nor: number[]; col: number[] }>();
+  const m = new THREE.Matrix4(), nm = new THREE.Matrix3();
+  const p = new THREE.Vector3(), s = new THREE.Vector3(), q = new THREE.Quaternion(), e = new THREE.Euler();
+  const v = new THREE.Vector3();
+  const rad = Math.PI / 180;
+
+  for (const part of parts) {
+    const finish: Finish = part.f ?? o.f ?? def.finish ?? "matte";
+    let bucket = buckets.get(finish);
+    if (!bucket) {
+      bucket = { pos: [], nor: [], col: [] };
+      buckets.set(finish, bucket);
+    }
+    const base = unit(part.sh, part.s);
+    const posAttr = base.getAttribute("position"), norAttr = base.getAttribute("normal");
+    p.fromArray(part.p); s.fromArray(part.s);
+    if (part.r) q.setFromEuler(e.set(part.r[0] * rad, part.r[1] * rad, part.r[2] * rad, "XYZ"));
+    else q.identity();
+    m.compose(p, q, s);
+    nm.getNormalMatrix(m);
+    const c = color(part.c === 0 ? colA : part.c === 1 ? colB : part.c);
+    for (let i = 0; i < posAttr.count; i++) {
+      v.fromBufferAttribute(posAttr, i).applyMatrix4(m);
+      bucket.pos.push(v.x, v.y, v.z);
+      v.fromBufferAttribute(norAttr, i).applyMatrix3(nm).normalize();
+      bucket.nor.push(v.x, v.y, v.z);
+      bucket.col.push(c.r, c.g, c.b);
+    }
+  }
+
+  const bounds = new THREE.Box3();
+  const out: Variant["parts"] = [];
+  for (const [finish, b] of buckets) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(b.pos, 3));
+    geometry.setAttribute("normal", new THREE.Float32BufferAttribute(b.nor, 3));
+    geometry.setAttribute("color", new THREE.Float32BufferAttribute(b.col, 3));
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    bounds.union(geometry.boundingBox!);
+    out.push({ finish, geometry });
+  }
+  return { key, parts: out, bounds, refs: 0 };
+}
+
+function acquire(o: Look): Variant {
+  const key = variantKey(o);
+  let v = variants.get(key);
+  if (!v) {
+    v = build(o, key);
+    variants.set(key, v);
+  }
+  v.refs++;
+  return v;
+}
+
+function release(v: Variant) {
+  v.refs--;
+  if (v.refs <= 0) {
+    for (const part of v.parts) part.geometry.dispose();
+    variants.delete(v.key);
+  }
+}
+
+/* ------------------------------ materials ---------------------------- */
+
+let mats: Record<Finish, THREE.Material> | null = null;
+let ghostMats: Record<Finish, THREE.Material> | null = null;
+
+export function materials(): Record<Finish, THREE.Material> {
+  if (!mats) {
+    mats = {
+      matte: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0 }),
+      metal: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.85 }),
+      glass: new THREE.MeshStandardMaterial({
+        vertexColors: true, roughness: 0.06, metalness: 0.1, transparent: true, opacity: 0.46, depthWrite: false,
+      }),
+      glow: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
+    };
+  }
+  return mats;
+}
+
+function ghostMaterials(): Record<Finish, THREE.Material> {
+  if (!ghostMats) {
+    const lit = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, transparent: true, opacity: 0.68 });
+    const glow = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, transparent: true, opacity: 0.68 });
+    ghostMats = { matte: lit, metal: lit, glass: lit, glow };
+  }
+  return ghostMats;
+}
+
+/* -------------------------------- nodes ------------------------------ */
+
+function addMeshes(node: THREE.Group, v: Variant, ghost: boolean) {
+  const set = ghost ? ghostMaterials() : materials();
+  for (const part of v.parts) {
+    const mesh = new THREE.Mesh(part.geometry, set[part.finish]);
+    mesh.userData.part = true;
+    if (!ghost) {
+      mesh.castShadow = part.finish === "matte" || part.finish === "metal";
+      mesh.receiveShadow = part.finish !== "glow";
+    }
+    node.add(mesh);
+  }
+  node.userData.variant = v;
+  node.userData.ghost = ghost;
+}
+
+/** Build a scene node for an object (or a translucent ghost of it). */
+export function makeNode(o: StampItem, ghost = false): THREE.Group {
+  const node = new THREE.Group();
+  addMeshes(node, acquire(o), ghost);
+  node.position.fromArray(o.p);
+  node.quaternion.fromArray(o.q);
+  node.scale.fromArray(o.s);
+  return node;
+}
+
+export function variantOf(node: THREE.Object3D): Variant {
+  return node.userData.variant as Variant;
+}
+
+/** Swap a node's meshes if its look changed. Returns true when rebuilt. */
+export function retarget(node: THREE.Group, o: Look): boolean {
+  const old = variantOf(node);
+  if (old.key === variantKey(o)) return false;
+  for (const child of [...node.children]) if (child.userData.part) node.remove(child);
+  addMeshes(node, acquire(o), Boolean(node.userData.ghost));
+  release(old);
+  return true;
+}
+
+export function disposeNode(node: THREE.Object3D) {
+  const v = node.userData.variant as Variant | undefined;
+  if (v) release(v);
+  node.userData.variant = undefined;
+}
+
+/* ------------------------------ thumbnails --------------------------- */
+
+/** Render small transparent previews of stamps. Uses a throwaway renderer. */
+export function renderThumbs(jobs: { key: string; items: StampItem[] }[], size = 160): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (typeof document === "undefined" || jobs.length === 0) return out;
+  let renderer: THREE.WebGLRenderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+  } catch {
+    return out;
+  }
+  renderer.setPixelRatio(1);
+  renderer.setSize(size, size, false);
+  renderer.toneMapping = THREE.NeutralToneMapping;
+
+  const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environment = envTex;
+  scene.environmentIntensity = 0.45;
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xb8b0a0, 1));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.4);
+  sun.position.set(3, 6, 4);
+  scene.add(sun);
+  const cam = new THREE.PerspectiveCamera(28, 1, 0.05, 2000);
+  const holder = new THREE.Group();
+  scene.add(holder);
+  const dir = new THREE.Vector3(0.9, 0.62, 1).normalize();
+  const box = new THREE.Box3(), tmp = new THREE.Box3(), sphere = new THREE.Sphere();
+
+  for (const job of jobs) {
+    box.makeEmpty();
+    const nodes = job.items.map((it) => {
+      const n = makeNode(it);
+      n.updateMatrix();
+      box.union(tmp.copy(variantOf(n).bounds).applyMatrix4(n.matrix));
+      holder.add(n);
+      return n;
+    });
+    if (!box.isEmpty()) {
+      box.getBoundingSphere(sphere);
+      const dist = (sphere.radius / Math.sin((cam.fov * Math.PI) / 360)) * 0.88;
+      cam.position.copy(sphere.center).addScaledVector(dir, dist);
+      cam.lookAt(sphere.center);
+      renderer.render(scene, cam);
+      out[job.key] = renderer.domElement.toDataURL("image/png");
+    }
+    for (const n of nodes) {
+      holder.remove(n);
+      disposeNode(n);
+    }
+  }
+
+  envTex.dispose();
+  pmrem.dispose();
+  renderer.dispose();
+  renderer.forceContextLoss();
+  return out;
+}

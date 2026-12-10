@@ -1,0 +1,752 @@
+/**
+ * HERCULES - Tool Registry
+ * 
+ * Central registry for all agent tools.
+ * Supports dynamic tool creation at runtime.
+ */
+
+import { EventEmitter } from 'events';
+import { readdir } from 'fs/promises';
+import { join } from 'path';
+
+/**
+ * Permission levels for tools
+ */
+export const PermissionLevel = {
+    READ: 'read',
+    WRITE: 'write',
+    DESTRUCTIVE: 'destructive',
+    NETWORK: 'network',
+    SYSTEM: 'system',
+};
+
+/**
+ * Permission Manager for tool access control
+ */
+export class PermissionManager extends EventEmitter {
+    constructor() {
+        super();
+        this.agentPermissions = new Map(); // agentId -> Set of permissions
+        this.requiresApproval = new Set(); // Tool names requiring approval
+    }
+
+    /**
+     * Grant permissions to an agent
+     */
+    grantPermission(agentId, permissions) {
+        if (!this.agentPermissions.has(agentId)) {
+            this.agentPermissions.set(agentId, new Set());
+        }
+        
+        const agentPerms = this.agentPermissions.get(agentId);
+        const permsArray = Array.isArray(permissions) ? permissions : [permissions];
+        
+        for (const perm of permsArray) {
+            agentPerms.add(perm);
+        }
+        
+        this.emit('permission_granted', { agentId, permissions: permsArray });
+    }
+
+    /**
+     * Revoke permissions from an agent
+     */
+    revokePermission(agentId, permissions) {
+        if (!this.agentPermissions.has(agentId)) {
+            return;
+        }
+        
+        const agentPerms = this.agentPermissions.get(agentId);
+        const permsArray = Array.isArray(permissions) ? permissions : [permissions];
+        
+        for (const perm of permsArray) {
+            agentPerms.delete(perm);
+        }
+    }
+
+    /**
+     * Check if agent has permission
+     */
+    hasPermission(agentId, permission) {
+        const agentPerms = this.agentPermissions.get(agentId);
+        return agentPerms ? agentPerms.has(permission) : false;
+    }
+
+    /**
+     * Mark tool as requiring approval
+     */
+    markRequiresApproval(toolName) {
+        this.requiresApproval.add(toolName);
+    }
+
+    /**
+     * Check if tool requires approval
+     */
+    needsApproval(toolName) {
+        return this.requiresApproval.has(toolName);
+    }
+
+    /**
+     * Check tool execution permission
+     */
+    checkToolPermission(agentId, tool) {
+        // Check if tool requires approval
+        if (this.needsApproval(tool.name)) {
+            this.emit('approval_required', { agentId, toolName: tool.name });
+            return { allowed: false, reason: 'Requires approval' };
+        }
+
+        // Check permission level
+        if (tool.permissionLevel) {
+            if (!this.hasPermission(agentId, tool.permissionLevel)) {
+                this.emit('permission_denied', { 
+                    agentId, 
+                    toolName: tool.name,
+                    requiredPermission: tool.permissionLevel 
+                });
+                return { 
+                    allowed: false, 
+                    reason: `Missing ${tool.permissionLevel} permission` 
+                };
+            }
+        }
+
+        return { allowed: true };
+    }
+}
+
+/**
+ * Tool Analytics for usage tracking
+ */
+export class ToolAnalytics extends EventEmitter {
+    constructor() {
+        super();
+        this.metrics = new Map(); // toolName -> metrics
+    }
+
+    /**
+     * Initialize metrics for a tool
+     */
+    initTool(toolName) {
+        if (!this.metrics.has(toolName)) {
+            this.metrics.set(toolName, {
+                totalCalls: 0,
+                successCount: 0,
+                failureCount: 0,
+                totalExecutionTime: 0,
+                lastUsed: null,
+                errors: new Map(), // errorType -> count
+            });
+        }
+    }
+
+    /**
+     * Record tool execution start
+     */
+    recordStart(toolName) {
+        this.initTool(toolName);
+        return Date.now();
+    }
+
+    /**
+     * Record tool execution success
+     */
+    recordSuccess(toolName, startTime) {
+        const metrics = this.metrics.get(toolName);
+        if (!metrics) return;
+
+        metrics.totalCalls++;
+        metrics.successCount++;
+        metrics.totalExecutionTime += Date.now() - startTime;
+        metrics.lastUsed = new Date();
+
+        this.emit('analytics_updated', { toolName, success: true });
+    }
+
+    /**
+     * Record tool execution failure
+     */
+    recordFailure(toolName, startTime, error) {
+        const metrics = this.metrics.get(toolName);
+        if (!metrics) return;
+
+        metrics.totalCalls++;
+        metrics.failureCount++;
+        metrics.totalExecutionTime += Date.now() - startTime;
+        metrics.lastUsed = new Date();
+
+        // Track error type
+        const errorType = error.constructor.name;
+        metrics.errors.set(errorType, (metrics.errors.get(errorType) || 0) + 1);
+
+        this.emit('analytics_updated', { toolName, success: false, error: errorType });
+    }
+
+    /**
+     * Get analytics for a tool
+     */
+    getToolAnalytics(toolName) {
+        const metrics = this.metrics.get(toolName);
+        if (!metrics) return null;
+
+        return {
+            toolName,
+            totalCalls: metrics.totalCalls,
+            successCount: metrics.successCount,
+            failureCount: metrics.failureCount,
+            successRate: metrics.totalCalls > 0 
+                ? ((metrics.successCount / metrics.totalCalls) * 100).toFixed(2) + '%'
+                : 'N/A',
+            averageExecutionTime: metrics.totalCalls > 0
+                ? Math.round(metrics.totalExecutionTime / metrics.totalCalls)
+                : 0,
+            lastUsed: metrics.lastUsed?.toISOString() || null,
+            errorTypes: Object.fromEntries(metrics.errors),
+        };
+    }
+
+    /**
+     * Get analytics for all tools
+     */
+    getAllAnalytics() {
+        const analytics = {};
+        for (const toolName of this.metrics.keys()) {
+            analytics[toolName] = this.getToolAnalytics(toolName);
+        }
+        return analytics;
+    }
+
+    /**
+     * Reset analytics for a tool
+     */
+    resetTool(toolName) {
+        this.metrics.delete(toolName);
+    }
+
+    /**
+     * Reset all analytics
+     */
+    resetAll() {
+        this.metrics.clear();
+    }
+
+    /**
+     * Export analytics to JSON
+     */
+    export() {
+        return JSON.stringify(this.getAllAnalytics(), null, 2);
+    }
+}
+
+/**
+ * Workflow for composing multiple tools
+ */
+export class Workflow extends EventEmitter {
+    constructor(name, steps = []) {
+        super();
+        this.name = name;
+        this.steps = steps; // Array of { toolName, params, condition?, parallel? }
+        this.results = [];
+    }
+
+    /**
+     * Execute workflow
+     */
+    async execute(initialParams, toolRegistry, agent) {
+        this.results = [];
+        this.emit('workflow_started', { workflow: this.name });
+
+        for (let i = 0; i < this.steps.length; i++) {
+            const step = this.steps[i];
+
+            // Check condition if present
+            if (step.condition) {
+                const conditionMet = step.condition(this.results, initialParams);
+                if (!conditionMet) {
+                    continue;
+                }
+            }
+
+            try {
+                // Merge params with initial params and previous results
+                const params = {
+                    ...initialParams,
+                    ...step.params,
+                    previousResults: this.results,
+                };
+
+                const tool = toolRegistry.getTool(step.toolName);
+                if (!tool) {
+                    throw new Error(`Tool ${step.toolName} not found`);
+                }
+
+                const result = await tool.execute(params, agent);
+                this.results.push({ step: i, toolName: step.toolName, result });
+
+                this.emit('step_completed', { 
+                    workflow: this.name, 
+                    step: i,
+                    toolName: step.toolName,
+                    result 
+                });
+
+            } catch (error) {
+                // Handle error based on step configuration
+                if (step.onError === 'continue') {
+                    this.results.push({ step: i, toolName: step.toolName, error: error.message });
+                    continue;
+                } else {
+                    throw error;
+                }
+            }
+        }
+
+        this.emit('workflow_completed', { workflow: this.name, results: this.results });
+        return this.results;
+    }
+
+    /**
+     * Add step to workflow
+     */
+    addStep(toolName, params, options = {}) {
+        this.steps.push({
+            toolName,
+            params,
+            ...options,
+        });
+    }
+}
+
+/**
+ * Plugin Loader for dynamic tool loading
+ */
+export class PluginLoader extends EventEmitter {
+    constructor(toolRegistry) {
+        super();
+        this.toolRegistry = toolRegistry;
+        this.loadedPlugins = new Map(); // pluginName -> plugin metadata
+    }
+
+    /**
+     * Load plugin from directory
+     */
+    async loadPlugin(source) {
+        try {
+            // Determine source type
+            if (source.startsWith('http://') || source.startsWith('https://')) {
+                return await this.loadFromUrl(source);
+            } else if (source.startsWith('npm:')) {
+                return await this.loadFromNpm(source.slice(4));
+            } else {
+                return await this.loadFromDirectory(source);
+            }
+        } catch (error) {
+            this.emit('plugin_error', { source, error: error.message });
+            throw error;
+        }
+    }
+
+    /**
+     * Load plugin from local directory
+     */
+    async loadFromDirectory(dirPath) {
+        const manifestPath = join(dirPath, 'hercules-plugin.json');
+        
+        try {
+            // Dynamic import of manifest
+            const manifest = await import(manifestPath, { assert: { type: 'json' } });
+            const pluginData = manifest.default || manifest;
+
+            // Load plugin module
+            const pluginModule = await import(join(dirPath, pluginData.main || 'index.js'));
+
+            // Register tools
+            if (pluginModule.tools) {
+                for (const toolConfig of pluginModule.tools) {
+                    this.toolRegistry.register(toolConfig);
+                }
+            }
+
+            // Call onLoad hook if present
+            if (pluginModule.onLoad) {
+                await pluginModule.onLoad();
+            }
+
+            this.loadedPlugins.set(pluginData.name, {
+                name: pluginData.name,
+                version: pluginData.version,
+                source: dirPath,
+                tools: pluginModule.tools?.map(t => t.name) || [],
+            });
+
+            this.emit('plugin_loaded', { 
+                name: pluginData.name, 
+                source: dirPath 
+            });
+
+            return pluginData.name;
+
+        } catch (error) {
+            throw new Error(`Failed to load plugin from ${dirPath}: ${error.message}`);
+        }
+    }
+
+    /**
+     * Load plugin from URL (with security validation)
+     */
+    async loadFromUrl(url) {
+        // TODO: Implement secure URL loading with validation
+        throw new Error('URL loading not yet implemented');
+    }
+
+    /**
+     * Load plugin from npm package
+     */
+    async loadFromNpm(packageName) {
+        // TODO: Implement npm package loading
+        throw new Error('NPM loading not yet implemented');
+    }
+
+    /**
+     * Unload a plugin
+     */
+    async unloadPlugin(pluginName) {
+        const plugin = this.loadedPlugins.get(pluginName);
+        if (!plugin) {
+            return false;
+        }
+
+        // Unregister tools
+        for (const toolName of plugin.tools) {
+            this.toolRegistry.unregister(toolName);
+        }
+
+        // Call onUnload hook if present
+        // TODO: Store reference to module for hooks
+
+        this.loadedPlugins.delete(pluginName);
+        this.emit('plugin_unloaded', { name: pluginName });
+
+        return true;
+    }
+
+    /**
+     * Get loaded plugins
+     */
+    getLoadedPlugins() {
+        return Array.from(this.loadedPlugins.values());
+    }
+}
+
+/**
+ * Tool definition structure
+ */
+export class Tool {
+    constructor(config) {
+        this.name = config.name;
+        this.description = config.description;
+        this.parameters = config.parameters || {
+            type: 'object',
+            properties: {},
+        };
+        this.execute = config.execute;
+        this.category = config.category || 'general';
+        this.permissionLevel = config.permissionLevel || PermissionLevel.READ;
+        this.createdBy = config.createdBy || 'system';
+        this.createdAt = new Date();
+    }
+}
+
+/**
+ * Tool Registry - manages all available tools
+ */
+export class ToolRegistry extends EventEmitter {
+    constructor() {
+        super();
+        this.tools = new Map();
+        this.categories = new Set(['general']);
+        this.permissionManager = new PermissionManager();
+        this.analytics = new ToolAnalytics();
+        this.workflows = new Map();
+        this.pluginLoader = new PluginLoader(this);
+
+        // Forward events from sub-components
+        this.permissionManager.on('permission_granted', (data) => this.emit('permission_granted', data));
+        this.permissionManager.on('permission_denied', (data) => this.emit('permission_denied', data));
+        this.permissionManager.on('approval_required', (data) => this.emit('approval_required', data));
+        this.analytics.on('analytics_updated', (data) => this.emit('analytics_updated', data));
+        this.pluginLoader.on('plugin_loaded', (data) => this.emit('plugin_loaded', data));
+        this.pluginLoader.on('plugin_unloaded', (data) => this.emit('plugin_unloaded', data));
+        this.pluginLoader.on('plugin_error', (data) => this.emit('plugin_error', data));
+    }
+
+    /**
+     * Register a new tool
+     */
+    register(config) {
+        if (this.tools.has(config.name)) {
+            console.warn(`Tool ${config.name} already registered, overwriting`);
+        }
+
+        const tool = new Tool(config);
+        this.tools.set(config.name, tool);
+        this.categories.add(tool.category);
+
+        this.emit('tool_registered', { name: config.name, category: tool.category });
+        console.log(`✓ Registered tool: ${config.name}`);
+
+        return tool;
+    }
+
+    /**
+     * Unregister a tool
+     */
+    unregister(name) {
+        if (this.tools.has(name)) {
+            this.tools.delete(name);
+            this.emit('tool_unregistered', { name });
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Get a tool by name
+     */
+    getTool(name) {
+        return this.tools.get(name);
+    }
+
+    /**
+     * Get all tools
+     */
+    getAllTools() {
+        return Array.from(this.tools.values());
+    }
+
+    /**
+     * Get tools by category
+     */
+    getToolsByCategory(category) {
+        return this.getAllTools().filter(t => t.category === category);
+    }
+
+    /**
+     * Get all categories
+     */
+    getCategories() {
+        return Array.from(this.categories);
+    }
+
+    /**
+     * Check if a tool exists
+     */
+    hasTool(name) {
+        return this.tools.has(name);
+    }
+
+    /**
+     * Create a dynamic tool from agent-provided code
+     * This is the tool creation protocol
+     */
+    createDynamicTool(config, creatorAgentId) {
+        const { name, description, parameters, implementation } = config;
+
+        // Validate
+        if (!name || !description || !implementation) {
+            throw new Error('Dynamic tool requires name, description, and implementation');
+        }
+
+        // Create execute function from implementation string
+        // Note: In production, this should be sandboxed
+        let executeFn;
+        try {
+            // The implementation should be a function body string
+            executeFn = new Function('params', 'agent', `
+        return (async () => {
+          ${implementation}
+        })();
+      `);
+        } catch (error) {
+            throw new Error(`Failed to create tool function: ${error.message}`);
+        }
+
+        return this.register({
+            name,
+            description,
+            parameters: parameters || { type: 'object', properties: {} },
+            execute: executeFn,
+            category: 'dynamic',
+            createdBy: creatorAgentId,
+        });
+    }
+
+    /**
+     * Get tool definitions for LLM function calling
+     */
+    getToolDefinitions() {
+        return this.getAllTools().map(tool => ({
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+        }));
+    }
+
+    /**
+     * Execute tool with permission checking and analytics
+     */
+    async executeWithChecks(toolName, params, agent) {
+        const tool = this.getTool(toolName);
+        if (!tool) {
+            throw new Error(`Tool ${toolName} not found`);
+        }
+
+        // Check permissions
+        const permCheck = this.permissionManager.checkToolPermission(agent.id, tool);
+        if (!permCheck.allowed) {
+            throw new Error(`Permission denied: ${permCheck.reason}`);
+        }
+
+        // Track analytics
+        const startTime = this.analytics.recordStart(toolName);
+
+        try {
+            const result = await tool.execute(params, agent);
+            this.analytics.recordSuccess(toolName, startTime);
+            return result;
+        } catch (error) {
+            this.analytics.recordFailure(toolName, startTime, error);
+            throw error;
+        }
+    }
+
+    /**
+     * Create a workflow
+     */
+    createWorkflow(name, steps) {
+        const workflow = new Workflow(name, steps);
+        this.workflows.set(name, workflow);
+
+        // Forward workflow events
+        workflow.on('workflow_started', (data) => this.emit('workflow_started', data));
+        workflow.on('step_completed', (data) => this.emit('step_completed', data));
+        workflow.on('workflow_completed', (data) => this.emit('workflow_completed', data));
+
+        return workflow;
+    }
+
+    /**
+     * Get a workflow by name
+     */
+    getWorkflow(name) {
+        return this.workflows.get(name);
+    }
+
+    /**
+     * Execute a workflow
+     */
+    async executeWorkflow(workflowName, initialParams, agent) {
+        const workflow = this.workflows.get(workflowName);
+        if (!workflow) {
+            throw new Error(`Workflow ${workflowName} not found`);
+        }
+
+        return await workflow.execute(initialParams, this, agent);
+    }
+
+    /**
+     * Get all workflows
+     */
+    getAllWorkflows() {
+        return Array.from(this.workflows.values());
+    }
+
+    /**
+     * Load plugin
+     */
+    async loadPlugin(source) {
+        return await this.pluginLoader.loadPlugin(source);
+    }
+
+    /**
+     * Unload plugin
+     */
+    async unloadPlugin(name) {
+        return await this.pluginLoader.unloadPlugin(name);
+    }
+
+    /**
+     * Get loaded plugins
+     */
+    getLoadedPlugins() {
+        return this.pluginLoader.getLoadedPlugins();
+    }
+
+    /**
+     * Get tool analytics
+     */
+    getToolAnalytics(toolName) {
+        return this.analytics.getToolAnalytics(toolName);
+    }
+
+    /**
+     * Get all analytics
+     */
+    getAllAnalytics() {
+        return this.analytics.getAllAnalytics();
+    }
+
+    /**
+     * Grant permission to agent
+     */
+    grantPermission(agentId, permissions) {
+        this.permissionManager.grantPermission(agentId, permissions);
+    }
+
+    /**
+     * Check if agent has permission
+     */
+    hasPermission(agentId, permission) {
+        return this.permissionManager.hasPermission(agentId, permission);
+    }
+
+    /**
+     * Mark tool as requiring approval
+     */
+    markToolRequiresApproval(toolName) {
+        this.permissionManager.markRequiresApproval(toolName);
+    }
+
+    /**
+     * Serialize registry for persistence
+     */
+    serialize() {
+        const tools = [];
+        for (const tool of this.tools.values()) {
+            // Only serialize dynamic tools (built-in tools will be re-registered)
+            if (tool.category === 'dynamic') {
+                tools.push({
+                    name: tool.name,
+                    description: tool.description,
+                    parameters: tool.parameters,
+                    implementation: tool.execute.toString(),
+                    category: tool.category,
+                    createdBy: tool.createdBy,
+                });
+            }
+        }
+        return tools;
+    }
+}
+
+// Singleton instance
+let instance = null;
+
+ToolRegistry.getInstance = function () {
+    if (!instance) {
+        instance = new ToolRegistry();
+    }
+    return instance;
+};
+
+export default ToolRegistry;

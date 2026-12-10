@@ -1,0 +1,28 @@
+# Trajectory Memory — `notes`
+
+> **Category**: `PERSONAL`
+> **Path**: `/Users/Shared/infra_agent/infra/landing-pages/personal/notes`
+> **Purpose**: Append-only long-term memory for agents working on this project.
+> **Rules**: Only append. Never edit or delete previous entries. Include timestamp + agent ID + summary.
+
+---
+
+## Entry Format
+
+```
+### [YYYY-MM-DD HH:MM:SS UTC] — <Agent ID/Name>
+**Task**: <brief task description>
+**Changes**: <files modified, features added, bugs fixed>
+**Decisions**: <architectural or design decisions made>
+**Issues**: <known issues, TODOs, or blockers>
+```
+
+---
+
+## History
+
+### [2026-07-29 20:01:33 UTC] — System
+**Task**: Initialize trajectory memory file
+**Changes**: Created `TRAJECTORY_MEMORY.md` alongside `CODEBASE_GUIDE.md` for agent context.
+**Decisions**: File is append-only. All agents must add entries here after completing work.
+**Issues**: None

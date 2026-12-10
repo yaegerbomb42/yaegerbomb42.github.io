@@ -1,0 +1,50 @@
+import { useEffect, useRef, useCallback } from 'react';
+import { getToken } from '../lib/api';
+
+const WS_BASE =
+  import.meta.env.VITE_WS_URL ||
+  `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.hostname}:4031/ws`;
+
+export function useWebSocket({ onMessage, enabled = true } = {}) {
+  const wsRef = useRef(null);
+  const onMessageRef = useRef(onMessage);
+  onMessageRef.current = onMessage;
+
+  const connect = useCallback(() => {
+    const token = getToken();
+    if (!enabled || !token) return;
+
+    const url = `${WS_BASE}?token=${encodeURIComponent(token)}`;
+    const ws = new WebSocket(url);
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: 'ping' }));
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        onMessageRef.current?.(msg);
+      } catch {
+        /* ignore */
+      }
+    };
+
+    ws.onclose = () => {
+      wsRef.current = null;
+      setTimeout(connect, 5000);
+    };
+  }, [enabled]);
+
+  useEffect(() => {
+    connect();
+    return () => {
+      wsRef.current?.close();
+    };
+  }, [connect]);
+
+  return wsRef;
+}
+
+export default useWebSocket;

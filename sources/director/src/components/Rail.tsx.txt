@@ -1,0 +1,104 @@
+import { NavLink } from 'react-router-dom';
+import { Icon, icons, type LucideIcon } from '@director/ui';
+import { useApp } from '../lib/store.js';
+import { useMediaQuery } from '../lib/useMediaQuery.js';
+
+interface NavItem {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  advanced?: boolean;
+}
+
+/**
+ * Primary nav (§19.3, Phase 11 §3.2): Lucide icons (1.5px stroke,
+ * 16/20px via the design-system Icon wrapper) — the emoji glyphs
+ * (⌂ ▦ 🤖 🔑 ⚙ ⇄ ☰) are gone; they rendered inconsistently across
+ * screen readers. Below the md breakpoint the rail becomes a fixed
+ * bottom tab bar with the five primary items; Router and Logs stay
+ * out of the tab bar and remain reachable from Settings → Advanced.
+ */
+const NAV: NavItem[] = [
+  { to: '/', label: 'Home', icon: icons.Home },
+  { to: '/projects', label: 'Projects', icon: icons.Folder },
+  { to: '/agents', label: 'Agents', icon: icons.Bot },
+  { to: '/keys', label: 'Keys', icon: icons.Key },
+  { to: '/settings', label: 'Settings', icon: icons.Settings },
+  { to: '/router', label: 'Router', icon: icons.ArrowLeftRight, advanced: true },
+  { to: '/logs', label: 'Logs', icon: icons.File, advanced: true },
+];
+
+export function Rail(): React.ReactNode {
+  const { advanced } = useApp();
+  const isMobile = useMediaQuery('(max-width: 767px)');
+  const items = NAV.filter((item) => !item.advanced || advanced);
+  const tabItems = items.filter((item) => !item.advanced);
+
+  if (isMobile) {
+    return (
+      <nav
+        aria-label="Primary"
+        className="fixed inset-x-0 bottom-0 z-40 flex h-16 border-t border-border bg-surface"
+      >
+        {tabItems.map((item) => (
+          <NavLink
+            key={item.to}
+            to={item.to}
+            end={item.to === '/'}
+            aria-label={item.label}
+            className={({ isActive }) =>
+              `flex min-h-11 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] leading-none transition-colors ${
+                isActive ? 'font-medium text-accent-text' : 'text-text-muted hover:text-text'
+              }`
+            }
+          >
+            <Icon icon={item.icon} size={20} />
+            {item.label}
+          </NavLink>
+        ))}
+      </nav>
+    );
+  }
+
+  return (
+    <nav
+      aria-label="Primary"
+      className="hidden w-56 shrink-0 flex-col gap-1 border-r border-border bg-surface p-4 md:flex"
+    >
+      <div className="mb-4 px-2">
+        <span className="text-lg font-semibold tracking-tight">Director</span>
+        <span className="ml-2 rounded-full bg-accent px-2 py-0.5 text-xs font-medium text-white">
+          24/7
+        </span>
+      </div>
+      {items.map((item) => (
+        <NavLink
+          key={item.to}
+          to={item.to}
+          end={item.to === '/'}
+          className={({ isActive }) =>
+            `flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors ${
+              isActive ? 'bg-accent/15 font-medium text-accent-text' : 'text-text-muted hover:bg-surface-raised hover:text-text'
+            }`
+          }
+        >
+          <Icon icon={item.icon} size={16} />
+          {item.label}
+        </NavLink>
+      ))}
+      <div className="mt-auto px-2 pt-4 text-xs text-text-muted">
+        {!advanced && (
+          <p>
+            Router and Logs are hidden. Enable <strong>Advanced mode</strong> in Settings to show
+            them.
+          </p>
+        )}
+        <p className="mt-2">
+          <NavLink to="/design" className="underline underline-offset-2">
+            Design tokens
+          </NavLink>
+        </p>
+      </div>
+    </nav>
+  );
+}

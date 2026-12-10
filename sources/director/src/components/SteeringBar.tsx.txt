@@ -1,0 +1,144 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
+import { getCurrentCycle, postSteering, type CycleDetail } from '../lib/api.js';
+import { QuickChips } from './QuickChips.js';
+
+/**
+ * Steering bar (§19.3, Phase 10 design §1.2/§2): one always-visible
+ * input at the bottom of every page, plus the five quick chips.
+ *
+ * The D-009 local queue is retired: every send POSTs to the server,
+ * which stores the note (with `cycle_id = NULL` when no cycle is live)
+ * and the next cycle's Plan consumes it. No message is ever stored
+ * only in the browser. The notice says plainly whether the note goes
+ * to the live cycle or waits for the next one. A failed send keeps
+ * the text in the input and offers a retry (§2.3) — it is never
+ * silently dropped.
+ */
+export function SteeringBar(): React.ReactNode {
+  const location = useLocation();
+  const [text, setText] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [noticeFailed, setNoticeFailed] = useState(false);
+  const [failedMessage, setFailedMessage] = useState<string | null>(null);
+  const [cycle, setCycle] = useState<CycleDetail | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const projectMatch = /^\/projects\/([^/]+)$/.exec(location.pathname);
+  const rawProjectId = projectMatch?.[1];
+  const projectId = rawProjectId !== undefined ? decodeURIComponent(rawProjectId) : null;
+
+  const refreshCycle = useCallback(async () => {
+    if (projectId === null) {
+      setCycle(null);
+      return;
+    }
+    try {
+      setCycle(await getCurrentCycle(projectId));
+    } catch {
+      setCycle(null);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    void refreshCycle();
+  }, [refreshCycle]);
+
+  function focusComposer(prefix: string): void {
+    setText(prefix);
+    inputRef.current?.focus();
+  }
+
+  async function send(message: string): Promise<void> {
+    if (projectId === null) return;
+    try {
+      await postSteering(projectId, message);
+      setText('');
+      setFailedMessage(null);
+      setNoticeFailed(false);
+      if (cycle === null) {
+        setNotice('Saved — Director will pick it up when the next cycle starts planning.');
+      } else if (cycle.cycle.status === 'paused') {
+        setNotice('Saved — Director will pick it up after the cycle resumes.');
+      } else {
+        setNotice('Sent — the next plan will read it.');
+      }
+      window.dispatchEvent(
+        new CustomEvent('director:steering-sent', { detail: { projectId } }),
+      );
+    } catch (err) {
+      // The text stays in the input; the notice names the failure and
+      // offers a retry instead of dropping the steer.
+      setFailedMessage(message);
+      setNoticeFailed(true);
+      setNotice(
+        `Could not send: ${err instanceof Error ? err.message : 'unknown error'} — try again, your message is kept above.`,
+      );
+    }
+  }
+
+  return (
+    <div className="shrink-0 border-t border-border bg-surface px-4 py-3">
+      <div className="mx-auto mb-2 max-w-3xl">
+        <QuickChips
+          projectId={projectId}
+          cycle={cycle}
+          focusComposer={focusComposer}
+          onCycleChange={() => void refreshCycle()}
+        />
+      </div>
+      <form
+        className="mx-auto flex max-w-3xl gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (text.trim().length === 0 || projectId === null) return;
+          const message = text.trim();
+          void send(message).then(() => {
+            window.setTimeout(() => setNotice(null), 5000);
+          });
+        }}
+      >
+        <label className="sr-only" htmlFor="steering-input">
+          Tell the Director
+        </label>
+        <input
+          ref={inputRef}
+          id="steering-input"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          placeholder={
+            projectId === null
+              ? 'Open a project to steer the Director…'
+              : 'Tell the Director…'
+          }
+          disabled={projectId === null}
+          aria-disabled={projectId === null}
+          className="flex-1 rounded-lg border border-border bg-surface-raised px-4 py-2.5 text-sm outline-none placeholder:text-text-muted focus:border-accent disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11"
+        />
+        <button
+          type="submit"
+          disabled={projectId === null || text.trim().length === 0}
+          className="rounded-lg bg-accent px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11"
+        >
+          Send
+        </button>
+      </form>
+      {notice !== null && (
+        <div className="mx-auto mt-2 flex max-w-3xl flex-wrap items-center justify-center gap-2">
+          <p role={noticeFailed ? 'alert' : 'status'} className={`text-center text-xs ${noticeFailed ? 'text-failed' : 'text-text-muted'}`}>
+            {notice}
+          </p>
+          {noticeFailed && failedMessage !== null && (
+            <button
+              type="button"
+              onClick={() => void send(failedMessage)}
+              className="rounded-lg border border-failed px-3 py-1.5 text-xs font-medium text-failed transition-colors hover:bg-failed/10 max-md:min-h-11"
+            >
+              Retry send
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

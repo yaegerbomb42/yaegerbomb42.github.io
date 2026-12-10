@@ -1,0 +1,33 @@
+import { NextRequest, NextResponse } from 'next/server';
+
+const ALLOWED_ORIGINS = new Set([
+  'https://aical.cloud',
+  'https://swarmconnect.site',
+  'https://www.swarmconnect.site',
+  'http://localhost:5173',
+  'http://localhost:3000',
+  'http://127.0.0.1:5173',
+  'http://127.0.0.1:3000',
+]);
+
+export const buildCorsHeaders = (origin: string | null) => {
+  return {
+    'Access-Control-Allow-Origin': origin || '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, api-key, X-Preference, X-App-Name, X-User-Id',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  };
+};
+
+export const handleApiCors = (request: NextRequest) => {
+  const headers = buildCorsHeaders(request.headers.get('origin'));
+
+  if (request.method === 'OPTIONS') {
+    return new NextResponse(null, { status: 204, headers });
+  }
+
+  const response = NextResponse.next();
+  Object.entries(headers).forEach(([key, value]) => response.headers.set(key, value));
+  return response;
+};

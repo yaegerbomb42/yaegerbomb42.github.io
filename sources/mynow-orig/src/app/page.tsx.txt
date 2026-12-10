@@ -1,0 +1,49 @@
+import MangoMark from "@/components/MangoMark";
+import TallyBoard from "@/components/TallyBoard";
+import { BUCKET_COUNT, BUCKET_MS, WINDOW_MS, type Stats } from "@/lib/tally-types";
+
+function makeInitialStats(): Stats {
+  const now = Date.now();
+  const windowStart = now - WINDOW_MS;
+  const buckets = Array.from({ length: BUCKET_COUNT }, (_, i) => ({
+    t: windowStart + i * BUCKET_MS,
+    yes: 14 + (i % 7),
+    no: 6 + (i % 5),
+    total: 20 + (i % 7) + (i % 5),
+    yesPct: Math.round(((14 + (i % 7)) / (20 + (i % 7) + (i % 5))) * 100),
+    carried: false,
+  }));
+  return {
+    generatedAt: now,
+    windowStart,
+    windowEnd: now,
+    buckets,
+    totals: { yes: 812, no: 348, total: 1160, yesPct: 70, noPct: 30 },
+    lastHour: { yes: 32, no: 12, total: 44, yesPct: 73 },
+    lastReportAt: now,
+    recent: [],
+  };
+}
+
+export default function Page() {
+  const stats = makeInitialStats();
+
+  return (
+    <main>
+      <div id="board">
+        <TallyBoard initial={stats} />
+      </div>
+      <footer className="border-t-2 border-ink/15">
+        <div className="mx-auto flex max-w-[1180px] flex-wrap items-center gap-x-8 gap-y-4 px-6 py-6">
+          <MangoMark className="h-8 w-8 text-ink" />
+          <p className="caps text-ink-soft">
+            Multimango — one question, answered continuously
+          </p>
+          <p className="caps ml-auto text-ink-soft">
+            Anonymous · Synced via Oracle VPS
+          </p>
+        </div>
+      </footer>
+    </main>
+  );
+}

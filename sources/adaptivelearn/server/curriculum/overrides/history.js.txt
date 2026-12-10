@@ -1,0 +1,473 @@
+/** Hand-crafted rich lesson overrides for flagship history modules. */
+
+function getHistoryOverrides() {
+  return {
+    'history-ancient': {
+      sections: [
+        {
+          id: 'hist-anc-1',
+          title: 'Mesopotamia & the Birth of Civilization',
+          order: 1,
+          duration: '20 min',
+          type: 'concept',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Between the Tigris and Euphrates rivers, humans first built cities, invented writing, and codified law — foundations that still shape governance today.',
+            mainContent: `**Geographic advantage:** The Fertile Crescent's river valleys enabled surplus agriculture, supporting specialized labor, trade, and urban centers. Sumer (c. 3500 BCE) produced the world's earliest known cities: Ur, Uruk, and Eridu.
+
+**Writing:** Cuneiform began as pictographs pressed into clay tablets for accounting. Over centuries it evolved into a wedge-shaped script recording literature (Epic of Gilgamesh), treaties, and royal decrees.
+
+**Governance:** City-states competed and allied. Later, empires like Akkad and Babylon unified the region. Hammurabi's Code (c. 1750 BCE) is among the earliest written legal systems — famous for "an eye for an eye," but actually graded punishments by social class.
+
+**Innovations:** Wheel, plow, bronze metallurgy, base-60 mathematics (still used in time and angles), and ziggurat temples linking religion to political authority.
+
+Mesopotamian civilization demonstrates how environment, technology, and institutions co-evolve.`,
+            keyTakeaways: [
+              'River valleys enabled agricultural surplus and urbanization',
+              'Writing emerged from economic and administrative needs',
+              'Law codes formalized social order and royal authority',
+              'Mesopotamia influenced later Mediterranean civilizations',
+            ],
+            practiceProblems: [
+              {
+                question: 'What writing system did ancient Sumerians develop?',
+                options: ['Hieroglyphics', 'Cuneiform', 'Alphabet', 'Oracle bone script'],
+                correct: 1,
+                explanation: 'Cuneiform ("wedge-shaped") was pressed into clay tablets in Mesopotamia.',
+              },
+              {
+                question: 'Hammurabi\'s Code is significant because it:',
+                options: [
+                  'Was the first democracy',
+                  'Established one of the earliest written legal systems',
+                  'Abolished slavery entirely',
+                  'Invented the printing press',
+                ],
+                correct: 1,
+                explanation: 'The code inscribed laws publicly, establishing precedent for written justice.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'hist-anc-2',
+          title: 'Ancient Egypt: Nile, Pharaohs & Eternity',
+          order: 2,
+          duration: '25 min',
+          type: 'concept',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Egyptian civilization endured for three millennia along the Nile — a case study in geographic determinism, divine kingship, and monumental architecture.',
+            mainContent: `**The Nile's gift:** Predictable annual flooding deposited fertile silt. A calendar based on the flood cycle, irrigation channels, and granary systems supported a stable population of millions.
+
+**Political structure:** The pharaoh was god-king, intermediary between gods and humans. Viziers administered bureaucracy; nomarchs governed provinces. Old Kingdom pyramid builders, Middle Kingdom reunification, New Kingdom imperial expansion (Thutmose III, Ramses II).
+
+**Religion and afterlife:** Polytheistic beliefs centered on ma'at (cosmic order). Elaborate burial practices — mummification, tomb goods, Book of the Dead — reflect conviction in an afterlife requiring preparation.
+
+**Achievements:** Hieroglyphic writing (and demotic/hieratic scripts), advanced medicine, geometry applied to land surveying after floods, temple complexes at Karnak and Luxor.
+
+**Decline factors:** Droughts, foreign invasions (Hyksos, Sea Peoples), internal fragmentation, and eventual conquest by Persians, then Alexander the Great.`,
+            keyTakeaways: [
+              'Geography shaped Egyptian stability and prosperity',
+              'Pharaohs combined political and religious authority',
+              'Monumental architecture expressed power and afterlife beliefs',
+              'Egypt influenced Greek and Roman conceptions of antiquity',
+            ],
+            practiceProblems: [
+              {
+                question: 'What geographic feature was most essential to ancient Egyptian agriculture?',
+                options: ['The Sahara Desert', 'The Nile River floods', 'The Red Sea', 'The Atlas Mountains'],
+                correct: 1,
+                explanation: 'Annual Nile flooding deposited fertile silt for crops.',
+              },
+              {
+                question: 'The Egyptian concept of ma\'at referred to:',
+                options: ['Military conquest', 'Cosmic order and justice', 'Trade with Mesopotamia', 'Democratic voting'],
+                correct: 1,
+                explanation: 'Ma\'at was the principle of truth, balance, and order the pharaoh upheld.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'hist-anc-3',
+          title: 'Classical Greece: Democracy, Philosophy & Empire',
+          order: 3,
+          duration: '30 min',
+          type: 'walkthrough',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Greek city-states experimented with citizenship, reason, and art at a scale that defined Western intellectual traditions for millennia.',
+            mainContent: `**Polis culture:** Independent city-states (Athens, Sparta, Corinth) shared language and religion but differed politically. Athens developed **direct democracy** for male citizens (excluding women, slaves, metics). Sparta prioritized military discipline and oligarchy.
+
+**Persian Wars (490–479 BCE):** Greek unity against Persian invasion — Marathon, Thermopylae, Salamis — forged Panhellenic identity. Athens led the Delian League, which evolved into an Athenian empire.
+
+**Golden Age of Athens:** Pericles expanded democracy and patronized arts. Parthenon symbolized civic pride. Tragedy (Sophocles, Euripides), comedy (Aristophanes), and history (Herodotus, Thucydides) flourished.
+
+**Philosophy:** Socrates' questioning method; Plato's Republic and Academy; Aristotle's logic, ethics, and empirical biology. Greek philosophy sought universal truths through reason.
+
+**Hellenistic era:** Alexander the Great's conquests (334–323 BCE) spread Greek culture from Egypt to India. Alexandria became a center of learning (Library, Euclid, Archimedes).`,
+            keyTakeaways: [
+              'Athenian democracy was direct but limited in citizenship',
+              'Persian Wars catalyzed Greek cultural confidence',
+              'Greek philosophy emphasized reason and inquiry',
+              'Hellenistic culture blended Greek and Eastern traditions',
+            ],
+            practiceProblems: [
+              {
+                question: 'Athenian democracy in the 5th century BCE included:',
+                options: [
+                  'All residents of Athens',
+                  'Male citizens only',
+                  'Only military leaders',
+                  'Women and foreigners equally',
+                ],
+                correct: 1,
+                explanation: 'Citizenship was restricted; women, slaves, and metics could not vote.',
+              },
+              {
+                question: 'The Battle of Salamis (480 BCE) was significant because:',
+                options: [
+                  'It ended the Roman Republic',
+                  'Greek naval forces defeated the Persian fleet',
+                  'Sparta adopted democracy',
+                  'Alexander conquered Persia',
+                ],
+                correct: 1,
+                explanation: 'The Athenian-led navy destroyed Persian ships, turning the war\'s tide.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'hist-anc-4',
+          title: 'The Roman Republic & Empire',
+          order: 4,
+          duration: '30 min',
+          type: 'exercise',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Rome grew from a Latin village to a Mediterranean superpower — adapting Greek culture while developing law, engineering, and governance at unprecedented scale.',
+            mainContent: `**Republic (509–27 BCE):** Shared power among Senate, consuls, and assemblies. The Twelve Tables codified law. Expansion through Punic Wars (vs. Carthage) and conquest of Greece, Gaul, and Anatolia created an empire governed by provincial administration.
+
+**Social tensions:** Patricians vs. plebeians; land concentration; slave revolts (Spartacus). Gracchi reforms, Marius's army reforms, and civil wars (Marius vs. Sulla; Caesar vs. Pompey) strained republican institutions.
+
+**Transition to empire:** Julius Caesar's dictatorship and assassination (44 BCE) led to Octavian (Augustus) defeating rivals. Principate maintained republican forms while concentrating power — Pax Romana brought two centuries of relative stability.
+
+**Roman contributions:** Latin language and law (basis for civil law systems), roads and aqueducts, concrete architecture (Pantheon, Colosseum), citizenship and assimilation policies, Christianity's rise and eventual adoption under Constantine.
+
+**Fall of Western Rome (476 CE):** Internal corruption, economic inflation, military overextension, barbarian migrations, and division into Eastern (Byzantine) and Western empires.`,
+            keyTakeaways: [
+              'Roman law and governance influenced modern legal systems',
+              'Republican institutions eroded through expansion and civil war',
+              'Engineering and infrastructure sustained imperial unity',
+              'Western fall was gradual, not a single event',
+            ],
+            practiceProblems: [
+              {
+                question: 'Who is considered the first Roman emperor?',
+                options: ['Julius Caesar', 'Augustus (Octavian)', 'Nero', 'Constantine'],
+                correct: 1,
+                explanation: 'Augustus established the Principate after defeating Mark Antony in 31 BCE.',
+              },
+              {
+                question: 'The Punic Wars were fought between Rome and:',
+                options: ['Greece', 'Persia', 'Carthage', 'Egypt'],
+                correct: 2,
+                explanation: 'Three wars (264–146 BCE) ended with Rome destroying Carthage.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'hist-anc-5',
+          title: 'Ancient Civilizations Assessment',
+          order: 5,
+          duration: '20 min',
+          type: 'quiz',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Compare governance, culture, and legacy across Mesopotamia, Egypt, Greece, and Rome — the civilizations that shaped Western and Mediterranean history.',
+            mainContent: `Synthesis questions ask you to compare:
+- How geography shaped each civilization
+- Forms of government and citizenship
+- Contributions to law, writing, and philosophy
+- Reasons for rise, persistence, and decline
+
+Consider continuity: Roman law → medieval Europe; Greek philosophy → Islamic Golden Age → Renaissance; Egyptian and Mesopotamian religious ideas → Abrahamic traditions.`,
+            keyTakeaways: [
+              'Compare rather than memorize in isolation',
+              'Geography and technology interact with institutions',
+              'Ancient legacies persist in modern language, law, and thought',
+            ],
+            practiceProblems: [
+              {
+                question: 'Which civilization is credited with the earliest known codified law displayed publicly?',
+                options: ['Athens', 'Babylon (Hammurabi)', 'Rome', 'Sparta'],
+                correct: 1,
+                explanation: 'Hammurabi\'s stele displayed laws for subjects to see, c. 1750 BCE.',
+              },
+              {
+                question: 'A major difference between Athens and Sparta was:',
+                options: [
+                  'Athens emphasized military oligarchy; Sparta emphasized democracy',
+                  'Athens emphasized democracy and culture; Sparta emphasized military discipline',
+                  'Both were identical in governance',
+                  'Sparta invented the alphabet',
+                ],
+                correct: 1,
+                explanation: 'Athens developed democratic institutions; Sparta maintained a militarized oligarchy.',
+              },
+            ],
+          },
+        },
+      ],
+    },
+    'history-world-wars': {
+      sections: [
+        {
+          id: 'hist-ww-1',
+          title: 'Origins of World War I',
+          order: 1,
+          duration: '25 min',
+          type: 'concept',
+          status: 'not-started',
+          content: {
+            introduction:
+              'World War I (1914–1918) erupted from a tangle of alliances, imperial rivalries, and nationalism — transforming warfare and the global order.',
+            mainContent: `**Long-term causes (MAIN):**
+- **Militarism** — arms races, glorification of military power
+- **Alliances** — Triple Entente (France, Russia, Britain) vs. Triple Alliance (Germany, Austria-Hungary, Italy)
+- **Imperialism** — competition for colonies and resources
+- **Nationalism** — ethnic aspirations in Balkans; Serbian nationalism vs. Austro-Hungarian rule
+
+**Spark:** Assassination of Archduke Franz Ferdinand in Sarajevo (June 28, 1914). Austria-Hungary issued ultimatum to Serbia; alliance system activated chain reaction. By August, Europe was at war.
+
+**Stalemate:** Schlieffen Plan failed; Western Front trench warfare from 1914–1918. New weapons — machine guns, poison gas, tanks, aircraft — caused unprecedented casualties for minimal territorial gain.
+
+**Total war:** Economies mobilized fully; propaganda; rationing; women entered industrial workforce; home fronts became targets.`,
+            keyTakeaways: [
+              'Alliances turned a regional crisis into a world war',
+              'Trench warfare defined the Western Front',
+              'WWI was the first industrial, total war',
+              'Nationalism in the Balkans was an immediate trigger zone',
+            ],
+            practiceProblems: [
+              {
+                question: 'Which event directly triggered the outbreak of World War I?',
+                options: [
+                  'Sinking of the Lusitania',
+                  'Assassination of Archduke Franz Ferdinand',
+                  'Russian Revolution',
+                  'Treaty of Versailles',
+                ],
+                correct: 1,
+                explanation: 'The June 1914 assassination in Sarajevo set off the July Crisis.',
+              },
+              {
+                question: 'Which was NOT one of the MAIN long-term causes of WWI?',
+                options: ['Militarism', 'Alliances', 'Industrialism (as MAIN acronym)', 'Nationalism'],
+                correct: 2,
+                explanation: 'MAIN stands for Militarism, Alliances, Imperialism, Nationalism.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'hist-ww-2',
+          title: 'WWI Outcomes & the Interwar Period',
+          order: 2,
+          duration: '25 min',
+          type: 'concept',
+          status: 'not-started',
+          content: {
+            introduction:
+              'The Treaty of Versailles and economic turmoil of the 1920s–30s reshaped borders and planted seeds for an even more devastating conflict.',
+            mainContent: `**Armistice and Treaty of Versailles (1919):** Germany accepted "war guilt" (Article 231), paid reparations, lost territory (Alsace-Lorraine, Polish Corridor), and faced military limits. Ottoman and Austro-Hungarian empires dissolved into new nation-states.
+
+**League of Nations:** First international peace organization, but U.S. never joined; lacked enforcement power.
+
+**Russian Revolution (1917):** Bolsheviks under Lenin exited the war (Treaty of Brest-Litovsk), then civil war established the Soviet Union — introducing communist ideology as a global force.
+
+**Interwar instability:** Hyperinflation in Weimar Germany (1923), Great Depression (1929), rise of fascism in Italy (Mussolini, 1922) and Nazism in Germany (Hitler, 1933). Appeasement at Munich (1938) failed to prevent aggression.
+
+**Cultural impact:** Lost generation, modernist art and literature, women's suffrage advances in several countries, redrawing of Middle East borders (Sykes-Picot).`,
+            keyTakeaways: [
+              'Versailles punished Germany and redrew Europe',
+              'Economic depression fueled extremist politics',
+              'League of Nations proved ineffective without U.S. support',
+              'Interwar choices shaped WWII\'s outbreak',
+            ],
+            practiceProblems: [
+              {
+                question: 'The Treaty of Versailles primarily blamed which country for World War I?',
+                options: ['France', 'Russia', 'Germany', 'Austria-Hungary alone'],
+                correct: 2,
+                explanation: 'Article 231, the "war guilt clause," assigned responsibility to Germany.',
+              },
+              {
+                question: 'Hitler became Chancellor of Germany in:',
+                options: ['1919', '1923', '1933', '1939'],
+                correct: 2,
+                explanation: 'Hitler was appointed Chancellor in January 1933, consolidating power thereafter.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'hist-ww-3',
+          title: 'World War II: Global Conflict',
+          order: 3,
+          duration: '30 min',
+          type: 'walkthrough',
+          status: 'not-started',
+          content: {
+            introduction:
+              'World War II (1939–1945) was the deadliest conflict in human history — fought across Europe, Africa, Asia, and the Pacific with ideological stakes as high as territorial ones.',
+            mainContent: `**European theater:** Germany's blitzkrieg conquered Poland (1939), then France (1940). Britain resisted (Battle of Britain). Operation Barbarossa (1941) invaded USSR. Stalingrad (1942–43) turned the tide. D-Day (June 6, 1944) opened Western front. V-E Day May 8, 1945.
+
+**Pacific theater:** Japan expanded in Asia after 1931 (Manchuria) and 1937 (full-scale China war). Pearl Harbor (Dec 7, 1941) brought U.S. into war. Island-hopping campaign; atomic bombs on Hiroshima and Nagasaki (August 1945); V-J Day.
+
+**Holocaust:** Nazi systematic genocide murdered six million Jews and millions of others (Roma, disabled, political prisoners, Slavs). Concentration and extermination camps — Auschwitz, Treblinka — represent industrialized mass murder.
+
+**Home fronts:** Rationing, Rosie the Riveter, code-breaking (Enigma), Manhattan Project, wartime propaganda, internment of Japanese Americans (U.S.).`,
+            keyTakeaways: [
+              'WWII was truly global with multiple simultaneous fronts',
+              'Stalingrad and D-Day were turning points in Europe',
+              'Pacific war ended with atomic warfare and Japanese surrender',
+              'Holocaust represents unprecedented state-organized genocide',
+            ],
+            practiceProblems: [
+              {
+                question: 'What event caused the United States to enter World War II?',
+                options: [
+                  'Invasion of Poland',
+                  'Attack on Pearl Harbor',
+                  'Battle of Stalingrad',
+                  'D-Day landings',
+                ],
+                correct: 1,
+                explanation: 'Japan\'s December 7, 1941 attack on Pearl Harbor led to a U.S. declaration of war.',
+              },
+              {
+                question: 'D-Day (June 6, 1944) refers to:',
+                options: [
+                  'German surrender in Berlin',
+                  'Allied amphibious invasion of Normandy, France',
+                  'Atomic bombing of Hiroshima',
+                  'Japanese attack on Pearl Harbor',
+                ],
+                correct: 1,
+                explanation: 'Allied forces landed in Normandy to open the Western Front against Germany.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'hist-ww-4',
+          title: 'Cold War & Decolonization',
+          order: 4,
+          duration: '30 min',
+          type: 'exercise',
+          status: 'not-started',
+          content: {
+            introduction:
+              'After 1945, the world split into U.S.- and Soviet-led blocs while colonized peoples across Africa and Asia won independence — reshaping global politics.',
+            mainContent: `**Cold War origins:** Ideological conflict — capitalism/liberal democracy vs. communism. Iron Curtain (Churchill, 1946). Containment policy (Truman Doctrine, Marshall Plan). NATO (1949) vs. Warsaw Pact (1955).
+
+**Crises and proxy wars:** Berlin Blockade/Airlift, Korean War (1950–53), Cuban Missile Crisis (1962), Vietnam War, Soviet-Afghan War. Nuclear deterrence (MAD) prevented direct superpower war.
+
+**Decolonization:** India (1947), Ghana (1957), Algeria (1962), dozens of African nations in 1960s. Anti-colonial leaders: Gandhi, Nkrumah, Ho Chi Minh. Cold War rivalry often influenced post-colonial alignments (Non-Aligned Movement).
+
+**End of Cold War:** Gorbachev's reforms (glasnost, perestroika), fall of Berlin Wall (1989), Soviet dissolution (1991). U.S. emerged as sole superpower, but new challenges — globalization, terrorism, climate change — replaced bipolar framework.`,
+            keyTakeaways: [
+              'Cold War was ideological, not always military direct conflict',
+              'Decolonization transformed Africa and Asia in decades',
+              'Nuclear weapons shaped strategy and diplomacy',
+              '1991 marked end of Soviet bloc but not all global tensions',
+            ],
+            practiceProblems: [
+              {
+                question: 'The policy of "containment" aimed to:',
+                options: [
+                  'Expand Soviet influence globally',
+                  'Prevent the spread of communism beyond its existing borders',
+                  'Colonize Africa',
+                  'Dissolve the United Nations',
+                ],
+                correct: 1,
+                explanation: 'U.S. containment sought to limit Soviet/communist expansion after WWII.',
+              },
+              {
+                question: 'The Non-Aligned Movement during the Cold War consisted of nations that:',
+                options: [
+                  'Supported the Soviet Union exclusively',
+                  'Sought independence from both U.S. and Soviet blocs',
+                  'Were all European colonies',
+                  'Rejected all forms of government',
+                ],
+                correct: 1,
+                explanation: 'Leaders like Nehru and Nasser advocated neutrality between superpowers.',
+              },
+            ],
+          },
+        },
+        {
+          id: 'hist-ww-5',
+          title: '20th Century Module Assessment',
+          order: 5,
+          duration: '20 min',
+          type: 'quiz',
+          status: 'not-started',
+          content: {
+            introduction:
+              'Analyze causes, turning points, and consequences of the world wars and their aftermath — the century that defined modern geopolitics.',
+            mainContent: `Integration themes:
+- How WWI peace sowed WWII seeds
+- Total war and its impact on civilians
+- Ideological conflict replacing imperial rivalry
+- Decolonization as continuation of self-determination struggles
+
+Historians debate: Was WWII inevitable after Versailles? Could Cold War have been avoided? How do we remember the Holocaust responsibly?`,
+            keyTakeaways: [
+              'WWI and WWII are connected causally',
+              '20th century saw shift from empires to nation-states and superpowers',
+              'Primary sources and multiple perspectives are essential',
+            ],
+            practiceProblems: [
+              {
+                question: 'Which best explains why the League of Nations failed to prevent WWII?',
+                options: [
+                  'It had too much military power',
+                  'Key powers lacked commitment and enforcement mechanisms',
+                  'It was dominated by Germany',
+                  'It started World War I',
+                ],
+                correct: 1,
+                explanation: 'Without U.S. membership and real enforcement, aggression went unchecked.',
+              },
+              {
+                question: 'Decolonization in the mid-20th century was driven primarily by:',
+                options: [
+                  'Renewed European imperial enthusiasm',
+                  'Anti-colonial nationalism and weakened European powers after WWII',
+                  'The invention of television',
+                  'Cold War demand for new colonies',
+                ],
+                correct: 1,
+                explanation: 'Nationalist movements and war-weakened empires accelerated independence.',
+              },
+            ],
+          },
+        },
+      ],
+    },
+  };
+}
+
+module.exports = { getHistoryOverrides };

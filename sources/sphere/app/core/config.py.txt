@@ -1,0 +1,50 @@
+from typing import List, Optional, Union
+import os
+from pydantic import AnyHttpUrl, EmailStr, validator
+from pydantic_settings import BaseSettings
+
+
+class Settings(BaseSettings):
+    PROJECT_NAME: str = "3D Personal Webpage"
+    API_V1_STR: str = "/api/v1"
+    
+    # SECURITY
+    SECRET_KEY: str = os.getenv("SECRET_KEY", "supersecretkey-changethisinproduction!")
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
+    ALGORITHM: str = os.getenv("ALGORITHM", "HS256")
+    
+    # CORS
+    BACKEND_CORS_ORIGINS: List[Union[str, AnyHttpUrl]] = []
+
+    @validator("BACKEND_CORS_ORIGINS", pre=True)
+    def assemble_cors_origins(cls, v: Union[str, List[str]]) -> Union[List[str], str]:
+        if isinstance(v, str) and not v.startswith("["):
+            return [i.strip() for i in v.split(",")]
+        elif isinstance(v, (list, str)):
+            return v
+        raise ValueError(v)
+
+    # DATABASE
+    SQLALCHEMY_DATABASE_URI: str = os.getenv(
+        "DATABASE_URL", "sqlite:///./app.db"
+    )
+    FIRST_SUPERUSER: EmailStr = os.getenv("FIRST_SUPERUSER", "admin@example.com")
+    FIRST_SUPERUSER_PASSWORD: str = os.getenv("FIRST_SUPERUSER_PASSWORD", "admin")
+    
+    # Initial Admin User
+    FIRST_ADMIN_EMAIL: EmailStr = os.getenv("FIRST_ADMIN_EMAIL", "admin@example.com")
+    FIRST_ADMIN_PASSWORD: str = os.getenv("FIRST_ADMIN_PASSWORD", "admin")
+    FIRST_ADMIN_NAME: str = os.getenv("FIRST_ADMIN_NAME", "Administrator")
+    
+    # MEDIA
+    MEDIA_ROOT: str = os.getenv("MEDIA_ROOT", "media")
+    UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", "uploads")
+    MAX_UPLOAD_SIZE: int = int(os.getenv("MAX_UPLOAD_SIZE", "5242880"))  # 5MB default
+
+    class Config:
+        case_sensitive = True
+        env_file = ".env"
+
+
+settings = Settings()
+
