@@ -1,9 +1,0 @@
-/**
- * QA Module Barrel — STRIKE LORDS: FACTION WARS (QA-001…QA-010)
- * Browser-safe exports only; Node-only modules guard their imports at call time.
- */
-export { MapJSONValidator } from './MapJSONValidator.js';
-export { PerformanceBenchmark, FPS_TARGET, FRAME_BUDGET_MS } from './PerformanceBenchmark.js';
-export { WebGLCompatibility, detectCapabilities } from './WebGLCompatibility.js';
-export { PromiseHygiene, installPromiseHygiene, getHygieneReport, resetHygieneReport } from './PromiseHygiene.js';
-export { E2ERaidSimulation } from './E2ERaidSimulation.js';

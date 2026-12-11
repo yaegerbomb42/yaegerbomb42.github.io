@@ -1,5 +1,0 @@
-import WorldEditor from '@/components/world-editor';
-
-export default function HomePage() {
-  return <WorldEditor />;
-}
