@@ -161,7 +161,7 @@ label.consent{padding:10px 0}
 <div id="contexts" aria-label="contexts">
 <span>contexts: main</span><span class="muted">slim · meters on demand</span>
 <button id="contextsBtn" type="button">contexts</button><button id="vmBtn" type="button">VM</button><button id="browseBtn" type="button">browse</button>
-<button id="computerBtn" type="button">computer</button><button id="longBtn" type="button">long trajectory</button><button id="runsBtn" type="button">runs</button><button id="checkpointBtn" type="button" title="save a shadow checkpoint of your workspace now — daemon names the short sha; restore happens in the workspace, not here">checkpoint</button><button id="copyBtn" type="button" title="copy transcript — every visible stream line verbatim, grouped by verb">copy transcript</button><button id="downloadBtn" type="button" disabled title="nothing to download yet \u2014 stream lines appear here first">download transcript</button><button id="findBtn" type="button" title="find in stream — searches verb + full line text (Ctrl/Cmd+F)">find</button><button id="errorsBtn" type="button" disabled title="no errors in stream yet \u2014 error lines will be counted here">errors 0</button><button id="keysBtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="keysPanel" title="keyboard shortcuts — only the keys this page really handles (?)">keys ?</button>
+<button id="computerBtn" type="button">computer</button><button id="cuaBtn" type="button" title="computer-use driver toggles — honest ready / needs install / needs key / platform-only per option">computer use</button><button id="longBtn" type="button">long trajectory</button><button id="runsBtn" type="button">runs</button><button id="checkpointBtn" type="button" title="save a shadow checkpoint of your workspace now — daemon names the short sha; restore happens in the workspace, not here">checkpoint</button><button id="copyBtn" type="button" title="copy transcript — every visible stream line verbatim, grouped by verb">copy transcript</button><button id="downloadBtn" type="button" disabled title="nothing to download yet \u2014 stream lines appear here first">download transcript</button><button id="findBtn" type="button" title="find in stream — searches verb + full line text (Ctrl/Cmd+F)">find</button><button id="errorsBtn" type="button" disabled title="no errors in stream yet \u2014 error lines will be counted here">errors 0</button><button id="keysBtn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="keysPanel" title="keyboard shortcuts — only the keys this page really handles (?)">keys ?</button>
 <span id="panel" class="muted"></span></div>
 <nav id="verbFilter" aria-label="filter stream by verb — display only, copy and find keep every line" hidden><span class="fhead">show</span><span id="verbFilterChips"></span><span id="verbFilterStatus" role="status"></span><button id="collapseAll" type="button" title="collapse every verb block — display only, copy transcript and find keep every line">collapse all</button><button id="expandAll" type="button" title="expand every verb block">expand all</button></nav>
 <div id="stage"><nav id="rail" aria-label="stream index — scrub to a verb block, loopback to start"><span class="railhead">stream index</span><button id="railStart" type="button" title="loopback — back to start of stream">&uarr; start</button><span id="railItems"></span><button id="railLatest" type="button" title="jump to latest stream lines">&darr; latest</button></nav><main id="stream" aria-live="polite">
@@ -508,7 +508,7 @@ async function trialStatus(){
  $("trialCount").textContent="Trial: first 10 on us then your keys/compute · count unknown — sign in for the server counter."}
 trialStatus();
 const lensBusy=new Set();
-const LENS_BTNS={contexts:"contextsBtn",VM:"vmBtn",browse:"browseBtn",computer:"computerBtn","long trajectory":"longBtn",runs:"runsBtn",checkpoint:"checkpointBtn"};
+const LENS_BTNS={contexts:"contextsBtn",VM:"vmBtn",browse:"browseBtn",computer:"computerBtn","computer use":"cuaBtn","long trajectory":"longBtn",runs:"runsBtn",checkpoint:"checkpointBtn"};
 function setLensBusy(name,busy){const b=$(LENS_BTNS[name]);if(!b)return;
  if(busy){b.dataset.label=b.textContent;if(b.title&&!b.dataset.title)b.dataset.title=b.title;b.disabled=true;b.textContent=b.dataset.label+" \u2026";
   b.title="asking daemon \u2014 wait for the reply, a second click sends nothing again"}
@@ -661,6 +661,28 @@ async function computerLens(){return guardedLens("computer",async()=>{jumpLatest
  }catch(e){const label="computer: status unknown \u2014 daemon did not answer; next: sign in at workspace, then Retry";
   $("panel").textContent=label;add("error",label,String(e&&e.name||e),true,()=>computerLens())}})}
 $("computerBtn").onclick=()=>computerLens();
+async function cuaLens(){return guardedLens("computer use",async()=>{jumpLatest();
+ $("panel").textContent="computer use: asking daemon\u2026";
+ try{const r=await fetch("/winkit/stream/cua");const j=await r.json().catch(()=>({}));
+  if(!r.ok||!j.drivers)throw new Error("cua "+r.status);
+  const box=document.createElement("section");box.className="cuaBox";
+  box.innerHTML="<style>.cuaBox{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin:12px 0}.cuaBox p{grid-column:1/-1;margin:0}.cuaBox button{background:rgba(255,255,255,.05);backdrop-filter:blur(16px) saturate(1.4);border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:14px;color:#f5f1e8;text-align:left;cursor:pointer}.cuaBox button[aria-pressed=true]{border-color:#ffc43d}.cuaBox button:disabled{opacity:.45;cursor:not-allowed}</style>";
+  const head=document.createElement("p");head.textContent="computer use \u00b7 active: "+j.selected+" \u00b7 one driver at a time; disabled = not runnable here, reason on the card";box.append(head);
+  for(const d of j.drivers){const b=document.createElement("button");b.type="button";
+   b.setAttribute("aria-pressed",String(d.id===j.selected));b.disabled=!d.selectable;
+   b.title=d.note;b.innerText=[(d.id===j.selected?"\u25cf ":"\u25cb ")+d.name,d.license+" \u00b7 "+d.os.join("/"),d.state+" \u2014 "+d.reason].join("\n");
+   b.onclick=async()=>{b.disabled=true;try{const rr=await fetch("/winkit/stream/cua",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({id:d.id})});const jj=await rr.json().catch(()=>({}));
+    if(!rr.ok||!jj.ok)throw new Error(jj.error||("cua "+rr.status));
+    add("note","computer use: active driver "+jj.selected);box.remove();cuaLens()}
+    catch(e){add("error","computer use: toggle refused \u2014 "+String(e&&e.message||e));b.disabled=false}};
+   box.append(b)}
+  $("lines").append(box);box.scrollIntoView({block:"nearest"});
+  const label="computer use: "+j.drivers.filter(d=>d.selectable).length+" of "+j.drivers.length+" drivers ready here \u00b7 active "+j.selected;
+  $("panel").textContent=label;add("note",label);
+ }catch(e){const label="computer use: unknown \u2014 daemon did not answer; sign in, then Retry";
+  $("panel").textContent=label;add("error",label,String(e&&e.name||e),true,()=>cuaLens())}})}
+$("cuaBtn").onclick=()=>cuaLens();
+
 async function longLens(){return guardedLens("long trajectory",async()=>{jumpLatest();
  $("panel").textContent="long trajectory: asking daemon…";
  try{const r=await fetch("/winkit/dashboard/state"+(activeRunId?"?runId="+encodeURIComponent(activeRunId):""));

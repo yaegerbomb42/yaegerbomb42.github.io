@@ -54,6 +54,7 @@ import { telemetryLine, sseFrame, executeSlash, validateGroqKey, createTrialLedg
 import { buildPaths, customizePath, buildReceipt } from "../daemon/core/preflight.mjs";
 export { buildDashboardState };
 import { DesktopBroker } from "../daemon/computer/broker.mjs";
+import { cuaAvailability, selectCua, createCuaStore } from "../daemon/computer/cua-registry.mjs";
 import { createOpsRoutes } from "../daemon/ops/routes.mjs";
 import { createFileWaitlist } from "../daemon/ops/waitlist.mjs";
 const opsRoute = createOpsRoutes({ waitlist: createFileWaitlist(
@@ -22204,6 +22205,17 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/stream/receipt" && req.method === "POST") {
       const body = await bodyFor().catch(() => ({}));
       return json(res, 200, buildReceipt(body || {}), { "cache-control": "no-store" });
+    }
+    if (sub === "/stream/cua" && (req.method === "GET" || req.method === "POST")) {
+      const body = req.method === "POST" ? await bodyFor().catch(() => ({})) : {};
+      const target = w || workspaceFrom(req, url, body, auth);
+      globalThis.__winkitCuaStore ||= createCuaStore();
+      const env = { hasAnthropicKey: Boolean(process.env.ANTHROPIC_API_KEY) };
+      if (req.method === "GET") return json(res, 200, { ok: true, selected: globalThis.__winkitCuaStore.get(target.id), drivers: cuaAvailability(env) }, { "cache-control": "no-store" });
+      const result = selectCua(String(body && body.id || ""), env);
+      if (!result.ok) return json(res, 400, { ok: false, error: result.error, selected: globalThis.__winkitCuaStore.get(target.id), drivers: result.drivers }, { "cache-control": "no-store" });
+      globalThis.__winkitCuaStore.set(target.id, result.selected);
+      return json(res, 200, { ok: true, selected: result.selected, drivers: result.drivers }, { "cache-control": "no-store" });
     }
     if (sub === "/stream/groq-validate" && req.method === "POST") {
       const body = await bodyFor().catch(() => ({}));
