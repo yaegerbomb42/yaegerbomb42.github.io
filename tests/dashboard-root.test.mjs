@@ -99,3 +99,17 @@ test("hosted API routing shim: /api and loopback daemon rewrite to /winkit", () 
   assert.match(read("apps/winkit/src/lib/apiBase.ts"), /\/winkit/);
   assert.match(read("apps/winkit/src/lib/authClient.ts"), /apiPath\("\/api\/auth\/me"\)/);
 });
+
+test("SEO root bundle: disambiguating title/desc, schema, static nav links", () => {
+  const root = rootDashboardHtml(dash);
+  assert.ok(root.includes("<title>Winkit — agents with their own computer</title>"));
+  assert.ok(root.includes('name="description" content="Give your agent a task, not a chat window.'));
+  assert.ok(root.includes('"@type":"WebSite"') && root.includes('"@type":"SoftwareApplication"'));
+  assert.ok(root.includes('"sameAs":["https://github.com/yaegerbomb42/winkit"]'));
+  assert.ok(root.includes("James Yaeger"));
+  for (const href of ["/start/","/stream/","/about/","/pricing/","/faq/","/byok/","/local-agent/","/contact/","/security/","https://github.com/yaegerbomb42/winkit"])
+    assert.ok(root.includes(`<a href="${href}"`), href);
+  const again = rootDashboardHtml(root);
+  assert.equal(again.match(/data-winkit-root-nav/g).length, 1, "nav idempotent");
+  assert.equal(again.match(/rel="canonical"/g).length, 1);
+});

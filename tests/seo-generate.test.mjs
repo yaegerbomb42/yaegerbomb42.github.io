@@ -118,7 +118,9 @@ test("audit 0915: stale sitemap chunks pruned, invalid lastmod omitted", () => {
   generate(bad, out);
   assert.equal(existsSync(join(out, "sitemaps/sitemap-9.xml")), false);
   const chunk = readFileSync(join(out, "sitemaps/sitemap-0.xml"), "utf8");
-  assert.ok(!chunk.includes("<lastmod>"), chunk.slice(0, 300));
+  assert.ok(!chunk.includes("<lastmod>2026-99-99</lastmod>"), "invalid catalog lastmod omitted");
+  assert.ok(chunk.includes("<loc>https://winkit.live/seo/providers/acme/</loc><changefreq>"), "catalog url has no lastmod");
+  assert.ok(chunk.includes("<lastmod>2026-12-26</lastmod>"), "core lastmod independent of catalog");
 });
 
 test("audit 0915: protocol-relative links are external, broken deduped", () => {
@@ -126,4 +128,14 @@ test("audit 0915: protocol-relative links are external, broken deduped", () => {
     { "/a/": ["//evil.example/x", "/missing/", "/missing/"] }, ["/a/", "/"]);
   assert.deepEqual(g.broken, [{ from: "/a/", to: "/missing/" }]);
   assert.equal(g.checked, 1);
+});
+
+test("sitemap core-first: core priority 0.9 + fresh core lastmod, catalog keeps fetch date", () => {
+  const out = mkdtempSync(join(tmpdir(), "winkit-seo-core-"));
+  generate(catalog, out);
+  const chunk = readFileSync(join(out, "sitemaps/sitemap-0.xml"), "utf8");
+  const lines = chunk.trim().split("\n");
+  assert.ok(lines[2].includes("<loc>https://winkit.live/</loc>"), "root first");
+  assert.ok(chunk.includes("<loc>https://winkit.live/start/</loc><lastmod>2026-12-26</lastmod><changefreq>weekly</changefreq><priority>0.9</priority>"));
+  assert.ok(chunk.includes("<loc>https://winkit.live/seo/providers/acme/</loc><lastmod>2026-12-21</lastmod>"), "catalog date honest");
 });

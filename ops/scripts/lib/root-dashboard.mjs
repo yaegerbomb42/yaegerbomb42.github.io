@@ -54,17 +54,53 @@ export function dashboardHtml(dashboardExportHtml) {
   return html;
 }
 
-/** Dashboard export -> root document (canonical/OG for / only). */
+export const ROOT_TITLE = "Winkit — agents with their own computer";
+export const ROOT_DESCRIPTION = "Give your agent a task, not a chat window. Winkit runs it 24/7 on your keys and computer, with checkpoints and a verified receipt.";
+export const ROOT_NAV_LINKS = Object.freeze([
+  ["/start/", "Start"], ["/stream/", "Stream"], ["/about/", "About"],
+  ["/pricing/", "Pricing"], ["/faq/", "FAQ"], ["/byok/", "Bring your own key"],
+  ["/local-agent/", "Local agent"], ["/contact/", "Contact"],
+  ["/security/", "Security"], ["https://github.com/yaegerbomb42/winkit", "GitHub"],
+]);
+const ROOT_JSONLD = '<script type="application/ld+json">' + JSON.stringify({
+  "@context": "https://schema.org",
+  "@graph": [
+    { "@type": "WebSite", "@id": "https://winkit.live/#website", url: "https://winkit.live/", name: "Winkit agent", alternateName: "winkit.live" },
+    { "@type": "SoftwareApplication", "@id": "https://winkit.live/#app", name: "Winkit agent", url: "https://winkit.live/",
+      applicationCategory: "DeveloperApplication", operatingSystem: "Web", isAccessibleForFree: true,
+      description: ROOT_DESCRIPTION, image: "https://winkit.live/assets/og-card.png",
+      sameAs: ["https://github.com/yaegerbomb42/winkit"],
+      author: { "@type": "Person", name: "James Yaeger", jobTitle: "Solo founder", url: "https://github.com/yaegerbomb42" } },
+  ],
+}) + "</script>";
+const ROOT_FOOTER = '<footer data-winkit-root-nav style="background:#0a0a09;color:#a8a29e;font:13px system-ui,sans-serif;padding:16px;display:flex;flex-wrap:wrap;gap:14px;justify-content:center">' +
+  ROOT_NAV_LINKS.map(([href, label]) => `<a href="${href}" style="color:#d6d3d1">${label}</a>`).join("") + "</footer>";
+
+/** Dashboard export -> root document (canonical/OG/schema/nav for / only). */
 export function rootDashboardHtml(dashboardExportHtml) {
   let html = dashboardHtml(dashboardExportHtml);
+  // Disambiguating title/description (bare "winkit" collides with an existing
+  // same-name AI app in search; crawlers saw a JS shell with 0 links).
+  html = html.replace(/<title>[^<]*<\/title>/i, `<title>${ROOT_TITLE}</title>`);
+  html = html.replace(/<meta name="description" content="[^"]*"\/?>/i,
+    `<meta name="description" content="${ROOT_DESCRIPTION}"/>`);
   if (!/rel="canonical"/.test(html)) {
     html = injectAfterHead(html,
       '<link rel="canonical" href="https://winkit.live/"/>' +
       '<meta property="og:type" content="website"/>' +
       '<meta property="og:url" content="https://winkit.live/"/>' +
-      '<meta property="og:title" content="Winkit — Agents with their own computer"/>' +
-      '<meta property="og:description" content="Agents with their own computer."/>' +
-      '<meta property="og:image" content="https://winkit.live/assets/og-card.png"/>');
+      `<meta property="og:title" content="${ROOT_TITLE}"/>` +
+      `<meta property="og:description" content="${ROOT_DESCRIPTION}"/>` +
+      '<meta property="og:image" content="https://winkit.live/assets/og-card.png"/>' +
+      '<meta name="twitter:card" content="summary_large_image"/>' +
+      `<meta name="twitter:title" content="${ROOT_TITLE}"/>` +
+      `<meta name="twitter:description" content="${ROOT_DESCRIPTION}"/>` +
+      '<meta name="twitter:image" content="https://winkit.live/assets/og-card.png"/>' +
+      ROOT_JSONLD);
+  }
+  if (!html.includes("data-winkit-root-nav")) {
+    if (!/<\/body>/i.test(html)) throw new Error("no </body> for root nav");
+    html = html.replace(/<\/body>/i, ROOT_FOOTER + "</body>");
   }
   return html;
 }
