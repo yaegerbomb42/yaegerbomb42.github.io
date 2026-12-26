@@ -75,7 +75,12 @@ export function submissionPlan({ sitemaps = null } = {}) {
     robots: `${SITE}/robots.txt`,
     reason: "IndexNow submission requires a hosted key file and James's go-ahead; legacy sitemap ping endpoints are deprecated. Plan only — no request sent." };
 }
+export const CORE_PAGES = Object.freeze(["/", "/welcome/", "/start/", "/stream/", "/about/", "/pricing/", "/faq/", "/contact/", "/byok/", "/local-agent/", "/security/", "/docs/", "/why/", "/legal/privacy.html", "/legal/terms.html", "/legal/aup.html", "/status.html"]);
+// Core pages changed 2026-12-26 (root nav/schema/title bundle); catalog pages
+// keep the catalog fetch date. Bump when core pages materially change.
+export const CORE_LASTMOD = "2026-12-26";
 const sitemapMeta = (u) => u === "/" ? ["daily", "1.0"]
+  : CORE_PAGES.includes(u) && !u.startsWith("/legal/") ? ["weekly", "0.9"]
   : u.startsWith("/legal/") ? ["yearly", "0.3"]
   : u.startsWith("/seo/guides/") ? ["monthly", "0.6"]
   : u.startsWith("/seo/compare/") ? ["weekly", "0.8"]
@@ -207,7 +212,7 @@ ${alts.length ? `<h2>Same model at other providers</h2><table><tr><th>Provider</
   }
   // Sitemap index + chunks (<=5000 URLs each), with honest lastmod
   // (catalog fetch date only when it is a real YYYY-MM-DD date).
-  const all = ["/", "/welcome/", "/start/", "/stream/", "/about/", "/pricing/", "/faq/", "/contact/", "/byok/", "/local-agent/", "/security/", "/docs/", "/why/", "/legal/privacy.html", "/legal/terms.html", "/legal/aup.html", "/status.html", ...urls];
+  const all = [...CORE_PAGES, ...urls];
   const lastmod = /^\d{4}-\d{2}-\d{2}$/.test(fetched)
     && !Number.isNaN(Date.parse(`${fetched}T00:00:00Z`))
     && new Date(`${fetched}T00:00:00Z`).toISOString().slice(0, 10) === fetched
@@ -216,7 +221,7 @@ ${alts.length ? `<h2>Same model at other providers</h2><table><tr><th>Provider</
   for (let i = 0; i < all.length; i += 5000) chunks.push(all.slice(i, i + 5000));
   mkdirSync(join(outRoot, "sitemaps"), { recursive: true });
   chunks.forEach((c, i) => writeIfChanged(join(outRoot, "sitemaps", `sitemap-${i}.xml`),
-    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${c.map((u) => { const [freq, pri] = sitemapMeta(u); return `  <url><loc>${SITE}${u}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ""}<changefreq>${freq}</changefreq><priority>${pri}</priority></url>`; }).join("\n")}\n</urlset>\n`));
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${c.map((u) => { const [freq, pri] = sitemapMeta(u); const lm = CORE_PAGES.includes(u) ? CORE_LASTMOD : lastmod; return `  <url><loc>${SITE}${u}</loc>${lm ? `<lastmod>${lm}</lastmod>` : ""}<changefreq>${freq}</changefreq><priority>${pri}</priority></url>`; }).join("\n")}\n</urlset>\n`));
   // Prune stale chunks from a previously larger sitemap.
   try {
     for (const name of readdirSync(join(outRoot, "sitemaps"))) {
